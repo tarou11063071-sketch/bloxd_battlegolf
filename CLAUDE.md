@@ -4,36 +4,51 @@ Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的�
 
 | モード | 状態 |
 |---|---|
-| ① 普通のゴルフ（1人〜複数人ターン制・5ホール） | **ステップ1で実装済み** |
-| ② バトルゴルフ（6ステージ×5ホール＝30ホール、走って妨害しあうスピードゴルフ） | 未実装 |
-| ③ スコアアタック（1人用） | 未実装 |
+| ① 普通のゴルフ（1人〜複数人ターン制・5ホール） | 実装済み（ステップ1） |
+| ② バトルゴルフ（6ステージ×5ホール＝30ホール、走って妨害しあうスピードゴルフ＋全15種アイテム） | 実装済み（ステップ2）。STAGE 1 は 5 ホール、STAGE 2〜6 は各 1 ホール（残り 20 ホール追加予定） |
+| ③ スコアアタック（1人用・DB にベスト/HIO 記録） | 実装済み（ステップ2） |
+
+ホーム（3 つのモード端末）→ 各待機部屋 → ラウンド。ショットは「①方向指定（マップ視点＋落下予測）→②パワー開始→③決定」の 3 押し。
 
 ## ビルド・テスト
 
 ```bash
 node build.js            # src/*.js を連結 → dist_world_code.js、構文チェック・起動チェック・全ホールのコンパイル確認
-node build.js --smoke    # さらにモック api 上でボットが 5 ホールを完走する統合テスト（3 シナリオ）
+node build.js --smoke    # さらにモック api 上でボットが全モードを完走する統合テスト（8 シナリオ）
 node build.js --smoke --verbose
 ```
 
 - **dist_world_code.js は生成物**。直接編集せず `src/` を直して再ビルドする。生成物もコミットする（ユーザーがそのまま Bloxd に貼るため）。
 - 貼り付け方：Bloxd.io のワールドで F8 → World Code に dist_world_code.js の中身を全部貼って保存。
-- smoke テストは「例外ログ 0 / 5 ホール完走 / 終了後メッシュ 0 個 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
+- smoke テストは「ホーム→端末→待機部屋→開始の導線 / 3 押しショットで全ホール完走（3 モード同時も）/ スコアアタックのリトライと DB 記録 / バトル全 15 アイテム使用 / 例外ログ 0 / 終了後メッシュ 0 個 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
 
-## ファイル構成（ファイル名順に連結される）
+## ファイル構成（src/*.js をファイル名順 → src/courses_battle/*.js をファイル名順に連結）
 
 | ファイル | 役割 |
 |---|---|
-| `src/00_util.js` | `U`(数学・時間)、`Log`(スロットリング付き)、`A`(api の安全呼び出し)、`guard()`、`Blocks`(ブロック名検証)、`Items`(アイテム名検証) |
-| `src/01_config.js` | `CFG`：座標・物理・地面ごとの挙動・クラブ性能・ゲージ・進行・報酬・ブロック候補・効果音。**調整はまずここ** |
-| `src/02_course_gen.js` | `CourseGen.compile(設計図)` → セル格子、`Course(grid)` 地形クエリ、`Builder` tick 予算制のブロック設置 |
-| `src/03_courses_normal.js` | `COURSES_NORMAL`：普通のゴルフ用 5 ホールの設計図データ |
-| `src/04_ball_physics.js` | `BallPhysics`：重力・風・空気抵抗・バウンド・転がり・段差・木・カップ。api を呼ばない純粋計算 |
-| `src/05_mesh_fx.js` | `MeshMgr`(メッシュ一元管理)、`Timers`(tick 駆動タイマー)、`Fx`(パーティクル・効果音) |
-| `src/06_golf_core.js` | `Coins`、`Golf`：ロビー・セッション・ホール生成→紹介→ターン制ショット→スコア→リザルト |
-| `src/07_ui.js` | `UI`：RightInfoText HUD・パワーゲージ(middleTextLower)・メッセージ |
-| `src/08_main.js` | Bloxd コールバック登録（エントリポイント） |
+| `src/00_util.js` | `U`(数学・時間)、`Log`、`A`(api の安全呼び出し)、`guard()`、`Blocks`(ブロック名検証・テーマ別候補)、`Items`(アイテム名検証)、`Db`(プレイヤー DB) |
+| `src/01_config.js` | `CFG`：アリーナ/ホーム/待機部屋の座標・物理・地面・クラブ・ゲージ・方向指定・スコアアタック・バトル・**15 アイテム定義と数値**・テーマ・報酬・ブロック候補・効果音。**調整はまずここ** |
+| `src/02_course_gen.js` | `CourseGen.compile(設計図)` → セル格子、`Course(grid, arena)` 地形クエリ（テーマ別挙動・動的障害物）、`makeBuilder(arena)` tick 予算制のブロック設置 |
+| `src/03_courses_normal.js` | `COURSES_NORMAL`：ノーマル / スコアアタック用 5 ホール |
+| `src/04_ball_physics.js` | `BallPhysics`：重力・風・バウンド・転がり・木・カップ・マグネット・`push`(外力)・`predict`(落下予測)。api を呼ばない |
+| `src/05_mesh_fx.js` | `MeshMgr`(メッシュ一元管理・寿命付き `createTemp`/`sweep`)、`Timers`、`Fx`(パーティクル・爆発・効果音) |
+| `src/06_session.js` | `Coins`、`MODES`、`Core`：全モード共通のセッションエンジン（ホール生成→紹介→プレイ、**3 押しショット操作**、ボール進行、池/OB/カップイン/ギブアップ） |
+| `src/07_mode_normal.js` | `MODES.normal`：ターン制ルール |
+| `src/08_mode_score.js` | `MODES.score`：1 人用・即リトライ・DB 記録 |
+| `src/09_mode_battle.js` | `MODES.battle`：同時スタート・走って打つ・着順ポイント・制限時間・順位 |
+| `src/10_items.js` | `BItems`：アイテムボックス・重み付き抽選・所持(6〜9 番)・全 15 種の効果・投射物/地雷/竜巻/レーザー/壁 |
+| `src/11_hub.js` | `Hub`：ホーム（3 端末）・待機部屋・エントリー/カウントダウン/キュー・救出・保護範囲 |
+| `src/12_ui.js` | `UI`：RightInfoText HUD・ゲージ/ガイド(middleTextLower)・メッセージ |
+| `src/13_main.js` | Bloxd コールバック登録（エントリポイント）・チャットコマンド |
+| `src/courses_battle/00_index.js` | `BattleCourses`：ステージ登録（`STAGE_*` を遅延参照） |
+| `src/courses_battle/01_meadow.js`〜`06_neon.js` | `STAGE_MEADOW` … `STAGE_NEON`：各ステージの設計図（純データ） |
 | `test/mock_api.js` / `test/smoke.js` | node 用モック api と統合テスト |
+
+### モードの作り方（`MODES[mode]` のフック）
+`holes(opts)`, `onStart`, `onHoleBuilt`, `onPlay`, `canShoot(s,pl)→true|理由`, `gaugeMul`, `modifyShot(s,pl,opts,preview)`, `onShot`, `onLand`,
+`onShotEnd(s,pl,kind)`（kind = stop / penalty-pending / penalty / cup / giveup）, `ballMagnet`, `onBallMoved`, `onPressItem`, `onSelectSlot`, `onRetry`,
+`onTick`, `onClearHole`, `onLeave`/`afterLeave`, `finish`, `onEnd`, `hudStatus`。セッションは `Core.get(mode)`、アリーナは `CFG.ARENAS[mode]`。
+タイマー group・メッシュ tag は `Core.tag(s, name)`（= `"s<id>:<name>"`）で付け、ホール/セッション終了で一括削除される。
 
 連結後は 1 つのスクリプトになる。トップレベルの名前（`CFG`, `U`, `Golf` …）は全ファイル共通の名前空間なので衝突させないこと。各モジュールは IIFE で閉じ、トップレベルで他モジュールを**呼ばない**（呼ぶのはコールバック実行時のみ）。
 
@@ -50,26 +65,39 @@ node build.js --smoke --verbose
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
-  - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`"ball:<playerId>"`、`"hole"`（旗など）。ホール切替・退出・終了で `destroyTag/destroyPrefix/destroyAll`。
+  - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`Core.tag(s,"ball:<pid>")`、`Core.tag(s,"hole")`（旗）、`Core.tag(s,"aim:<pid>")`（落下予測マーカー）、`Core.tag(s,"fx…")`（爆発・レーザー・氷・竜巻・弾・カート・アイテムボックス）、`"hub"`（ホーム端末・常駐）。ホール切替・退出・終了で `destroyTag/destroyPrefix`。
+  - 演出メッシュは **`MeshMgr.createTemp(tag, …, ttlMs)`**（寿命付き）。`Main.tick` が毎 tick `MeshMgr.sweep()` で期限切れを deleteEntity する。
   - 軌跡・花火・水しぶきは `api.playParticleEffect`（エンティティを作らないので上限を消費しない）。テクスチャ名は PARTICLES.md の一覧から（`glint`, `square_particle`, `bubble`, `pixel_puff_6` など）。色は 0–255 + alpha 0–1。
 - カメラ：`setClientOption(pid, "gameCamera", {mode:"follow", target: ballMeshId, offset, …})` でボール追従、`{mode:"path", keyframes}` でホール紹介、`{mode:"default"}` で戻す。
 - HUD：`RightInfoText`（CustomTextStyling 配列）。ゲージは `middleTextLower`。大きな告知は `queueMiddleTextUpper`（`queueMiddleTextLower` はゲージと競合するので使わない）。
 - コイン：`api.setCurrency(pid, "golfcoin", {amount, icon:"coins", persistent:true})` で定義してから `giveCurrencyAmount`。
-- その他使用中：`setDirectionArrow`（カップ方向）、`groundArrowPath`（グリーン上の狙い線）、`customButtons`（F キーでショット）、`setSelectedInventorySlotI`（おすすめクラブ自動選択）、`shakePlayerCamera`。
+- 方向指定のマップ：`gameCamera {mode:"frame", targets:[ボール, カップ, 落下点, 停止点], viewElevation, viewHeading}`。パワー中は `{mode:"fixed"}` でボールの後ろから。
+- ホーム端末：`BloxdBlock` メッシュ + `setTargetedPlayerSettingForEveryone(eId,"interactable",true)` / `"interactionPrompt"` → `onPlayerAltAction` の `targetEId` で判定（台座ブロック・パッドでも可）。
+- 方向調整：`customButtons`（ArrowLeft / ArrowRight / KeyX / KeyR / KeyF）＋ `onPlayerPressedButton` / `onPlayerReleasedButton`。
+- バトルの妨害：`applyImpulse`（ノックバック）、`setVelocity`（地雷・凍結）、`setClientOptions {speedMultiplier, jumpAmount}`（カート・コーヒー・ブーツ・スタン・凍結）、`setPlayerOpacity`（ゴースト）。
+- スコアアタック記録：`getPlayerDbValue` / `setPlayerDbValue`（キー `sa_best_<holeId>` / `sa_best_total` / `sa_hio_<holeId>` / `sa_hio_total` / `sa_plays`）。
+- その他使用中：`setDirectionArrow`（カップ方向・バトルでは自分のボール方向も）、`groundArrowPath`（グリーン上の狙い線）、`customButtons`（F キーでショット）、`setSelectedInventorySlotI`（おすすめクラブ自動選択）、`shakePlayerCamera`。
 
 ### 実機で要確認（ドキュメントに明記がなく推測しているもの）
 - 効果音名（`CFG.SFX`）。`equip_leather1` 以外は推測。存在しなくても静かに無視される。
 - Box メッシュの原点が中心か底面か → 浮く/埋まるなら `CFG.MESH_ORIGIN_CENTER = false`。
 - 左右の向き（フック/スライス表示・風の左右矢印）は Babylon 系の左手座標（+z 前方で右が +x）を前提。
-- ブロック候補（`Lime Wool` / `Lime Concrete` / `Green Wool` / `Oak Log` / `Oak Leaves` / `Glass` …）はドキュメント例（`Red Concrete`, `Grass Block`, `Stone Bricks`, `Block of Gold` …）からの類推。無効なら自動で次の候補になる。
+- ブロック候補（`Lime Wool` / `Lime Concrete` / `Green Wool` / `Oak Log` / `Oak Leaves` / `Glass` …）やテーマ用（`Sandstone` / `Snow` / `Lava` / `Obsidian` / `Cyan Concrete` …）はドキュメント例（`Red Concrete`, `Grass Block`, `Stone Bricks`, `Block of Gold` …）からの類推。無効なら自動で次の候補になる。
+- アイテムの見た目（`CFG.ITEMS[*].items`）は候補の先頭から有効なものを使い、最後は確実にある `Iron Bar` / `Diamond Sword`。
+- `applyImpulse` / `setVelocity` の強さ（ノックバック 6〜16、地雷 26）は SNIPPETS の例（9 前後）からの推測。弱すぎ/強すぎなら `10_items.js` の数値を調整。
+- `speedMultiplier: 0.02` / `jumpAmount: 0` でスタン・凍結中に動けなくしている。
+- `gameCamera` の `frame` モードで見下ろし角 `CFG.AIM.MAP_ELEVATION` が効くか。
 
 ## コースの仕組み（データ記録 → 都度生成）
 
 - 設計図（`03_courses_normal.js` の形式はファイル先頭コメント参照）を `CourseGen.compile` で W×L のセル格子に展開：地面種別 `SURF`、整数高さ `h`、固体障害物（幹・壁・杭）、葉の範囲。
 - **物理はブロックを読まずに格子を参照**（`Course`）。チャンク未ロードや設置漏れでボール挙動が壊れない。
-- 専用エリア：ホールローカル (x,z) → ワールド `(COURSE_ORIGIN_X + x, BASE_Y + h, COURSE_ORIGIN_Z + z)`。z がティー→グリーン方向。空中の浮島として生成（地表の下 `FLOOR_DEPTH` 層の土、上は `CLEAR_HEIGHT` まで Air で掃除）。前ホールより狭い場合ははみ出し部分を Air で消す。
-- 地面：`1 rough / 2 fairway / 3 green / 4 bunker / 5 water / 6 ob / 7 tee`。外周 `obBorder`(既定2) は OB。池は周囲より 1 段低く（水が流れ出ない）、バンカーは 1 段沈む、グリーン・ティーは平らにならす。カップはグリーン中央付近の 1 ブロックを Air に。
-- **新しいホールを足すとき**：同じ形式で設計図を追加 → `node build.js` が全ホールのコンパイル（カップがグリーン上か・サイズ上限）を検査する。水はコース端に接しないように置く。バトルゴルフの 30 ホールは `COURSES_BATTLE`（6 ステージ×5）として別ファイル `03b_…` などで追加予定。
+- 専用エリア（アリーナ、モードごと）：ホールローカル (x,z) → ワールド `(ARENAS[mode].x + x, BASE_Y + h, ARENAS[mode].z + z)`。z がティー→グリーン方向。空中の浮島として生成（地表の下 `FLOOR_DEPTH` 層の土、上は `CLEAR_HEIGHT` まで Air で掃除）。前ホールより狭い場合ははみ出し部分を Air で消す。
+- 地面：`0 void / 1 rough / 2 fairway / 3 green / 4 bunker / 5 water / 6 ob / 7 tee`。void は何も置かない（空中島ステージ。ボールが落ちたら OB）。外周 `obBorder`(既定2) は OB。池は周囲より 1 段低く（水が流れ出ない）、バンカーは 1 段沈む、グリーン・ティーは平らにならす。カップはグリーン中央付近の 1 ブロックを Air に。
+- テーマ（`theme`）：`CFG.THEMES` でブロック候補と地面挙動（氷は転がり減速が小さい等）・ハザード名（溶岩）を上書き。
+- バトル用は `items: [[x,z],…]` でアイテムボックス位置を指定。
+- **新しいホールを足すとき**：同じ形式で設計図を追加 → `node build.js` が全ホール（ノーマル＋全ステージ）のコンパイル（カップがグリーン上か・サイズ上限）を検査する。水はコース端に接しないように置く。
+  バトルの残り 20 ホールは `src/courses_battle/02_desert.js`〜`06_neon.js` の `holes` 配列に追記するだけ（`planned` は予定数）。
 
 ## 物理・操作感の調整ポイント（`CFG`）
 
@@ -78,10 +106,12 @@ node build.js --smoke --verbose
 - ゲージ：`gaugeMs`（0→100% の時間）、`JUST_LO/HI`（上昇中のジャストゾーン）、`LAG_COMP_MS`（通信遅延補正）、パターは `gaugeCurve` で短距離を細かく。
 - カップ：`CUP_R`、`CUP_ROLL_MAX`（これより速いと蹴られる）、`CUP_PULL`（縁で吸い込む）。
 
-## 進行（普通のゴルフ）
+## 進行
 
-ロビー（金色パッド or `!golf` でエントリー → `LOBBY_COUNTDOWN_MS` 後に開始、`!start` で即開始）→ 各ホール：生成（見学台で待機）→ フライオーバー紹介 → ターン制（ティーはオナー順、以降はカップから遠い人から）→ 全員ホールアウト（上限 パー+`MAX_OVER_PAR`）→ 結果 → 5 ホール後に最終リザルト・コイン → ロビーへ。
-池・OB は 1 打罰で直前の打撃位置へ。複数人時は `TURN_TIMEOUT_MS` で空振り扱い。
+- ホーム（端末 or パッド）→ 待機部屋 → 金色パッド（`!join` / `!start`）→ ラウンド → 終了後は待機部屋へ戻る。
+- **ノーマル**：各ホール 生成（見学台で待機）→ フライオーバー紹介 → ターン制（ティーはオナー順、以降はカップから遠い人から）→ 全員ホールアウト（上限 パー+`MAX_OVER_PAR`）→ 5 ホール後に最終リザルト・コイン。池・OB は 1 打罰で直前の位置へ。複数人時は `TURN_TIMEOUT_MS` で空振り扱い。
+- **スコアアタック**：1 人。カップイン/ギブアップ後 3.8 秒で次のホール（その間もリトライ可）。アリーナ使用中は待ち行列。
+- **バトル**：全員同時。`BATTLE.REACH` 以内でないと打てない。1 着が出たら `AFTER_FIRST_MS` で締め切り、`HOLE_TIME_MS` で強制終了。着順ポイント `POINTS`。アイテムで吹き飛ばされたボールが池・OB に入っても罰なしで元の位置へ。
 
 ## 開発ルール
 

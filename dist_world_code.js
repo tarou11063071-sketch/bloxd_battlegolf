@@ -1,8 +1,8 @@
 // =====================================================================
-// Bloxd Golf  World Code  (version 0.1.0-step1)
+// Bloxd Golf  World Code  (version 0.2.0-step2)
 // 自動生成ファイル：直接編集せず src/ を編集して `node build.js` を実行してください。
 // 使い方：Bloxd.io のワールドで F8 → World Code にこのファイルの中身を全部貼り付けて保存。
-// files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_golf_core.js, 07_ui.js, 08_main.js
+// files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 07_mode_normal.js, 08_mode_score.js, 09_mode_battle.js, 10_items.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
 // =====================================================================
 
 // ----- 00_util.js --------------------------------------------------
@@ -109,7 +109,20 @@ const Blocks = (() => {
     return resolved[key];
   }
   function isValidName(name) { return valid(name); }
-  return { resolveAll, get, isValidName };
+  // テーマ別のブロック：CFG.THEMES[theme].blocks[key] があればそちらの候補から選ぶ
+  const themeCache = {};
+  function theme(themeId, key) {
+    const t = CFG.THEMES && CFG.THEMES[themeId];
+    if (!t || !t.blocks || !t.blocks[key]) return get(key);
+    const ck = themeId + ":" + key;
+    if (!themeCache[ck]) {
+      let found = null;
+      for (const n of t.blocks[key]) if (valid(n)) { found = n; break; }
+      themeCache[ck] = found || get(key);
+    }
+    return themeCache[ck];
+  }
+  return { resolveAll, get, theme, isValidName };
 })();
 
 // ---------------------------------------------------------------------
@@ -136,6 +149,23 @@ const Items = (() => {
   return { valid, pick };
 })();
 
+// ---------------------------------------------------------------------
+// プレイヤー DB（永続保存）：スコアアタックのベスト記録など
+// ---------------------------------------------------------------------
+const Db = (() => {
+  function get(pid, key) {
+    const v = A.quiet("getPlayerDbValue", pid, key);
+    return v === undefined ? null : v;
+  }
+  function getNum(pid, key) {
+    const v = get(pid, key);
+    const n = typeof v === "number" ? v : v === null ? NaN : parseFloat(v);
+    return isFinite(n) ? n : null;
+  }
+  function set(pid, key, value) { A.call("setPlayerDbValue", pid, key, value); }
+  return { get, getNum, set };
+})();
+
 // ----- 01_config.js ------------------------------------------------
 // =====================================================================
 // 01_config.js  ―  全体設定（座標・クラブ・地面・ブロック名・演出・報酬）
@@ -143,24 +173,31 @@ const Items = (() => {
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.1.0-step1",
+  VERSION: "0.2.0-step2",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
-  // コースは「専用エリア」に 1 ホールずつ都度生成する。
-  // ORIGIN = ホールローカル座標 (0,0) のワールド座標。BASE_Y = 地面の基準高さ。
+  // コースは「専用エリア（アリーナ）」に 1 ホールずつ都度生成する。モードごとに別アリーナなので同時進行できる。
+  // アリーナ原点 = ホールローカル座標 (0,0) のワールド座標。BASE_Y = 地面の基準高さ。
   // 空中に浮いた島として生成するので、既存地形の高さに依存しない。
-  COURSE_ORIGIN_X: 1000,
-  COURSE_ORIGIN_Z: 1000,
+  ARENAS: {
+    normal: { x: 1000, z: 1000 },
+    score:  { x: 1200, z: 1000 },
+    battle: { x: 1400, z: 1000 },
+  },
   BASE_Y: 70,
   FLOOR_DEPTH: 3,        // 地表の下に敷く土の層数
   CLEAR_HEIGHT: 16,      // 地表から上をこの高さまで Air で掃除する（前ホールの残骸・木を消す）
-  MAX_HOLE_W: 72,        // 設計図の最大サイズ（ビルド範囲の上限チェック用）
-  MAX_HOLE_L: 220,
+  MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
+  MAX_HOLE_L: 230,
 
-  // ロビー（ゲーム外の待機場所）。コースエリアの手前に浮島として生成。
-  LOBBY_CENTER: [1036, 70, 960],
-  LOBBY_RADIUS: 8,
+  // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
+  HUB: { center: [1200, 70, 860], radius: 11 },
+  ROOMS: {
+    normal: { center: [1160, 70, 905], radius: 7, title: "ゴルフ（ノーマル）", floor: "roomNormal", color: "#7cff6b" },
+    score:  { center: [1200, 70, 915], radius: 7, title: "スコアアタック",       floor: "roomScore",  color: "#66ccff" },
+    battle: { center: [1240, 70, 905], radius: 7, title: "バトルゴルフ",         floor: "roomBattle", color: "#ff7766" },
+  },
 
   // ---- 生成エンジン -------------------------------------------------
   BUILD_BUDGET_PER_TICK: 6000,   // 1tick あたりに設置する最大ブロック数（目安）
@@ -238,11 +275,104 @@ const CFG = {
     LAG_COMP_MS: 90,       // 通信遅延の補正（決定クリックの瞬間より少し前のゲージ値を採用）
   },
 
+  // ---- 方向指定（エイム）：1 回目の押下でマップ視点 + 落下予測を表示 ----
+  AIM: {
+    ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
+    TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
+    MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
+    MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
+    PREDICT_INTERVAL_MS: 120,
+    PATH_DOT_INTERVAL_MS: 350,
+  },
+
+  // ---- スコアアタック（1 人用） ----
+  SCORE: {
+    RETRY_SLOT: 8,         // ホットバー 9 番 = 即リトライ
+    RETRY_ITEMS: ["Clock", "Compass", "Iron Bar", "Stick"],
+    DB: "sa_",             // setPlayerDbValue のキー接頭辞
+  },
+
+  // ---- バトルゴルフ ----
+  BATTLE: {
+    REACH: 3.2,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
+    HOLE_TIME_MS: 180000,       // 1 ホールの制限時間
+    AFTER_FIRST_MS: 30000,      // 誰かがカップインしたら残りはこの時間で締め切り
+    POINTS: [10, 8, 6, 5, 4, 3, 2, 1],
+    ITEM_SLOTS: [5, 6, 7, 8],   // ホットバー 6〜9 番にアイテム（最大 4 個）
+    BOX_TOUCH_R: 1.5,
+    BOX_RESPAWN_MS: 9000,
+    GAUGE_MUL: 0.85,            // バトルはゲージが少し速い
+    DEFAULT_STAGE: 1,
+  },
+
+  // ---- 全 15 種アイテム（バトルゴルフ） ----
+  // tier: weak / mid / strong（後ろの順位ほど strong が出やすい重み付け抽選）
+  // items: インベントリに表示する実在アイテム名の候補（無効なら次。最後は確実に存在する名前）
+  ITEMS: [
+    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Firework Rocket", "Fireworks", "TNT", "Iron Bar"], desc: "向いた方向へ発射。着弾で爆発＆吹き飛ばし" },
+    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Note Block", "Bell", "Iron Bar"], desc: "周囲の敵のショットを妨害＆弾き飛ばす" },
+    { id: "mine",     name: "地雷",               tier: "mid",    items: ["Stone Pressure Plate", "Pressure Plate", "TNT", "Iron Bar"], desc: "足元に設置。踏んだ敵を空へ吹き飛ばす" },
+    { id: "cart",     name: "ゴルフカート",       tier: "mid",    items: ["Minecart", "Boat", "Iron Bar"], desc: "8 秒間超高速移動＋体当たりで吹き飛ばし" },
+    { id: "laser",    name: "軌道レーザー",       tier: "strong", items: ["Beacon", "End Rod", "Diamond", "Iron Bar"], desc: "狙った敵（いなければ 1 位）の頭上から極太レーザー" },
+    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Iron Boots", "Leather Boots", "Iron Bar"], desc: "10 秒間超ハイジャンプ" },
+    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Pistol", "Gun", "Bow", "Iron Bar"], desc: "遠距離の敵をスタン＆ノックバック" },
+    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coffee", "Cocoa Beans", "Bread", "Iron Bar"], desc: "12 秒間 移動速度＆パワー溜め速度 UP" },
+    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Snowball", "Ice", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬け" },
+    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Golden Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾爆発" },
+    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Feather", "String", "Iron Bar"], desc: "竜巻で敵とボールを吹き飛ばす" },
+    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Magnet", "Iron Ingot", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内のボールを自動吸引" },
+    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Glass", "Stone Bricks", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して足止め" },
+    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Ender Pearl", "Diamond", "Iron Bar"], desc: "1 位のプレイヤーと位置（ボールごと）を入れ替える" },
+    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Cobweb", "White Wool", "Iron Bar"], desc: "6 秒間 透明化＋全妨害無効" },
+  ],
+  // 順位重み：r = 0（1 位）〜 1（最下位）
+  ITEM_TIER_WEIGHT: {
+    weak:   (r) => 1.6 - 1.2 * r,
+    mid:    (r) => 1.0,
+    strong: (r) => 0.15 + 1.7 * r,
+  },
+  ITEM_FX: {
+    ROCKET_SPEED: 34, ROCKET_RANGE: 70, BLAST_R: 4.5,
+    THROW_SPEED: 17, THROW_UP: 0.55, THROW_GRAVITY: 18,
+    FREEZE_MS: 3000, STUN_PISTOL_MS: 1400, STUN_LASER_MS: 2200,
+    JAM_MS: 2500, AIRHORN_R: 8,
+    MINE_ARM_MS: 1200, MINE_R: 1.3, MINE_TTL_MS: 90000,
+    CART_MS: 8000, CART_SPEED: 2.6, BOOTS_MS: 10000, BOOTS_JUMP: 22,
+    COFFEE_MS: 12000, COFFEE_SPEED: 1.6, COFFEE_GAUGE: 0.65,
+    LASER_WARN_MS: 1100, LASER_R: 2.5, PISTOL_RANGE: 50,
+    TORNADO_MS: 3500, TORNADO_R: 5.5, MAGNET_MS: 10000, MAGNET_R: 3,
+    WALL_MS: 8000, GHOST_MS: 6000, RDRIVER_SPEED: 1.32,
+  },
+
+  // テーマ（バトルの 6 ステージ）：ブロック候補とサーフェス挙動の上書き
+  THEMES: {
+    meadow: { name: "草原" },
+    desert: { name: "砂漠",
+      blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
+        tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
+        leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Red Sand", "Sand"] } },
+    ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
+      blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Snow Block", "White Concrete", "White Wool"],
+        ob: ["White Concrete", "White Wool"], tee: ["Packed Ice", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
+        bunker: ["Ice", "Packed Ice", "Light Blue Wool", "Sand"], trunk: ["Spruce Log", "Oak Log"], leaves: ["Spruce Leaves", "Oak Leaves", "White Wool"] } },
+    lava: { name: "溶岩", hazardName: "溶岩",
+      blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Netherrack", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
+        tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
+        trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Obsidian", "Stone Bricks"] } },
+    sky: { name: "空中島",
+      blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"] } },
+    neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
+      blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
+        ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
+        bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
+        trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"] } },
+  },
+
   // ---- 進行 ---------------------------------------------------------
   TURN_DELAY_MS: 1100,          // ボール停止 → 次の人の番までの間
   HOLE_END_DELAY_MS: 4200,
   FINAL_DELAY_MS: 9000,
-  LOBBY_COUNTDOWN_MS: 8000,     // スタートパッドを踏んでから開始までの受付時間
+  LOBBY_COUNTDOWN_MS: 8000,     // 待機部屋でスタートパッドを踏んでから開始までの受付時間
   MAX_OVER_PAR: 5,              // パー+5 打でホールアウト扱い（ギブアップ）
   TURN_TIMEOUT_MS: 60000,       // 複数人プレイ時、無操作なら空振り扱い
   MAX_PLAYERS: 8,
@@ -253,6 +383,7 @@ const CFG = {
   COINS: {
     PER_HOLE: 5, HIO: 100, ALBATROSS: 60, EAGLE: 30, BIRDIE: 15, PAR: 8, BOGEY: 3,
     ROUND_FINISH: 20, WINNER: 25, UNDER_PAR_ROUND: 30,
+    SA_NEW_BEST: 15, SA_NEW_BEST_TOTAL: 40, BATTLE_PER_POINT: 2,
   },
 
   // ---- ブロック（実在名の候補。起動時に api.blockNameToBlockId で検証して先頭の有効なものを採用） ----
@@ -276,6 +407,14 @@ const CFG = {
     lobby:   ["Stone Bricks", "Stone", "Dirt"],
     lobbyEdge:["White Concrete", "Stone Bricks", "Dirt"],
     startPad:["Block of Gold", "Yellow Concrete", "Red Concrete", "Dirt"],
+    homePad: ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
+    roomNormal:["Lime Concrete", "Lime Wool", "Stone Bricks"],
+    roomScore: ["Light Blue Concrete", "Blue Concrete", "Stone Bricks"],
+    roomBattle:["Red Concrete", "Red Wool", "Stone Bricks"],
+    termNormal:["Emerald Block", "Lime Concrete", "Block of Gold"],
+    termScore: ["Diamond Block", "Block of Diamond", "Light Blue Concrete", "Block of Gold"],
+    termBattle:["Redstone Block", "Block of Redstone", "Red Concrete", "Block of Gold"],
+    barrier: ["Glass", "Ice", "Stone Bricks", "Dirt"],
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
   },
 
@@ -290,6 +429,11 @@ const CFG = {
     fanfare: "levelUp",
     turn: "equip_leather1",
     error: "error",
+    boom: "explosion",
+    laser: "laser",
+    item: "pickup",
+    freeze: "glass",
+    horn: "horn",
   },
 };
 
@@ -306,7 +450,7 @@ const CFG = {
 // =====================================================================
 
 const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7 };
-const SURF_BY_KEY = { rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7 };
+const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7 };
 const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3 };
 
 const CourseGen = (() => {
@@ -377,7 +521,7 @@ const CourseGen = (() => {
     // 塗り（順番に上書き）
     for (const p of d.paint || []) {
       const code = SURF_BY_KEY[p.s];
-      if (!code) continue;
+      if (code === undefined) continue;
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (inShape(p, x + 0.5, z + 0.5)) s[z * W + x] = code;
       }
@@ -387,13 +531,13 @@ const CourseGen = (() => {
     for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
       if (x < ob || z < ob || x >= W - ob || z >= L - ob) {
         const i = z * W + x;
-        if (s[i] !== SURF.WATER) s[i] = SURF.OB;
+        if (s[i] !== SURF.WATER && s[i] !== SURF.VOID) s[i] = SURF.OB;
       }
     }
     // ティーグラウンド（5x4）
     const tx = d.tee[0], tz = d.tee[1];
     for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
-      if (x >= 0 && z >= 0 && x < W && z < L) s[z * W + x] = SURF.TEE;
+      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) s[z * W + x] = SURF.TEE;
     }
 
     // 整数高さ
@@ -417,7 +561,7 @@ const CourseGen = (() => {
         const xx = x + dx, zz = z + dz;
         if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
         const j = zz * W + xx;
-        if (s[j] !== SURF.WATER && pre[j] < m) m = pre[j];
+        if (s[j] !== SURF.WATER && s[j] !== SURF.VOID && pre[j] < m) m = pre[j];
       }
       if (m === 99) m = pre[i];
       h[i] = Math.min(pre[i], m) - 1;
@@ -476,8 +620,19 @@ const CourseGen = (() => {
 
     if (s[cupZ * W + cupX] !== SURF.GREEN) throw new Error("cup is not on green: " + d.id);
 
+    // アイテムボックス位置（バトル用）。void / 水の上は除外
+    const items = [];
+    for (const it of d.items || []) {
+      const x = Math.floor(it[0]), z = Math.floor(it[1]);
+      if (x < 0 || z < 0 || x >= W || z >= L) continue;
+      const sc = s[z * W + x];
+      if (sc === SURF.VOID || sc === SURF.WATER) continue;
+      items.push([x, z]);
+    }
+
     return {
       id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4],
+      theme: d.theme || "meadow", items,
       W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks,
       tee: [tx, tz], cup: [cupX, cupZ],
     };
@@ -489,21 +644,37 @@ const CourseGen = (() => {
 // ---------------------------------------------------------------------
 // Course：コンパイル済み格子 + ワールド座標変換（物理エンジン用の地形クエリ）
 // ---------------------------------------------------------------------
-function Course(grid) {
-  const ox = CFG.COURSE_ORIGIN_X, oz = CFG.COURSE_ORIGIN_Z, by = CFG.BASE_Y;
+function Course(grid, arena) {
+  const ox = arena.x, oz = arena.z, by = CFG.BASE_Y;
   const W = grid.W, L = grid.L;
+  const theme = (CFG.THEMES && CFG.THEMES[grid.theme]) || {};
+  const surfCache = {};
+  const dyn = {}; // 動的障害物（バリアウォール等）: idx -> 上面 y
   const self = {
-    grid, ox, oz, W, L,
-    // ワールド座標 → セル index（範囲外は -1）
+    grid, ox, oz, W, L, theme, arena,
+    // ワールド座標 → セル index（範囲外・void は -1）
     idx(wx, wz) {
       const x = Math.floor(wx - ox), z = Math.floor(wz - oz);
       if (x < 0 || z < 0 || x >= W || z >= L) return -1;
-      return z * W + x;
+      const i = z * W + x;
+      return grid.s[i] === SURF.VOID ? -1 : i;
     },
     surf(i) { return i < 0 ? SURF.VOID : grid.s[i]; },
+    // テーマで上書きされたサーフェス定義
+    surfDef(code) {
+      if (surfCache[code]) return surfCache[code];
+      const base = CFG.SURFACES[code] || CFG.SURFACES[1];
+      const o = theme.surf && theme.surf[code];
+      const d = o ? Object.assign({}, base, { roll: base.roll * (o.roll || 1), lin: base.lin * (o.lin || 1), e: base.e * (o.e || 1) }) : base;
+      surfCache[code] = d;
+      return d;
+    },
+    hazardName() { return theme.hazardName || "池"; },
     // 地表の上面（ボールが乗る面）の y
     top(i) { return by + grid.h[i] + 1; },
-    obstTop(i) { return grid.obstTop[i]; },
+    obstTop(i) { const d = dyn[i]; const g = grid.obstTop[i]; return d !== undefined && d > g ? d : g; },
+    setDyn(i, topY) { dyn[i] = topY; },
+    clearDyn(i) { delete dyn[i]; },
     leafLo(i) { return grid.leafLo[i]; },
     leafHi(i) { return grid.leafHi[i] + 1; },
     cellCenter(x, z) { const i = z * W + x; return [ox + x + 0.5, by + grid.h[i] + 1, oz + z + 0.5]; },
@@ -515,7 +686,8 @@ function Course(grid) {
       const i = self.idx(wx, wz);
       if (i < 0) return by + 2;
       const t = self.top(i);
-      return Math.max(t, grid.obstTop[i] > -9999 ? grid.obstTop[i] : t);
+      const o = self.obstTop(i);
+      return Math.max(t, o > -9999 ? o : t);
     },
     center() { return [ox + W / 2, by, oz + L / 2]; },
     bounds() { return [ox, oz, ox + W, oz + L]; },
@@ -526,7 +698,13 @@ function Course(grid) {
 // ---------------------------------------------------------------------
 // Builder：格子 → ブロック設置（tick 予算制・未ロードチャンクは後回し）
 // ---------------------------------------------------------------------
-const Builder = (() => {
+const BuilderStatic = {
+  floorY() { return CFG.BASE_Y - CFG.FLOOR_DEPTH - 1; },
+  clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; },
+};
+
+// アリーナごとに 1 つ作る
+function makeBuilder(arena) {
   let job = null;
   let lastExtent = null; // 前回生成した範囲 [W, L]（次の生成時に残骸を消すため）
 
@@ -534,14 +712,15 @@ const Builder = (() => {
   function clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; }
 
   function surfBlock(code) {
+    const B = (k) => Blocks.theme(job.grid.theme, k);
     switch (code) {
-      case SURF.FAIRWAY: return Blocks.get("fairway");
-      case SURF.GREEN: return Blocks.get("green");
-      case SURF.BUNKER: return Blocks.get("bunker");
-      case SURF.WATER: return Blocks.get("water");
-      case SURF.OB: return Blocks.get("ob");
-      case SURF.TEE: return Blocks.get("tee");
-      default: return Blocks.get("rough");
+      case SURF.FAIRWAY: return B("fairway");
+      case SURF.GREEN: return B("green");
+      case SURF.BUNKER: return B("bunker");
+      case SURF.WATER: return B("water");
+      case SURF.OB: return B("ob");
+      case SURF.TEE: return B("tee");
+      default: return B("rough");
     }
   }
 
@@ -552,8 +731,8 @@ const Builder = (() => {
       grid, EW, EL, total: EW * EL, next: 0, deferred: [], deferredSince: 0,
       loadedChunks: {}, startedAt: U.nowMs(), done: false, forced: false,
       blocks: {
-        soil: Blocks.get("soil"), sandSoil: Blocks.get("sandSoil"), trunk: Blocks.get("trunk"),
-        leaves: Blocks.get("leaves"), wall: Blocks.get("wall"), stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"),
+        soil: Blocks.theme(grid.theme, "soil"), sandSoil: Blocks.theme(grid.theme, "sandSoil"), trunk: Blocks.theme(grid.theme, "trunk"),
+        leaves: Blocks.theme(grid.theme, "leaves"), wall: Blocks.theme(grid.theme, "wall"), stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"),
       },
     };
     lastExtent = [EW, EL];
@@ -581,10 +760,10 @@ const Builder = (() => {
   function buildColumn(ci) {
     const g = job.grid;
     const x = ci % job.EW, z = Math.floor(ci / job.EW);
-    const wx = CFG.COURSE_ORIGIN_X + x, wz = CFG.COURSE_ORIGIN_Z + z;
+    const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
-    if (x >= g.W || z >= g.L) {
-      return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す
+    if (x >= g.W || z >= g.L || g.s[z * g.W + x] === SURF.VOID) {
+      return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す / 空中島の隙間
     }
     const i = z * g.W + x;
     const top = CFG.BASE_Y + g.h[i];
@@ -622,7 +801,7 @@ const Builder = (() => {
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
       const x = ci % job.EW, z = Math.floor(ci / job.EW);
-      if (!force && !chunkLoaded(CFG.COURSE_ORIGIN_X + x, CFG.COURSE_ORIGIN_Z + z)) return false;
+      if (!force && !chunkLoaded(arena.x + x, arena.z + z)) return false;
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
@@ -647,7 +826,7 @@ const Builder = (() => {
       let sx = 0, sz = 0;
       const k = Math.min(job.deferred.length, 200);
       for (let j = 0; j < k; j++) { const ci = job.deferred[j]; sx += ci % job.EW; sz += Math.floor(ci / job.EW); }
-      res.needViewerAt = [CFG.COURSE_ORIGIN_X + sx / k, CFG.COURSE_ORIGIN_Z + sz / k];
+      res.needViewerAt = [arena.x + sx / k, arena.z + sz / k];
     }
     return res;
   }
@@ -655,7 +834,7 @@ const Builder = (() => {
   function busy() { return !!job && !job.done; }
   function cancel() { job = null; }
   return { start, step, busy, cancel, floorY, clearTop };
-})();
+}
 
 // ----- 03_courses_normal.js ----------------------------------------
 // =====================================================================
@@ -772,7 +951,10 @@ const COURSES_NORMAL = [
 const BallPhysics = (() => {
   const P = CFG.PHYS;
 
-  function surfDef(code) { return CFG.SURFACES[code] || CFG.SURFACES[1]; }
+  function surfDef(code, course) {
+    if (course && course.surfDef) return course.surfDef(code);
+    return CFG.SURFACES[code] || CFG.SURFACES[1];
+  }
 
   // 新しいボール状態
   function create(pos) {
@@ -858,6 +1040,18 @@ const BallPhysics = (() => {
     const topNew = effTop(course, ni);
     const groundNew = topNew + R;
 
+    // ---- カップマグネット（アイテム）：カップ周辺の転がるボールを強く引き寄せる ----
+    if (ball.magnet && ball.onGround && ni >= 0) {
+      const cp = course.cupPos();
+      const dx = nx - cp[0], dz = nz - cp[2];
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05) {
+        vel[0] -= dx / d * 9 * dt; vel[2] -= dz / d * 9 * dt;
+        const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
+        if (hs > 4) { vel[0] *= 4 / hs; vel[2] *= 4 / hs; }
+      }
+    }
+
     // ---- カップ判定 ----
     if (ni === course.cupIdx()) {
       const cp = course.cupPos();
@@ -911,7 +1105,7 @@ const BallPhysics = (() => {
         ball.moving = false;
         return { type: "water" };
       } else {
-        const sd = surfDef(sNew);
+        const sd = surfDef(sNew, course);
         const vy = -vel[1];
         if (!ball.onGround) {
           // 着地
@@ -945,7 +1139,7 @@ const BallPhysics = (() => {
       } else {
         ny = groundNew;
         vel[1] = 0;
-        const sd = surfDef(sNew);
+        const sd = surfDef(sNew, course);
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;
@@ -1056,7 +1250,38 @@ const BallPhysics = (() => {
     };
   }
 
-  return { create, launch, step, advance, estimate, shotOpts, simulateDistance };
+  // 外から力を加える（爆発・竜巻など）。止まっているボールも飛ぶ
+  function push(ball, v) {
+    if (!ball.moving) {
+      ball.t = 0; ball.bounces = 0; ball.curve = [0, 0]; ball.club = null; ball.lipCd = 0;
+      ball.carry = null; ball.startPos = ball.pos.slice(); ball.maxY = ball.pos[1];
+    }
+    ball.vel[0] += v[0]; ball.vel[1] += v[1]; ball.vel[2] += v[2];
+    if (v[1] > 0.5) { ball.onGround = false; ball.pos[1] += 0.05; }
+    ball.moving = true;
+  }
+
+  // 落下予測（曲がり・ランダムなし）。{ carry:[x,y,z], rest:[x,y,z], path:[[x,y,z]...], end:'stop'|'water'|'ob'|'cup' }
+  function predict(fromPos, dir, opts, course, wind) {
+    const b = create(fromPos);
+    const o = Object.assign({}, opts, { curveAccel: 0 });
+    launch(b, dir, o);
+    const path = [b.pos.slice()];
+    let carry = null, end = "stop", acc = 0;
+    for (let i = 0; i < 700 && b.moving; i++) {
+      const evs = advance(b, course, wind, 50);
+      acc += 50;
+      if (!b.onGround && acc >= 150) { acc = 0; path.push(b.pos.slice()); }
+      for (const e of evs) {
+        if (e.type === "land" && carry === null) carry = b.pos.slice();
+        if (e.type === "water" || e.type === "ob" || e.type === "cup") end = e.type;
+      }
+    }
+    path.push(b.pos.slice());
+    return { carry: carry || b.pos.slice(), rest: b.pos.slice(), path, end };
+  }
+
+  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict };
 })();
 
 // ----- 05_mesh_fx.js -----------------------------------------------
@@ -1072,12 +1297,13 @@ const BallPhysics = (() => {
 // =====================================================================
 
 const MeshMgr = (() => {
-  const ents = {}; // eId -> { tag, type }
+  const ents = {}; // eId -> { tag, type, expireAt }
 
-  function create(tag, type, opts, pos) {
+  // name: 名札に出す文字（"" で非表示）
+  function create(tag, type, opts, pos, name) {
     if (!A.has("attemptCreateMeshEntity")) return null;
     let id = null;
-    try { id = api.attemptCreateMeshEntity(type, opts, "", { doPhysics: false }); }
+    try { id = api.attemptCreateMeshEntity(type, opts, name || "", { doPhysics: false }); }
     catch (e) { Log.err("createMesh " + type, e); id = null; }
     if (id === null || id === undefined) return null;
     ents[id] = { tag, type };
@@ -1116,7 +1342,24 @@ const MeshMgr = (() => {
   }
   function count() { return Object.keys(ents).length; }
 
-  return { create, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count };
+  // 寿命付きメッシュ（爆発・レーザー・氷など）：ttlMs 後に必ず deleteEntity される
+  function createTemp(tag, type, opts, pos, ttlMs, name) {
+    const id = create(tag, type, opts, pos, name);
+    if (id !== null) ents[id].expireAt = U.nowMs() + (ttlMs || 1000);
+    return id;
+  }
+  function setTtl(id, ttlMs) { if (id !== null && ents[id]) ents[id].expireAt = U.nowMs() + ttlMs; }
+  function exists(id) { return id !== null && id !== undefined && !!ents[id]; }
+  // tick ごとに期限切れを削除
+  function sweep() {
+    const now = U.nowMs();
+    for (const id of Object.keys(ents)) {
+      const e = ents[id];
+      if (e && e.expireAt && e.expireAt <= now) destroy(isNaN(+id) ? id : +id);
+    }
+  }
+
+  return { create, createTemp, setTtl, exists, sweep, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count };
 })();
 
 // ---------------------------------------------------------------------
@@ -1239,22 +1482,63 @@ const Fx = (() => {
     else A.quiet("playSound", pid, name, vol || 1, rate || 1, ps);
   }
 
-  return { particles, trail, burst, fireworks, splash, sandPuff, turfPuff, niceShot, sound };
+  function explosion(p, r, tag) {
+    burst(p, [255, 140, 40], 70, 9);
+    burst(p, [255, 230, 120], 40, 5);
+    particles({ texture: "pixel_puff_6", pos1: [p[0] - 1, p[1], p[2] - 1], pos2: [p[0] + 1, p[1] + 1.5, p[2] + 1],
+      life0: 0.6, life1: 1.2, pow0: 1, pow1: 3, size0: 0.6, size1: 1.1, gravity: [0, 2, 0], count: 25,
+      colors: [{ timeFraction: 0, minColor: [90, 90, 90, 1], maxColor: [160, 160, 160, 1] }] });
+    // 一瞬だけ光る火球メッシュ（寿命付き）
+    const s = Math.max(1, (r || 4) * 0.7);
+    MeshMgr.createTemp(tag || "fx", "Box", { width: s, height: s, depth: s, diffuseColor: [1, 0.5, 0.1], emissiveColor: [1, 0.45, 0.05] },
+      [p[0], CFG.MESH_ORIGIN_CENTER ? p[1] + s / 2 : p[1], p[2]], 260);
+    sound(null, CFG.SFX.boom, 1, U.rand(0.8, 1.1), p, 60);
+  }
+  function ring(p, rgb, r) {
+    for (let k = 0; k < 10; k++) {
+      const a = k / 10 * Math.PI * 2;
+      const q = [p[0] + Math.cos(a) * r, p[1] + 0.3, p[2] + Math.sin(a) * r];
+      particles({ texture: "square_particle", pos1: q, pos2: q, life0: 0.3, life1: 0.6, pow0: 0.3, pow1: 1, size0: 0.2, size1: 0.3,
+        gravity: [0, 1, 0], count: 4, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [255, 255, 255, 1] }] });
+    }
+  }
+  function line(a, b, rgb, n) {
+    const k = n || 8;
+    for (let i = 0; i <= k; i++) {
+      const t = i / k;
+      const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      particles({ texture: "glint", pos1: q, pos2: q, life0: 0.15, life1: 0.3, pow0: 0, pow1: 0.1, size0: 0.15, size1: 0.22,
+        gravity: [0, 0, 0], count: 1, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [255, 255, 255, 1] }] });
+    }
+  }
+  function dot(p, rgb, life) {
+    particles({ texture: "glint", pos1: p, pos2: p, life0: life || 0.4, life1: life || 0.4, pow0: 0, pow1: 0, size0: 0.25, size1: 0.25,
+      gravity: [0, 0, 0], count: 1, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [rgb[0], rgb[1], rgb[2], 1] }] });
+  }
+
+  return { particles, trail, burst, fireworks, splash, sandPuff, turfPuff, niceShot, sound, explosion, ring, line, dot };
 })();
 
-// ----- 06_golf_core.js ---------------------------------------------
+// ----- 06_session.js -----------------------------------------------
 // =====================================================================
-// 06_golf_core.js  ―  ゴルフ進行（ロビー → ホール生成 → ターン制ショット → スコア → リザルト）
+// 06_session.js  ―  共通セッションエンジン（全モード共通）
 //
-// ステップ1：①普通のゴルフモード（1 人〜複数人ターン制、5 ホール）
-// 将来：②バトルゴルフ / ③スコアアタック は S.mode で分岐させ、同じ生成エンジン・物理を使う。
+//  セッション = 1 つのモードの 1 ラウンド。モードごとに専用アリーナを持つので同時進行できる。
+//  ・ホール生成（設計図 → Builder）→ フライオーバー紹介 → プレイ → 次ホール → リザルト
+//  ・ショット操作（3 段階）
+//      ① 1 回目の押下：方向指定モード。マップ（見下ろし）視点 + 落下予測マーカー＆軌道を表示
+//                      ←/→ ボタン（またはマウス）で向きを調整、クラブ持ち替えで予測も更新
+//      ② 2 回目の押下：方向決定 → パワーゲージ開始（マーカーは現在のパワーでの落下点に追従）
+//      ③ 3 回目の押下：パワー決定 → ショット！
+//  ・ボール物理の進行、池/OB/カップイン/ギブアップの共通処理
+//  モード固有のルールは MODES[mode]（07〜09）が持つ。
 // =====================================================================
 
 const Coins = (() => {
   const local = {};
   function init(pid) {
     local[pid] = local[pid] || 0;
-    let amt = A.quiet("getCurrencyAmount", pid, CFG.COIN_ID);
+    const amt = A.quiet("getCurrencyAmount", pid, CFG.COIN_ID);
     if (amt === null || amt === undefined) {
       A.quiet("setCurrency", pid, CFG.COIN_ID, { amount: 0, icon: "coins", iconColour: "gold", persistent: true });
     }
@@ -1273,251 +1557,186 @@ const Coins = (() => {
   return { init, add, get };
 })();
 
-const Golf = (() => {
-  // ---------------- セッション状態 ----------------
-  const S = {
-    active: false, mode: "normal", phase: "idle", phaseAt: 0,
-    holes: [], holeIdx: 0, grid: null, course: null,
-    order: [], P: {}, turn: null, turnAt: 0, turnWarned: false,
-    flying: null, wind: [0, 0], windSpeed: 0,
-    viewer: null, buildMinEnd: 0, flagIds: [], flagBlocks: [],
-    sessionId: 0, lastShot: null,
-  };
-  const lastAlt = {};   // pid -> ms（長押しリピート判定）
-  const lastWarn = {};
+const MODES = {}; // 07_mode_normal / 08_mode_score / 09_mode_battle が登録する
+
+const Core = (() => {
+  const sessions = {};   // mode -> session
+  const byPlayer = {};   // pid -> session
+  let seq = 0;
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
   const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
-  const name = (pid) => { const n = A.quiet("getEntityName", pid); return n ? String(n) : "Player"; };
-  const inSession = (pid) => S.active && !!S.P[pid];
-  const parTotal = () => { let t = 0; for (let i = 0; i <= Math.min(S.holeIdx, S.holes.length - 1); i++) t += S.holes[i].par; return t; };
+  const pname = (pid) => { const n = A.quiet("getEntityName", pid); return n ? String(n) : "Player"; };
+  const tag = (s, name) => "s" + s.id + ":" + name;
+
+  function sessionOf(pid) { return byPlayer[pid] || null; }
+  function get(mode) { return sessions[mode] || null; }
+  function all() { return Object.keys(sessions).map((k) => sessions[k]); }
 
   // ---------------- クラブ配布 ----------------
   function giveClubs(pid) {
     for (const c of CFG.CLUBS) {
-      const item = Items.pick(c.items);
-      A.call("setItemSlot", pid, c.slot, item, 1, {
-        customDisplayName: (c.slot + 1) + ". " + c.name,
-        customDescription: c.desc,
+      A.call("setItemSlot", pid, c.slot, Items.pick(c.items), 1, {
+        customDisplayName: (c.slot + 1) + ". " + c.name, customDescription: c.desc,
       });
     }
   }
+  function clearExtraSlots(pid) { for (let k = 4; k <= 9; k++) A.quiet("setItemSlot", pid, k, "Air"); }
 
-  // メッシュの原点が中心か底面かの差を吸収（CFG.MESH_ORIGIN_CENTER）
+  // メッシュの原点が中心か底面かの差を吸収
   function meshY(centerY, height) { return CFG.MESH_ORIGIN_CENTER ? centerY : centerY - height / 2; }
 
-  // ---------------- ボール ----------------
-  function ballPos(pl) { const p = pl.ball.pos; return [p[0], meshY(p[1], 0.2), p[2]]; }
-  function spawnBallMesh(pid) {
-    const pl = S.P[pid];
-    if (!pl) return;
-    MeshMgr.destroyTag("ball:" + pid);
-    pl.meshId = MeshMgr.create("ball:" + pid, "Box", {
-      width: 0.2, height: 0.2, depth: 0.2,
-      diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1],
-    }, ballPos(pl));
-    if (pl.meshId !== null && S.order.length > 1) {
-      // 複数人ならボールに持ち主の名前を出す
-      A.quiet("setTargetedPlayerSettingForEveryone", pl.meshId, "nameTagInfo", { content: [{ str: pl.name, style: { color: "#ffffff" } }], backgroundColor: "#00000066" }, true);
+  // ---------------- 開始・終了 ----------------
+  function start(mode, pids, opts) {
+    if (sessions[mode]) return null;
+    const rules = MODES[mode];
+    const s = {
+      id: ++seq, mode, rules, arena: CFG.ARENAS[mode], builder: makeBuilder(CFG.ARENAS[mode]),
+      holes: rules.holes(opts || {}), holeIdx: 0, grid: null, course: null,
+      phase: "idle", phaseAt: 0, P: {}, order: pids.slice(), turn: null,
+      wind: [0, 0], windSpeed: 0, viewer: null, flagBlocks: [], buildMinEnd: 0, buildProgress: 0,
+      data: {}, opts: opts || {}, result: null,
+    };
+    if (!s.holes.length) return null;
+    sessions[mode] = s;
+    for (const pid of pids) {
+      byPlayer[pid] = s;
+      s.P[pid] = {
+        pid, name: pname(pid), strokes: 0, scores: [], holed: false, ball: BallPhysics.create([0, 0, 0]),
+        meshId: null, lastShotPos: null, shot: { state: "idle" }, coinsEarned: 0, lastScore: 0,
+        selectedSlot: 0, fx: {}, items: [], points: 0,
+      };
+      giveClubs(pid);
+      clearExtraSlots(pid);
+      Coins.init(pid);
     }
+    if (rules.onStart) rules.onStart(s);
+    startHole(s, 0);
+    return s;
   }
-  function syncBallMesh(pl) { if (pl.meshId !== null) MeshMgr.move(pl.meshId, ballPos(pl)); }
 
-  // ---------------- ロビー ----------------
-  const Lobby = {
-    built: false, entrants: [], countdownEnd: 0,
-    spawn() { const c = CFG.LOBBY_CENTER; return [c[0] + 0.5, c[1] + 1.2, c[2] - 3.5]; },
-    padCenter() { const c = CFG.LOBBY_CENTER; return [c[0], c[1], c[2] + 3]; },
-  };
-
-  function tryBuildLobby() {
-    if (Lobby.built) return;
-    const c = CFG.LOBBY_CENTER;
-    const b = A.quiet("getBlock", c[0], c[1], c[2]);
-    if (b === "Unloaded" || b === undefined) return;
-    const r = CFG.LOBBY_RADIUS;
-    const floor = Blocks.get("lobby"), edge = Blocks.get("lobbyEdge"), pad = Blocks.get("startPad");
-    guard("buildLobby", () => {
-      for (let dx = -r - 1; dx <= r + 1; dx++) for (let dz = -r - 1; dz <= r + 1; dz++) {
-        const d2 = dx * dx + dz * dz;
-        if (d2 > (r + 0.5) * (r + 0.5)) continue;
-        const x = c[0] + dx, z = c[2] + dz;
-        api.setBlockRect([x, c[1] - 1, z], [x, c[1] - 1, z], Blocks.get("soil"));
-        api.setBlock(x, c[1], z, d2 > (r - 0.7) * (r - 0.7) ? edge : floor);
-        api.setBlockRect([x, c[1] + 1, z], [x, c[1] + 6, z], "Air");
+  function end(s, silent) {
+    if (sessions[s.mode] !== s) return;
+    Timers.cancelGroup(tag(s, "turn"));
+    Timers.cancelGroup(tag(s, "hole"));
+    s.builder.cancel();
+    removeViewer(s);
+    clearHoleObjects(s);
+    MeshMgr.destroyPrefix("s" + s.id + ":");
+    if (s.rules.onEnd) guard("rules.onEnd", () => s.rules.onEnd(s));
+    delete sessions[s.mode];
+    const ids = A.quiet("getPlayerIds") || [];
+    for (const pid of Object.keys(s.P)) {
+      delete byPlayer[pid];
+      if (ids.indexOf(pid) >= 0) {
+        resetPlayerView(pid);
+        clearExtraSlots(pid);
+        Hub.sendToRoom(pid, s.mode);
       }
-      const p = Lobby.padCenter();
-      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) api.setBlock(p[0] + dx, p[1], p[2] + dz, pad);
-      Lobby.built = true;
-      Log.info("lobby built");
-    });
+    }
+    s.phase = "ended";
+    if (!silent) UI.broadcastIn(Object.keys(s.P).filter((p) => ids.indexOf(p) >= 0), s.rules.title + " 終了。待機部屋に戻りました", "#aaddff");
   }
 
-  function sendToLobby(pid) {
-    const s = Lobby.spawn();
-    A.call("setPosition", pid, s[0], s[1], s[2]);
-    A.quiet("setCameraDirection", pid, [0, -0.1, 1]);
+  function resetPlayerView(pid) {
     A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
     A.quiet("clearDirectionArrow", pid, null);
     A.quiet("setClientOption", pid, "groundArrowPath", null);
     UI.clearGauge(pid);
   }
 
-  function lobbyJoin(pid, startNow) {
-    if (S.active) {
-      UI.msg(pid, "現在ラウンド中です（ホール " + (S.holeIdx + 1) + "/" + S.holes.length + "）。終わったら参加できます！", "#ffcc66");
-      return;
-    }
-    if (Lobby.entrants.indexOf(pid) < 0) {
-      if (Lobby.entrants.length >= CFG.MAX_PLAYERS) { UI.msg(pid, "満員です（最大 " + CFG.MAX_PLAYERS + " 人）", "#ff6666"); return; }
-      Lobby.entrants.push(pid);
-      UI.broadcast("⛳ " + name(pid) + " がエントリー！（" + Lobby.entrants.length + " 人）", "#aaffaa");
-      Fx.sound(pid, CFG.SFX.turn, 0.6, 1.2);
-    }
-    if (!Lobby.countdownEnd) {
-      Lobby.countdownEnd = U.nowMs() + CFG.LOBBY_COUNTDOWN_MS;
-      UI.broadcast("ノーマルゴルフ（5 ホール）を " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始！ 金色のパッドに乗るか !golf で参加", "#ffff88");
-    }
-    if (startNow) Lobby.countdownEnd = U.nowMs();
-  }
-
-  function lobbyTick() {
-    if (S.active || !Lobby.countdownEnd) return;
-    const ids = A.quiet("getPlayerIds") || [];
-    Lobby.entrants = Lobby.entrants.filter((p) => ids.indexOf(p) >= 0);
-    if (!Lobby.entrants.length) { Lobby.countdownEnd = 0; return; }
-    if (U.nowMs() >= Lobby.countdownEnd) {
-      const list = Lobby.entrants.slice();
-      Lobby.entrants = []; Lobby.countdownEnd = 0;
-      startSession(list, "normal");
-    }
-  }
-
-  // ---------------- セッション ----------------
-  function startSession(pids, mode) {
-    S.sessionId++;
-    S.active = true; S.mode = mode || "normal";
-    S.holes = COURSES_NORMAL.slice();
-    S.holeIdx = 0;
-    S.order = pids.slice();
-    S.P = {};
-    for (const pid of pids) {
-      S.P[pid] = {
-        pid, name: name(pid), strokes: 0, scores: [], holed: false, ball: BallPhysics.create([0, 0, 0]),
-        meshId: null, lastShotPos: null, charging: null, coinsEarned: 0, lastScore: 0,
-      };
-      giveClubs(pid);
-      Coins.init(pid);
-    }
-    UI.broadcast("🏌 " + CFG.TITLE + " ノーマルモード開始！ 参加: " + pids.map(name).join(", "), "#88ff88");
-    startHole(0);
-  }
-
-  function endSession(silent) {
-    Timers.cancelGroup("turn");
-    Timers.cancelGroup("hole");
-    Builder.cancel();
-    removeViewer();
-    clearHoleObjects();
-    const pids = Object.keys(S.P);
-    S.active = false; S.phase = "idle"; S.P = {}; S.order = []; S.turn = null; S.flying = null;
-    S.grid = null; S.course = null;
-    const ids = A.quiet("getPlayerIds") || [];
-    for (const pid of pids) if (ids.indexOf(pid) >= 0) sendToLobby(pid);
-    if (!silent) UI.broadcast("ロビーに戻りました。金色のパッドに乗ると次のラウンドに参加できます", "#aaddff");
-  }
-
-  function clearHoleObjects() {
-    MeshMgr.destroyTag("hole");
-    MeshMgr.destroyPrefix("ball:");
-    Timers.cancelGroup("fx");
-    for (const b of S.flagBlocks) A.quiet("setBlock", b[0], b[1], b[2], "Air");
-    S.flagBlocks = [];
-    for (const pid in S.P) S.P[pid].meshId = null;
+  function clearHoleObjects(s) {
+    MeshMgr.destroyTag(tag(s, "hole"));
+    MeshMgr.destroyPrefix(tag(s, "ball:"));
+    MeshMgr.destroyPrefix(tag(s, "aim:"));
+    MeshMgr.destroyPrefix(tag(s, "fx"));
+    Timers.cancelGroup(tag(s, "fx"));
+    for (const b of s.flagBlocks) A.quiet("setBlock", b[0], b[1], b[2], "Air");
+    s.flagBlocks = [];
+    for (const pid in s.P) { s.P[pid].meshId = null; s.P[pid].shot = { state: "idle" }; }
+    if (s.rules.onClearHole) guard("rules.onClearHole", () => s.rules.onClearHole(s));
   }
 
   // ---------------- ホール開始（設計図 → 生成） ----------------
-  function startHole(i) {
-    Timers.cancelGroup("turn");
-    clearHoleObjects();
-    S.holeIdx = i;
-    const design = S.holes[i];
+  function startHole(s, i) {
+    Timers.cancelGroup(tag(s, "turn"));
+    clearHoleObjects(s);
+    s.holeIdx = i;
+    const design = s.holes[i];
     let grid = null;
     try { grid = CourseGen.compile(design); } catch (e) { Log.err("compile " + design.id, e); }
-    if (!grid) { // 壊れた設計図はスキップ
-      if (i + 1 < S.holes.length) return startHole(i + 1);
-      return finalResults();
+    if (!grid) {
+      if (i + 1 < s.holes.length) return startHole(s, i + 1);
+      return s.rules.finish(s);
     }
-    S.grid = grid;
-    S.course = Course(grid);
-    // 風
+    s.grid = grid;
+    s.course = Course(grid, s.arena);
     const ws = U.round1(U.rand(grid.wind[0], grid.wind[1]));
     const wa = Math.random() * Math.PI * 2;
-    S.windSpeed = ws;
-    S.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
-    // プレイヤー初期化
-    const tee = S.course.teePos();
-    for (const pid of S.order) {
-      const pl = S.P[pid];
-      pl.strokes = 0; pl.holed = false; pl.charging = null;
+    s.windSpeed = ws;
+    s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
+    const tee = s.course.teePos();
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      pl.strokes = 0; pl.holed = false; pl.finishOrder = 0; pl.shot = { state: "idle" };
       pl.ball = BallPhysics.create([tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]]);
       pl.lastShotPos = pl.ball.pos.slice();
     }
-    S.turn = null; S.flying = null;
-    // 生成開始：プレイヤーは上空の見学台へ
-    Builder.start(grid);
-    S.phase = "build"; S.phaseAt = U.nowMs();
-    S.buildMinEnd = U.nowMs() + 1200;
-    const c = S.course.center();
-    placeViewer(c[0], c[2]);
-    for (const pid of S.order) {
-      UI.big(pid, "HOLE " + (i + 1) + " を生成中…", 1600, "#ffffff");
-    }
+    s.turn = null;
+    s.builder.start(grid);
+    s.phase = "build"; s.phaseAt = U.nowMs();
+    s.buildMinEnd = U.nowMs() + 1200;
+    const c = s.course.center();
+    placeViewer(s, c[0], c[2]);
+    for (const pid of s.order) UI.big(pid, "HOLE " + (i + 1) + " を生成中…", 1600, "#ffffff");
   }
 
   // 見学台（ガラス 3x3）：生成中にプレイヤーを置いてチャンクをロードさせる
-  function placeViewer(x, z) {
-    removeViewer();
-    const y = Builder.clearTop() + 4;
+  function placeViewer(s, x, z) {
+    removeViewer(s);
+    const y = BuilderStatic.clearTop() + 4;
     const bx = Math.floor(x), bz = Math.floor(z);
     const blk = Blocks.get("viewer");
     const cells = [];
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      if (A.call("setBlock", bx + dx, y, bz + dz, blk) !== false) cells.push([bx + dx, y, bz + dz]);
+      A.call("setBlock", bx + dx, y, bz + dz, blk);
+      cells.push([bx + dx, y, bz + dz]);
     }
-    S.viewer = { x: bx, y, z: bz, cells, movedAt: U.nowMs() };
-    for (const pid of S.order) {
-      A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5);
-    }
+    s.viewer = { x: bx, y, z: bz, cells, movedAt: U.nowMs() };
+    for (const pid of s.order) A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5);
   }
-  function removeViewer() {
-    if (!S.viewer) return;
-    for (const c of S.viewer.cells) A.quiet("setBlock", c[0], c[1], c[2], "Air");
-    S.viewer = null;
+  function removeViewer(s) {
+    if (!s.viewer) return;
+    for (const c of s.viewer.cells) A.quiet("setBlock", c[0], c[1], c[2], "Air");
+    s.viewer = null;
   }
 
-  function buildTick() {
-    const res = Builder.step(CFG.BUILD_BUDGET_PER_TICK);
+  function buildTick(s) {
+    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK);
     if (!res.done) {
-      if (res.needViewerAt && S.viewer && U.nowMs() - S.viewer.movedAt > CFG.BUILD_RETRY_MS) {
-        placeViewer(res.needViewerAt[0], res.needViewerAt[1]);
-      }
-      S.buildProgress = res.progress;
+      if (res.needViewerAt && s.viewer && U.nowMs() - s.viewer.movedAt > CFG.BUILD_RETRY_MS) placeViewer(s, res.needViewerAt[0], res.needViewerAt[1]);
+      s.buildProgress = res.progress;
       return;
     }
-    S.buildProgress = 1;
-    if (U.nowMs() < S.buildMinEnd) return;
-    onHoleBuilt();
+    s.buildProgress = 1;
+    if (U.nowMs() < s.buildMinEnd) return;
+    onHoleBuilt(s);
   }
 
-  function onHoleBuilt() {
-    removeViewer();
-    const course = S.course, grid = S.grid;
+  function dirTo(a, b) {
+    const dx = b[0] - a[0], dz = b[2] - a[2];
+    const l = Math.sqrt(dx * dx + dz * dz) || 1;
+    return [dx / l, dz / l];
+  }
+
+  function onHoleBuilt(s) {
+    removeViewer(s);
+    const course = s.course;
     const cup = course.cupPos();
-    // 旗（メッシュ）：白いポール + 赤い旗。失敗したらブロックで代用
-    const pole = MeshMgr.create("hole", "Box", { width: 0.07, height: 2.6, depth: 0.07, diffuseColor: [1, 1, 1], emissiveColor: [0.5, 0.5, 0.5] },
+    // 旗：白いポール + 赤い旗（メッシュ）。失敗したらブロックで代用
+    const pole = MeshMgr.create(tag(s, "hole"), "Box", { width: 0.07, height: 2.6, depth: 0.07, diffuseColor: [1, 1, 1], emissiveColor: [0.5, 0.5, 0.5] },
       [cup[0], meshY(cup[1] + 1.3, 2.6), cup[2]]);
-    const flag = MeshMgr.create("hole", "Box", { width: 0.85, height: 0.55, depth: 0.04, diffuseColor: [1, 0.08, 0.08], emissiveColor: [0.75, 0, 0] },
+    const flag = MeshMgr.create(tag(s, "hole"), "Box", { width: 0.85, height: 0.55, depth: 0.04, diffuseColor: [1, 0.08, 0.08], emissiveColor: [0.75, 0, 0] },
       [cup[0] + 0.46, meshY(cup[1] + 2.28, 0.55), cup[2]]);
     if (pole === null || flag === null) {
       if (pole !== null) MeshMgr.destroy(pole);
@@ -1526,16 +1745,15 @@ const Golf = (() => {
       A.call("setBlock", fx, fy, fz, Blocks.get("poleBlk"));
       A.call("setBlock", fx, fy + 1, fz, Blocks.get("poleBlk"));
       A.call("setBlock", fx, fy + 2, fz, Blocks.get("flagBlk"));
-      S.flagBlocks = [[fx, fy, fz], [fx, fy + 1, fz], [fx, fy + 2, fz]];
+      s.flagBlocks = [[fx, fy, fz], [fx, fy + 1, fz], [fx, fy + 2, fz]];
     }
-    // ボール
-    for (const pid of S.order) spawnBallMesh(pid);
-    // ティーへ移動 + フライオーバー演出
+    for (const pid of s.order) spawnBallMesh(s, pid);
     const tee = course.teePos();
     const dir = dirTo(tee, cup);
-    const d = S.holes[S.holeIdx];
+    const d = s.holes[s.holeIdx];
     const distY = U.yards(U.hyp2(cup[0] - tee[0], cup[2] - tee[2]));
-    S.order.forEach((pid, k) => {
+    const themeName = course.theme.name ? "［" + course.theme.name + "］" : "";
+    s.order.forEach((pid, k) => {
       const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
       const px = tee[0] - dir[0] * 2.2 + dir[1] * off, pz = tee[2] - dir[1] * 2.2 - dir[0] * off;
       A.call("setPosition", pid, px, course.standY(px, pz) + 0.05, pz);
@@ -1549,38 +1767,43 @@ const Golf = (() => {
           { timeMs: CFG.HOLE_INTRO_MS, position: [tee[0] - dir[0] * 6, tee[1] + 4, tee[2] - dir[1] * 6], lookAt: cup },
         ],
       });
-      UI.big(pid, "HOLE " + (S.holeIdx + 1) + "  PAR " + d.par, CFG.HOLE_INTRO_MS, "#ffffff");
-      UI.msg(pid, "⛳ HOLE " + (S.holeIdx + 1) + "「" + d.name + "」 PAR " + d.par + " / " + distY + "y / 風 " + S.windSpeed + "m/s ― " + (d.desc || ""), "#ffffff");
+      UI.big(pid, "HOLE " + (s.holeIdx + 1) + "  PAR " + d.par, CFG.HOLE_INTRO_MS, "#ffffff");
+      UI.msg(pid, "⛳ " + themeName + "HOLE " + (s.holeIdx + 1) + "「" + d.name + "」 PAR " + d.par + " / " + distY + "y / 風 " + s.windSpeed + "m/s ― " + (d.desc || ""), "#ffffff");
     });
-    S.phase = "intro"; S.phaseAt = U.nowMs();
-    const sid = S.sessionId;
+    if (s.rules.onHoleBuilt) s.rules.onHoleBuilt(s);
+    s.phase = "intro"; s.phaseAt = U.nowMs();
+    const sid = s.id;
     Timers.after(CFG.HOLE_INTRO_MS + 150, () => {
-      if (!S.active || S.sessionId !== sid || S.phase !== "intro") return;
-      for (const pid of S.order) A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 500 });
-      S.phase = "play"; S.phaseAt = U.nowMs();
-      nextTurn();
-    }, "hole");
+      if (sessions[s.mode] !== s || s.id !== sid || s.phase !== "intro") return;
+      for (const pid of s.order) A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 500 });
+      s.phase = "play"; s.phaseAt = U.nowMs();
+      s.rules.onPlay(s);
+    }, tag(s, "hole"));
   }
 
-  // ---------------- ターン ----------------
-  function dirTo(a, b) {
-    const dx = b[0] - a[0], dz = b[2] - a[2];
-    const l = Math.sqrt(dx * dx + dz * dz) || 1;
-    return [dx / l, dz / l];
+  // ---------------- ボール ----------------
+  function ballMeshPos(pl) { const p = pl.ball.pos; return [p[0], meshY(p[1], 0.2), p[2]]; }
+  function spawnBallMesh(s, pid) {
+    const pl = s.P[pid];
+    if (!pl) return;
+    MeshMgr.destroyTag(tag(s, "ball:" + pid));
+    pl.meshId = MeshMgr.create(tag(s, "ball:" + pid), "Box", {
+      width: 0.2, height: 0.2, depth: 0.2, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1],
+    }, ballMeshPos(pl), s.order.length > 1 ? pl.name : "");
   }
-  function distToCup(pl) {
-    const c = S.course.cupPos();
+  function syncBallMesh(s, pl) { if (pl.meshId !== null) MeshMgr.move(pl.meshId, ballMeshPos(pl)); }
+
+  function distToCup(s, pl) {
+    const c = s.course.cupPos();
     return U.hyp2(c[0] - pl.ball.pos[0], c[2] - pl.ball.pos[2]);
   }
-  function lieOf(pl) {
-    const i = S.course.idx(pl.ball.pos[0], pl.ball.pos[2]);
-    return S.course.surf(i) || SURF.ROUGH;
+  function lieOf(s, pl) {
+    const i = s.course.idx(pl.ball.pos[0], pl.ball.pos[2]);
+    return s.course.surf(i) || SURF.ROUGH;
   }
-
-  // 状況に合ったクラブを自動選択（テンポ重視）
-  function suggestClub(pl) {
-    const lie = lieOf(pl);
-    const d = distToCup(pl);
+  function suggestClub(s, pl) {
+    const lie = lieOf(s, pl);
+    const d = distToCup(s, pl);
     if (lie === SURF.GREEN) return clubById("putter");
     if (lie === SURF.BUNKER) return clubById("wedge");
     if (d <= 6 && lie === SURF.FAIRWAY) return clubById("putter");
@@ -1589,193 +1812,292 @@ const Golf = (() => {
     return clubById("driver");
   }
 
-  function nextTurn() {
-    if (!S.active || S.phase !== "play") return;
-    const live = S.order.filter((pid) => S.P[pid] && !S.P[pid].holed);
-    if (!live.length) return endHole();
-    let pick = null;
-    const onTee = live.filter((pid) => S.P[pid].strokes === 0);
-    if (onTee.length) pick = onTee[0]; // オナー順（S.order は前ホールの成績順）
-    else {
-      let best = -1;
-      for (const pid of live) { const d = distToCup(S.P[pid]); if (d > best) { best = d; pick = pid; } }
-    }
-    S.turn = pick; S.turnAt = U.nowMs(); S.turnWarned = false;
-    for (const pid of S.order) if (pid !== pick) UI.clearGauge(pid);
-    const pl = S.P[pick];
-    // ボールの後ろへ移動してカップを向く
-    const cup = S.course.cupPos();
+  // ボールの後ろへ移動してカップを向く（ターン制モード用）
+  function teleportBehindBall(s, pid) {
+    const pl = s.P[pid];
+    const cup = s.course.cupPos();
     const dir = dirTo(pl.ball.pos, cup);
     const px = pl.ball.pos[0] - dir[0] * 1.6, pz = pl.ball.pos[2] - dir[1] * 1.6;
-    const py = Math.max(S.course.standY(px, pz), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
-    A.call("setPosition", pick, px, py, pz);
-    A.quiet("setCameraDirection", pick, [dir[0], -0.32, dir[1]]);
-    const club = suggestClub(pl);
-    A.quiet("setSelectedInventorySlotI", pick, club.slot);
+    const py = Math.max(s.course.standY(px, pz), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
+    A.call("setPosition", pid, px, py, pz);
+    A.quiet("setCameraDirection", pid, [dir[0], -0.32, dir[1]]);
+    const club = suggestClub(s, pl);
+    A.quiet("setSelectedInventorySlotI", pid, club.slot);
     pl.selectedSlot = club.slot;
-    A.quiet("setDirectionArrow", pick, "cup", [cup[0], cup[1] + 0.5, cup[2]], "カップ", true, { color: "#ff5555" });
-    if (lieOf(pl) === SURF.GREEN) A.quiet("setClientOption", pick, "groundArrowPath", { target: [cup[0], cup[1], cup[2]], colour: "#ffffff" });
-    else A.quiet("setClientOption", pick, "groundArrowPath", null);
-    Fx.sound(pick, CFG.SFX.turn, 0.7, 1);
-    const left = U.yards(distToCup(pl));
-    UI.big(pick, S.order.length > 1 ? "あなたの番！" : (pl.strokes + 1) + " 打目", 1300, "#ffff66");
-    UI.msg(pick, "▶ " + (pl.strokes + 1) + " 打目 ・ 残り " + left + "y ・ " + CFG.SURFACES[lieOf(pl)].name + " ・ おすすめ: " + club.name, "#ffff99");
-    for (const pid of S.order) if (pid !== pick) UI.msg(pid, "⏳ " + pl.name + " の番（" + (pl.strokes + 1) + " 打目・残り " + left + "y）", "#cccccc");
+    showCupGuides(s, pid);
   }
-
-  function endTurnDelayed() {
-    const sid = S.sessionId;
-    Timers.after(CFG.TURN_DELAY_MS, () => {
-      if (!S.active || S.sessionId !== sid || S.phase !== "play") return;
-      nextTurn();
-    }, "turn");
-  }
-
-  // ---------------- 入力（右クリック / F キー / タップ） ----------------
-  function onAltAction(pid) {
-    const now = U.nowMs();
-    const prev = lastAlt[pid] || 0;
-    lastAlt[pid] = now;
-    if (now - prev < CFG.GAUGE.PRESS_GAP_MS) return; // 長押しリピートは無視
-    onPress(pid);
-  }
-
-  function onPress(pid) {
-    if (!S.active) return;
-    const pl = S.P[pid];
-    if (!pl) return;
-    if (S.phase !== "play") return;
-    if (S.turn !== pid) {
-      if (S.turn && !pl.holed && (!lastWarn[pid] || U.nowMs() - lastWarn[pid] > 2500)) {
-        lastWarn[pid] = U.nowMs();
-        const t = S.turn && S.P[S.turn] ? S.P[S.turn].name : "-";
-        UI.flying(pid, "今は " + t + " の番です");
-      }
-      return;
-    }
-    if (S.flying || pl.ball.moving) return;
-    if (!pl.charging) {
-      const club = clubBySlot(currentSlot(pid)) || suggestClub(pl);
-      pl.charging = { start: U.nowMs(), club };
-      Fx.sound(pid, CFG.SFX.turn, 0.35, 1.6);
-      return;
-    }
-    const g = gaugeValue(pl);
-    shoot(pid, g.value, g.rising);
+  function showCupGuides(s, pid) {
+    const pl = s.P[pid];
+    const cup = s.course.cupPos();
+    A.quiet("setDirectionArrow", pid, "cup", [cup[0], cup[1] + 0.5, cup[2]], "カップ", true, { color: "#ff5555" });
+    if (lieOf(s, pl) === SURF.GREEN) A.quiet("setClientOption", pid, "groundArrowPath", { target: [cup[0], cup[1], cup[2]], colour: "#ffffff" });
+    else A.quiet("setClientOption", pid, "groundArrowPath", null);
   }
 
   function currentSlot(pid) {
     const s = A.quiet("getSelectedInventorySlotI", pid);
-    return typeof s === "number" ? s : (S.P[pid] && S.P[pid].selectedSlot) || 0;
+    if (typeof s === "number") return s;
+    const ss = byPlayer[pid];
+    return ss && ss.P[pid] ? ss.P[pid].selectedSlot : 0;
   }
 
-  function onSelectSlot(pid, slot) {
-    const pl = S.P[pid];
-    if (!pl) return;
-    pl.selectedSlot = slot;
-    if (pl.charging && clubBySlot(slot) && clubBySlot(slot).id !== pl.charging.club.id) {
-      pl.charging = null;
-      UI.clearGauge(pid);
-      UI.flying(pid, "クラブ持ち替え：スイングをキャンセル");
+  // ---------------- ショット操作（方向 → パワー → ショット） ----------------
+  function facingDir(pid) {
+    const fi = A.quiet("getPlayerFacingInfo", pid);
+    if (fi && fi.dir) {
+      const l = U.hyp2(fi.dir[0], fi.dir[2]);
+      if (l > 0.05) return [fi.dir[0] / l, fi.dir[2] / l];
+    }
+    return null;
+  }
+  function rotate(dir, deg) {
+    const a = deg * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+    // 右方向 = (dz, -dx)（+z 前方で右が +x の座標系）
+    return [dir[0] * c + dir[1] * sn, dir[1] * c - dir[0] * sn];
+  }
+  const heading = (dir) => Math.atan2(dir[0], dir[1]) * 180 / Math.PI;
+
+  function press(s, pid) {
+    const pl = s.P[pid];
+    if (!pl || s.phase !== "play") return;
+    if (s.rules.onPressItem && s.rules.onPressItem(s, pl)) return; // アイテムスロット選択中ならアイテム使用
+    if (pl.ball.moving || pl.holed) return;
+    const st = pl.shot.state;
+    if (st === "idle") {
+      const ok = s.rules.canShoot(s, pl);
+      if (ok !== true) { UI.flyingThrottled(pid, ok || "今は打てません"); return; }
+      enterAim(s, pl);
+    } else if (st === "aim") {
+      enterPower(s, pl);
+    } else if (st === "power") {
+      const g = gaugeValue(pl);
+      fire(s, pl, g.value, g.rising);
     }
   }
 
-  // ゲージ：0→1→0 を往復。ラグ補正込み
+  function shotClub(pid, pl, s) { return clubBySlot(currentSlot(pid)) || suggestClub(s, pl); }
+
+  function enterAim(s, pl) {
+    const pid = pl.pid;
+    const club = shotClub(pid, pl, s);
+    const dir = facingDir(pid) || dirTo(pl.ball.pos, s.course.cupPos());
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
+    const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
+    const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
+    pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
+    updatePrediction(s, pl, 1);
+    updateMapCamera(s, pl, true);
+    Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
+    UI.msg(pid, "🎯 方向指定：←/→ ボタン（またはマウス）で向き調整・1〜4 でクラブ変更 → もう一度押してパワーへ（X でキャンセル）", "#ffffaa");
+  }
+
+  function enterPower(s, pl) {
+    const pid = pl.pid;
+    const sh = pl.shot;
+    const ok = s.rules.canShoot(s, pl); // 方向指定中に離れた・スタンした等
+    if (ok !== true) { cancelShot(s, pl, ok || "今は打てません"); return; }
+    const club = shotClub(pid, pl, s);
+    sh.club = club;
+    sh.state = "power";
+    sh.start = U.nowMs();
+    sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
+    sh.predAt = 0;
+    // 打つ方向を後ろから見るカメラ
+    const b = pl.ball.pos, d = sh.dir;
+    const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 20, b[1], b[2] + d[1] * 20];
+    A.quiet("setClientOption", pid, "gameCamera", {
+      mode: "fixed", position: [b[0] - d[0] * 5, b[1] + 2.6, b[2] - d[1] * 5], lookAt: [look[0], look[1], look[2]], blendInMs: 350,
+    });
+    Fx.sound(pid, CFG.SFX.turn, 0.4, 1.7);
+  }
+
+  function cancelShot(s, pl, msg) {
+    if (pl.shot.state === "idle") return;
+    MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
+    pl.shot = { state: "idle" };
+    UI.clearGauge(pl.pid);
+    A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
+    if (msg) UI.flying(pl.pid, msg);
+  }
+
+  // ゲージ：0→1→0 を往復。at 未指定（決定時）はラグ補正込み
   function gaugeValue(pl, at) {
-    const c = pl.charging;
-    const t = Math.max(0, ((at || U.nowMs()) - c.start - (at ? 0 : CFG.GAUGE.LAG_COMP_MS)) / c.club.gaugeMs);
+    const sh = pl.shot;
+    const t = Math.max(0, ((at || U.nowMs()) - sh.start - (at ? 0 : CFG.GAUGE.LAG_COMP_MS)) / sh.gaugeMs);
     const u = t % 2;
     return { value: u <= 1 ? u : 2 - u, rising: u <= 1 };
   }
 
-  // ---------------- ショット ----------------
-  function shoot(pid, power, rising) {
-    const pl = S.P[pid];
-    const club = pl.charging.club;
-    pl.charging = null;
+  function lieMul(s, pl, club) {
+    const lieDef = s.course.surfDef(lieOf(s, pl)).lie;
+    return club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
+  }
+
+  function shotOptsFor(s, pl, club, gaugeVal) {
+    const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
+    let opts = BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0);
+    if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, true) || opts;
+    return opts;
+  }
+
+  function updatePrediction(s, pl, gaugeVal) {
+    const sh = pl.shot;
+    const opts = shotOptsFor(s, pl, sh.club, gaugeVal);
+    sh.pred = BallPhysics.predict(pl.ball.pos, sh.dir, opts, s.course, s.wind);
+    sh.predAt = U.nowMs();
+    const c = sh.pred.carry, r = sh.pred.rest;
+    MeshMgr.move(sh.marker, [c[0], meshY(c[1] + 0.06, 0.12), c[2]]);
+    MeshMgr.move(sh.restMarker, [r[0], meshY(r[1] + 0.05, 0.1), r[2]]);
+  }
+
+  function updateMapCamera(s, pl, force) {
+    const sh = pl.shot;
+    const hd = heading(sh.dir);
+    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 2 && U.nowMs() - sh.camAt < 1000) return;
+    if (!force && U.nowMs() - sh.camAt < 180) return;
+    sh.camAt = U.nowMs(); sh.camHeading = hd;
+    const b = pl.ball.pos, cup = s.course.cupPos();
+    const targets = [[b[0], b[1], b[2]], [cup[0], cup[1], cup[2]]];
+    if (sh.pred) { targets.push(sh.pred.carry.slice()); targets.push(sh.pred.rest.slice()); }
+    A.quiet("setClientOption", pl.pid, "gameCamera", {
+      mode: "frame", targets, viewElevation: CFG.AIM.MAP_ELEVATION, viewHeading: hd,
+      padding: 4, closestDistance: 14, furthestDistance: 160, blendInMs: force ? 350 : 150,
+    });
+  }
+
+  function aimTick(s, pl, ms) {
+    const sh = pl.shot;
+    let changed = false;
+    if (sh.rot) { sh.dir = rotate(sh.dir, sh.rot * CFG.AIM.ROT_DEG_PER_SEC * ms / 1000); changed = true; }
+    if (CFG.AIM.MOUSE_FOLLOW) {
+      const f = facingDir(pl.pid);
+      if (f && sh.yaw) {
+        const delta = (heading(f) - heading(sh.yaw) + 540) % 360 - 180;
+        if (Math.abs(delta) > 0.4) { sh.dir = rotate(sh.dir, delta); changed = true; }
+      }
+      if (f) sh.yaw = f;
+    }
+    const club = shotClub(pl.pid, pl, s);
+    if (club.id !== sh.club.id) { sh.club = club; changed = true; }
+    const now = U.nowMs();
+    if ((changed || sh.dirty) && now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { sh.dirty = false; updatePrediction(s, pl, 1); updateMapCamera(s, pl, false); }
+    else if (changed) sh.dirty = true;
+    if (sh.pred && now - sh.dotAt >= CFG.AIM.PATH_DOT_INTERVAL_MS) {
+      sh.dotAt = now;
+      const p = sh.pred.path;
+      const step = Math.max(1, Math.ceil(p.length / 14));
+      for (let k = 0; k < p.length; k += step) Fx.dot(p[k], [255, 240, 120], 0.45);
+    }
+  }
+
+  function powerTick(s, pl) {
+    const sh = pl.shot;
+    const club = shotClub(pl.pid, pl, s);
+    if (club.id !== sh.club.id) { // パワー中に持ち替え → 方向指定に戻る
+      sh.state = "aim"; sh.club = club; sh.dirty = true; UI.clearGauge(pl.pid); updateMapCamera(s, pl, true);
+      UI.flying(pl.pid, "クラブ変更：方向指定に戻ります");
+      return;
+    }
+    const g = gaugeValue(pl, U.nowMs());
+    const opts = shotOptsFor(s, pl, club, g.value);
+    const est = BallPhysics.estimate(club, Math.pow(g.value, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(U.clamp(Math.pow(g.value, club.gaugeCurve || 1), 0.02, 1))), 2);
+    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est));
+    if (U.nowMs() - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) updatePrediction(s, pl, g.value);
+  }
+
+  function fire(s, pl, gaugeVal, rising) {
+    const pid = pl.pid;
+    const sh = pl.shot;
+    const club = sh.club;
+    const dir0 = sh.dir;
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    pl.shot = { state: "idle" };
     UI.clearGauge(pid);
-    const gaugeVal = U.clamp(power, 0, 1);
-    power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
-    const lie = lieOf(pl);
-    const lieDef = (CFG.SURFACES[lie] || CFG.SURFACES[1]).lie;
-    let powerMul = club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
+    gaugeVal = U.clamp(gaugeVal, 0, 1);
+    const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
+    const lie = lieOf(s, pl);
+    const lieDef = s.course.surfDef(lie).lie;
+    let powerMul = lieMul(s, pl, club);
     const G = CFG.GAUGE;
     const just = !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
     if (just) powerMul *= G.JUST_BONUS;
-    // 方向：カメラの水平向き
-    let dir = null;
-    const fi = A.quiet("getPlayerFacingInfo", pid);
-    if (fi && fi.dir) {
-      const l = U.hyp2(fi.dir[0], fi.dir[2]);
-      if (l > 0.05) dir = [fi.dir[0] / l, fi.dir[2] / l];
-    }
-    if (!dir) dir = dirTo(pl.ball.pos, S.course.cupPos());
-    // ばらつき（曲がり）
-    let disp = 0, angleErr = 0, curve = 0;
-    if (club.putter) {
-      angleErr = rising ? 0 : U.randn() * 0.035;
-    } else if (!just) {
-      disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
+    let dir = dir0, angleErr = 0, curve = 0;
+    if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
+    else if (!just) {
+      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
       curve = U.randn() * disp * club.curveMax;
       angleErr = U.randn() * disp * 0.035;
     }
-    if (angleErr) {
-      const c = Math.cos(angleErr), s = Math.sin(angleErr);
-      dir = [dir[0] * c - dir[1] * s, dir[0] * s + dir[1] * c];
-    }
+    if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
     pl.lastShotPos = pl.ball.pos.slice();
     pl.strokes++;
-    const opts = BallPhysics.shotOpts(club, power, powerMul, curve);
+    let opts = BallPhysics.shotOpts(club, power, powerMul, curve);
+    if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
     BallPhysics.launch(pl.ball, dir, opts);
-    S.flying = pid;
-    S.lastShot = { pid, club, power, just, curve, start: pl.lastShotPos.slice(), lie };
-    // 演出
+    pl.ball.blasted = false;
+    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null };
     const p = pl.lastShotPos;
     if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
     Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
     if (just) {
       Fx.niceShot(p);
       Fx.sound(pid, CFG.SFX.nice, 0.8, 1.2);
-      for (const id of S.order) UI.big(id, id === pid ? "ナイスショット！" : pl.name + " ナイスショット！", 1400, "#ffd84a");
+      for (const id of s.order) UI.big(id, id === pid ? "ナイスショット！" : pl.name + " ナイスショット！", 1400, "#ffd84a");
       A.quiet("shakePlayerCamera", pid, 0.25, 200);
     } else if (!club.putter && Math.abs(curve) > club.curveMax * 0.45) {
       UI.flying(pid, curve > 0 ? "フック！（左へ曲がる）" : "スライス！（右へ曲がる）");
     }
     if (!club.putter && pl.meshId !== null) {
-      // ボールを追いかけるカメラ
       A.quiet("setClientOption", pid, "gameCamera", {
         mode: "follow", target: pl.meshId, offset: [-dir[0] * 6.5, 2.8, -dir[1] * 6.5], avoidTerrain: true, blendInMs: 250,
       });
-    }
+    } else A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 300 });
     A.quiet("clearDirectionArrow", pid, "cup");
     A.quiet("setClientOption", pid, "groundArrowPath", null);
+    if (s.rules.onShot) s.rules.onShot(s, pl);
   }
 
-  // 飛翔中のボールを進める
-  function flyTick(ms) {
-    const pid = S.flying;
-    const pl = S.P[pid];
-    if (!pl) { S.flying = null; return; }
+  // ---------------- ボール進行 ----------------
+  function ballTick(s, pl, ms) {
     const ball = pl.ball;
-    const evs = BallPhysics.advance(ball, S.course, S.wind, ms);
-    syncBallMesh(pl);
+    ball.magnet = !!(s.rules.ballMagnet && s.rules.ballMagnet(s, pl));
+    const evs = BallPhysics.advance(ball, s.course, s.wind, ms);
+    syncBallMesh(s, pl);
     if (!ball.onGround && ball.moving) Fx.trail(ball.pos);
     for (const ev of evs) {
       if (ev.type === "land" && ev.first) {
         if (ev.surf === SURF.BUNKER) Fx.sandPuff(ball.pos);
         else if (ev.impact > 6) Fx.turfPuff(ball.pos);
-        if (S.lastShot && !S.lastShot.club.putter && ball.carry !== null) UI.flying(pid, "キャリー " + U.yards(ball.carry) + "y", 900);
+        if (!ball.blasted && pl.lastShot && !pl.lastShot.club.putter && ball.carry !== null && ball.bounces <= 1) UI.flying(pl.pid, "キャリー " + U.yards(ball.carry) + "y", 900);
+        if (s.rules.onLand) s.rules.onLand(s, pl, ev);
       } else if (ev.type === "wall") {
         Fx.sound(null, CFG.SFX.land, 0.5, 0.8, ball.pos, 30);
       } else if (ev.type === "leaf") {
-        UI.flying(pid, "木に当たった！");
+        UI.flying(pl.pid, "木に当たった！");
       } else if (ev.type === "lip") {
-        for (const id of S.order) UI.flying(id, "カップに蹴られた！");
+        for (const id of s.order) UI.flying(id, "カップに蹴られた！");
       } else if (ev.type === "stop" || ev.type === "water" || ev.type === "ob" || ev.type === "cup") {
-        resolveShot(pid, ev);
+        if (ball.blasted && ev.type !== "cup") resolveBlast(s, pl, ev);
+        else resolveShot(s, pl, ev);
         return;
       }
     }
+  }
+
+  // アイテムで飛ばされたボール：池・OB なら罰なしで元の位置へ
+  function resolveBlast(s, pl, ev) {
+    pl.ball.blasted = false;
+    if (ev.type === "water" || ev.type === "ob") {
+      if (ev.type === "water") Fx.splash(pl.ball.pos);
+      const back = pl.ball.preBlastPos || pl.lastShotPos;
+      pl.ball = BallPhysics.create(back);
+      syncBallMesh(s, pl);
+      UI.flying(pl.pid, "ボールが吹き飛ばされたので元の位置へ戻しました");
+    } else {
+      UI.flying(pl.pid, "ボールが吹き飛ばされた！");
+    }
+    if (s.rules.onBallMoved) s.rules.onBallMoved(s, pl);
   }
 
   function scoreLabel(strokes, par) {
@@ -1791,263 +2113,1671 @@ const Golf = (() => {
     return { t: "+" + d, c: "#999999", coin: 0 };
   }
 
-  function resolveShot(pid, ev) {
-    const pl = S.P[pid];
-    S.flying = null;
-    S.turn = null; // 次のターンが始まるまで入力を受け付けない
-    const sid = S.sessionId;
-    Timers.after(900, () => { if (S.sessionId === sid) A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 450 }); }, "turn");
-    const par = S.holes[S.holeIdx].par;
+  function resolveShot(s, pl, ev) {
+    const pid = pl.pid;
+    const sid = s.id;
+    const alive = () => sessions[s.mode] === s && s.id === sid;
+    Timers.after(900, () => { if (alive() && pl.shot.state === "idle") A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 450 }); }, tag(s, "turn"));
+    const par = s.holes[s.holeIdx].par;
     if (ev.type === "water" || ev.type === "ob") {
       if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
       pl.strokes++;
-      const label = ev.type === "water" ? "池ポチャ！" : "OB！";
-      for (const id of S.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, "#66aaff");
+      const label = ev.type === "water" ? s.course.hazardName() + "ポチャ！" : "OB！";
+      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, "#66aaff");
       UI.msg(pid, label + " 1 打罰。直前の位置から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
       const back = pl.lastShotPos;
+      s.rules.onShotEnd(s, pl, "penalty-pending");
       Timers.after(700, () => {
-        if (S.sessionId !== sid) return;
+        if (!alive()) return;
         pl.ball = BallPhysics.create(back);
-        syncBallMesh(pl);
-        checkGiveUp(pl, par);
-        endTurnDelayed();
-      }, "turn");
+        syncBallMesh(s, pl);
+        if (!checkGiveUp(s, pl)) s.rules.onShotEnd(s, pl, "penalty");
+      }, tag(s, "turn"));
       return;
     }
     if (ev.type === "cup") {
-      syncBallMesh(pl);
-      pl.holed = true;
-      const lab = scoreLabel(pl.strokes, par);
-      pl.lastScore = pl.strokes;
-      pl.scores[S.holeIdx] = pl.strokes;
-      const cup = S.course.cupPos();
-      Fx.fireworks(cup, pl.strokes <= par - 1 ? 9 : 6);
-      Fx.sound(null, CFG.SFX.fanfare, 1, pl.strokes < par ? 1.2 : 1, cup, 80);
-      for (const id of S.order) UI.big(id, (id === pid ? "カップイン！ " : pl.name + " ") + lab.t, 2200, lab.c);
-      UI.broadcastIn(S.order, "🏆 " + pl.name + " が " + pl.strokes + " 打でカップイン（" + lab.t + "）" + (ev.dunk ? " ダイレクトイン！" : ""), lab.c);
-      const coin = CFG.COINS.PER_HOLE + lab.coin;
-      Coins.add(pid, coin); pl.coinsEarned += coin;
-      UI.flying(pid, "+" + coin + " コイン", 1500);
-      Timers.after(1400, () => { if (S.sessionId === sid) { MeshMgr.destroyTag("ball:" + pid); pl.meshId = null; } }, "turn");
-      endTurnDelayed();
+      syncBallMesh(s, pl);
+      holeOut(s, pl, pl.strokes, ev.dunk);
       return;
     }
-    // stop
-    syncBallMesh(pl);
-    const lie = lieOf(pl);
-    if (!checkGiveUp(pl, par)) {
-      const left = U.yards(distToCup(pl));
-      const moved = S.lastShot ? U.yards(U.hyp2(pl.ball.pos[0] - S.lastShot.start[0], pl.ball.pos[2] - S.lastShot.start[2])) : 0;
-      UI.msg(pid, "● " + moved + "y 飛んで " + CFG.SURFACES[lie].name + " へ。残り " + left + "y", "#dddddd");
-      if (lie === SURF.BUNKER) UI.flying(pid, "バンカー… ウェッジで脱出！");
-    }
-    endTurnDelayed();
+    syncBallMesh(s, pl);
+    if (checkGiveUp(s, pl)) return;
+    const lie = lieOf(s, pl);
+    const left = U.yards(distToCup(s, pl));
+    const moved = pl.lastShot ? U.yards(U.hyp2(pl.ball.pos[0] - pl.lastShot.start[0], pl.ball.pos[2] - pl.lastShot.start[2])) : 0;
+    UI.msg(pid, "● " + moved + "y 飛んで " + CFG.SURFACES[lie].name + " へ。残り " + left + "y", "#dddddd");
+    if (lie === SURF.BUNKER) UI.flying(pid, "バンカー… ウェッジで脱出！");
+    s.rules.onShotEnd(s, pl, "stop");
+  }
+
+  function holeOut(s, pl, strokes, dunk) {
+    const pid = pl.pid;
+    const par = s.holes[s.holeIdx].par;
+    pl.holed = true;
+    pl.lastScore = strokes;
+    pl.scores[s.holeIdx] = strokes;
+    const lab = scoreLabel(strokes, par);
+    const cup = s.course.cupPos();
+    Fx.fireworks(cup, strokes <= par - 1 ? 9 : 6);
+    Fx.sound(null, CFG.SFX.fanfare, 1, strokes < par ? 1.2 : 1, cup, 80);
+    for (const id of s.order) UI.big(id, (id === pid ? "カップイン！ " : pl.name + " ") + lab.t, 2200, lab.c);
+    UI.broadcastIn(s.order, "🏆 " + pl.name + " が " + strokes + " 打でカップイン（" + lab.t + "）" + (dunk ? " ダイレクトイン！" : ""), lab.c);
+    const coin = CFG.COINS.PER_HOLE + lab.coin;
+    Coins.add(pid, coin); pl.coinsEarned += coin;
+    UI.flying(pid, "+" + coin + " コイン", 1500);
+    cancelShot(s, pl);
+    A.quiet("clearDirectionArrow", pid, null);
+    const sid = s.id;
+    Timers.after(1400, () => { if (s.id === sid && sessions[s.mode] === s) { MeshMgr.destroyTag(tag(s, "ball:" + pid)); pl.meshId = null; } }, tag(s, "turn"));
+    s.rules.onShotEnd(s, pl, "cup", { dunk });
   }
 
   // 打数上限（パー + MAX_OVER_PAR）に達したらホールアウト扱い
-  function checkGiveUp(pl, par) {
+  function checkGiveUp(s, pl) {
+    const par = s.holes[s.holeIdx].par;
     const cap = par + CFG.MAX_OVER_PAR;
     if (pl.holed || pl.strokes < cap) return false;
     pl.holed = true;
+    pl.gaveUp = true;
     pl.lastScore = cap;
-    pl.scores[S.holeIdx] = cap;
-    UI.broadcastIn(S.order, "😵 " + pl.name + " はギブアップ（" + cap + " 打扱い）", "#bbbbbb");
+    pl.scores[s.holeIdx] = cap;
+    UI.broadcastIn(s.order, "😵 " + pl.name + " はギブアップ（" + cap + " 打扱い）", "#bbbbbb");
     Coins.add(pl.pid, CFG.COINS.PER_HOLE); pl.coinsEarned += CFG.COINS.PER_HOLE;
-    MeshMgr.destroyTag("ball:" + pl.pid); pl.meshId = null;
+    MeshMgr.destroyTag(tag(s, "ball:" + pl.pid)); pl.meshId = null;
+    cancelShot(s, pl);
+    s.rules.onShotEnd(s, pl, "giveup");
     return true;
   }
 
-  // ---------------- ホール終了 / リザルト ----------------
-  function endHole() {
-    if (S.phase === "holeEnd") return;
-    S.phase = "holeEnd"; S.phaseAt = U.nowMs(); S.turn = null;
-    const d = S.holes[S.holeIdx];
-    const lines = ["―― HOLE " + (S.holeIdx + 1) + " 結果（PAR " + d.par + "）――"];
-    const ranked = S.order.slice().sort((a, b) => S.P[a].lastScore - S.P[b].lastScore);
-    for (const pid of ranked) {
-      const pl = S.P[pid];
-      lines.push(pl.name + "：" + pl.lastScore + " 打（" + scoreLabel(pl.lastScore, d.par).t + "） 通算 " + U.toPar(totalToPar(pl)));
-    }
-    UI.broadcastIn(S.order, lines.join("\n"), "#ffffff");
-    // 次ホールのオナー：今ホールのスコア順（同点は前の順番を維持）
-    S.order = S.order.map((p, k) => [p, k]).sort((a, b) => (S.P[a[0]].lastScore - S.P[b[0]].lastScore) || (a[1] - b[1])).map((x) => x[0]);
-    const sid = S.sessionId;
-    Timers.after(CFG.HOLE_END_DELAY_MS, () => {
-      if (!S.active || S.sessionId !== sid) return;
-      if (S.holeIdx + 1 < S.holes.length) startHole(S.holeIdx + 1);
-      else finalResults();
-    }, "hole");
-  }
-
   function totalStrokes(pl) { let t = 0; for (let i = 0; i < pl.scores.length; i++) t += pl.scores[i] || 0; return t; }
-  function totalToPar(pl) {
+  function totalToPar(s, pl) {
     let t = 0;
-    for (let i = 0; i < pl.scores.length; i++) if (pl.scores[i]) t += pl.scores[i] - S.holes[i].par;
+    for (let i = 0; i < pl.scores.length; i++) if (pl.scores[i]) t += pl.scores[i] - s.holes[i].par;
     return t;
   }
 
-  function finalResults() {
-    S.phase = "final"; S.phaseAt = U.nowMs(); S.turn = null;
-    clearHoleObjects();
-    const ranked = S.order.slice().sort((a, b) => totalStrokes(S.P[a]) - totalStrokes(S.P[b]));
-    let par = 0; for (const h of S.holes) par += h.par;
+  // 次のホール or リザルト
+  function nextHoleOrFinish(s) {
+    const sid = s.id;
+    Timers.after(CFG.HOLE_END_DELAY_MS, () => {
+      if (sessions[s.mode] !== s || s.id !== sid) return;
+      if (s.holeIdx + 1 < s.holes.length) startHole(s, s.holeIdx + 1);
+      else s.rules.finish(s);
+    }, tag(s, "hole"));
+  }
+
+  // ---------------- 入力 ----------------
+  const lastAlt = {};
+  function onAltAction(pid) {
+    const now = U.nowMs();
+    const prev = lastAlt[pid] || 0;
+    lastAlt[pid] = now;
+    if (now - prev < CFG.GAUGE.PRESS_GAP_MS) return; // 長押しリピートは無視
+    const s = byPlayer[pid];
+    if (s) press(s, pid);
+  }
+  function onButton(pid, id, down) {
+    const s = byPlayer[pid];
+    if (!s) return;
+    const pl = s.P[pid];
+    if (!pl) return;
+    if (id === "aim_left" || id === "aim_right") {
+      const sgn = id === "aim_left" ? -1 : 1;
+      if (down) {
+        if (pl.shot.state === "aim") { pl.shot.dir = rotate(pl.shot.dir, sgn * CFG.AIM.TAP_DEG); pl.shot.rot = sgn; pl.shot.dirty = true; }
+      } else if (pl.shot.state === "aim" && pl.shot.rot === sgn) pl.shot.rot = 0;
+      return;
+    }
+    if (!down) return;
+    if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
+    if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
+  }
+  function onSelectSlot(pid, slot) {
+    const s = byPlayer[pid];
+    if (!s || !s.P[pid]) return;
+    s.P[pid].selectedSlot = slot;
+    if (s.rules.onSelectSlot) s.rules.onSelectSlot(s, s.P[pid], slot);
+  }
+
+  function leave(pid) {
+    delete lastAlt[pid];
+    const s = byPlayer[pid];
+    if (!s) return;
+    delete byPlayer[pid];
+    MeshMgr.destroyTag(tag(s, "ball:" + pid));
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    if (s.rules.onLeave) guard("rules.onLeave", () => s.rules.onLeave(s, pid));
+    delete s.P[pid];
+    s.order = s.order.filter((p) => p !== pid);
+    if (!s.order.length) { end(s, true); return; }
+    if (s.rules.afterLeave) s.rules.afterLeave(s, pid);
+  }
+
+  // 島から落ちた時の救出位置
+  function rescuePos(pid) {
+    const s = byPlayer[pid];
+    if (!s) return null;
+    if (s.phase === "build" && s.viewer) return [s.viewer.x + 0.5, s.viewer.y + 1.1, s.viewer.z + 0.5];
+    if (!s.course) return null;
+    const pl = s.P[pid];
+    const b = pl.holed ? s.course.cupPos() : pl.ball.pos;
+    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2]) + 0.1, b[2]];
+  }
+
+  // ---------------- tick ----------------
+  function tick(ms) {
+    for (const s of all()) {
+      guard("session " + s.mode, () => {
+        if (s.phase === "build") buildTick(s);
+        else if (s.phase === "play") {
+          for (const pid of s.order) {
+            const pl = s.P[pid];
+            if (!pl) continue;
+            if (pl.ball.moving) ballTick(s, pl, ms);
+            if (sessions[s.mode] !== s) return;
+            if (pl.shot.state === "aim") aimTick(s, pl, ms);
+            else if (pl.shot.state === "power") powerTick(s, pl);
+          }
+        }
+        if (sessions[s.mode] === s && s.rules.onTick) s.rules.onTick(s, ms);
+      });
+    }
+  }
+
+  return {
+    start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
+    sessionOf, get, all, tag, pname, giveClubs, clearExtraSlots,
+    startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
+    teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
+    distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
+    scoreLabel, totalStrokes, totalToPar,
+  };
+})();
+
+// ----- 07_mode_normal.js -------------------------------------------
+// =====================================================================
+// 07_mode_normal.js  ―  ① 普通のゴルフ（1 人〜複数人ターン制・5 ホール）
+//   ティーはオナー順、以降はカップから遠い人から。自分の番になるとボールの後ろへ自動移動。
+// =====================================================================
+
+MODES.normal = (() => {
+  const R = { id: "normal", title: "ゴルフ（ノーマル）", short: "ノーマル", color: "#7cff6b" };
+
+  R.holes = () => COURSES_NORMAL.slice();
+
+  R.onStart = (s) => {
+    s.data.busy = false;
+    s.data.turnAt = 0;
+    UI.broadcastIn(s.order, "🏌 ノーマルゴルフ開始！ 参加: " + s.order.map((p) => s.P[p].name).join(", "), "#88ff88");
+  };
+
+  R.onPlay = (s) => nextTurn(s);
+
+  function nextTurn(s) {
+    if (s.phase !== "play") return;
+    const live = s.order.filter((pid) => s.P[pid] && !s.P[pid].holed);
+    if (!live.length) return endHole(s);
+    let pick = null;
+    const onTee = live.filter((pid) => s.P[pid].strokes === 0);
+    if (onTee.length) pick = onTee[0]; // オナー順（s.order は前ホールの成績順）
+    else {
+      let best = -1;
+      for (const pid of live) { const d = Core.distToCup(s, s.P[pid]); if (d > best) { best = d; pick = pid; } }
+    }
+    s.turn = pick; s.data.turnAt = U.nowMs(); s.data.warned = false; s.data.busy = false;
+    for (const pid of s.order) if (pid !== pick) { UI.clearGauge(pid); A.quiet("clearDirectionArrow", pid, "cup"); }
+    const pl = s.P[pick];
+    Core.teleportBehindBall(s, pick);
+    Fx.sound(pick, CFG.SFX.turn, 0.7, 1);
+    const left = U.yards(Core.distToCup(s, pl));
+    const club = Core.suggestClub(s, pl);
+    UI.big(pick, s.order.length > 1 ? "あなたの番！" : (pl.strokes + 1) + " 打目", 1300, "#ffff66");
+    UI.msg(pick, "▶ " + (pl.strokes + 1) + " 打目 ・ 残り " + left + "y ・ " + CFG.SURFACES[Core.lieOf(s, pl)].name + " ・ おすすめ: " + club.name, "#ffff99");
+    for (const pid of s.order) if (pid !== pick) UI.msg(pid, "⏳ " + pl.name + " の番（" + (pl.strokes + 1) + " 打目・残り " + left + "y）", "#cccccc");
+  }
+
+  function scheduleNext(s) {
+    s.data.busy = true;
+    const sid = s.id;
+    Timers.cancelGroup(Core.tag(s, "next"));
+    Timers.after(CFG.TURN_DELAY_MS, () => {
+      if (Core.get("normal") !== s || s.id !== sid || s.phase !== "play") return;
+      nextTurn(s);
+    }, Core.tag(s, "next"));
+  }
+
+  R.canShoot = (s, pl) => {
+    if (s.data.busy || !s.turn) return "少し待ってね";
+    if (s.turn !== pl.pid) return "今は " + (s.P[s.turn] ? s.P[s.turn].name : "-") + " の番です";
+    return true;
+  };
+  R.onShot = (s) => { s.data.busy = true; };
+  R.onShotEnd = (s, pl, kind) => {
+    if (kind === "penalty-pending") return;
+    scheduleNext(s);
+  };
+  R.onClearHole = (s) => Timers.cancelGroup(Core.tag(s, "next"));
+
+  function endHole(s) {
+    if (s.phase === "holeEnd") return;
+    s.phase = "holeEnd"; s.phaseAt = U.nowMs(); s.turn = null;
+    const d = s.holes[s.holeIdx];
+    const lines = ["―― HOLE " + (s.holeIdx + 1) + " 結果（PAR " + d.par + "）――"];
+    const ranked = s.order.slice().sort((a, b) => s.P[a].lastScore - s.P[b].lastScore);
+    for (const pid of ranked) {
+      const pl = s.P[pid];
+      lines.push(pl.name + "：" + pl.lastScore + " 打（" + Core.scoreLabel(pl.lastScore, d.par).t + "） 通算 " + U.toPar(Core.totalToPar(s, pl)));
+    }
+    UI.broadcastIn(s.order, lines.join("\n"), "#ffffff");
+    // 次ホールのオナー：今ホールのスコア順（同点は前の順番を維持）
+    s.order = s.order.map((p, k) => [p, k]).sort((a, b) => (s.P[a[0]].lastScore - s.P[b[0]].lastScore) || (a[1] - b[1])).map((x) => x[0]);
+    Core.nextHoleOrFinish(s);
+  }
+
+  R.finish = (s) => {
+    s.phase = "final"; s.phaseAt = U.nowMs(); s.turn = null;
+    const ranked = s.order.slice().sort((a, b) => Core.totalStrokes(s.P[a]) - Core.totalStrokes(s.P[b]));
+    let par = 0; for (const h of s.holes) par += h.par;
     const lines = ["=========== 🏁 最終リザルト（PAR " + par + "）==========="];
     let rank = 0, prev = null;
     ranked.forEach((pid, k) => {
-      const pl = S.P[pid];
-      const tot = totalStrokes(pl);
+      const pl = s.P[pid];
+      const tot = Core.totalStrokes(pl);
       if (tot !== prev) rank = k + 1;
       prev = tot;
       let bonus = CFG.COINS.ROUND_FINISH;
       if (rank === 1 && ranked.length > 1) bonus += CFG.COINS.WINNER;
-      if (totalToPar(pl) < 0) bonus += CFG.COINS.UNDER_PAR_ROUND;
+      if (Core.totalToPar(s, pl) < 0) bonus += CFG.COINS.UNDER_PAR_ROUND;
       Coins.add(pid, bonus); pl.coinsEarned += bonus;
-      lines.push(rank + "位 " + pl.name + "  " + tot + " 打（" + U.toPar(totalToPar(pl)) + "）  [" + pl.scores.join("-") + "]  +" + pl.coinsEarned + " コイン");
+      lines.push(rank + "位 " + pl.name + "  " + tot + " 打（" + U.toPar(Core.totalToPar(s, pl)) + "）  [" + pl.scores.join("-") + "]  +" + pl.coinsEarned + " コイン");
     });
-    UI.broadcastIn(S.order, lines.join("\n"), "#ffff88");
-    for (const pid of S.order) {
-      const pl = S.P[pid];
+    UI.broadcastIn(s.order, lines.join("\n"), "#ffff88");
+    for (const pid of s.order) {
+      const pl = s.P[pid];
       const me = ranked.indexOf(pid);
-      UI.big(pid, ranked.length > 1 ? (me === 0 ? "🏆 優勝！" : (me + 1) + " 位") : "ラウンド終了！ " + totalStrokes(pl) + " 打（" + U.toPar(totalToPar(pl)) + "）", 5000, "#ffd84a");
+      UI.big(pid, ranked.length > 1 ? (me === 0 ? "🏆 優勝！" : (me + 1) + " 位") : "ラウンド終了！ " + Core.totalStrokes(pl) + " 打（" + U.toPar(Core.totalToPar(s, pl)) + "）", 5000, "#ffd84a");
       const p = A.quiet("getPosition", pid);
       if (p) Fx.fireworks([p[0], p[1], p[2]], 5);
     }
-    S.result = { at: U.nowMs(), lines };
-    const sid = S.sessionId;
-    Timers.after(CFG.FINAL_DELAY_MS, () => { if (S.sessionId === sid) endSession(false); }, "hole");
+    s.result = { at: U.nowMs(), lines };
+    const sid = s.id;
+    Timers.after(CFG.FINAL_DELAY_MS, () => { if (Core.get("normal") === s && s.id === sid) Core.end(s, false); }, Core.tag(s, "hole"));
+  };
+
+  R.afterLeave = (s, pid) => {
+    if (s.phase === "play" && (s.turn === pid || !s.turn)) { s.turn = null; scheduleNext(s); }
+  };
+
+  // 無操作タイムアウト（複数人時のみ）
+  R.onTick = (s) => {
+    if (s.phase !== "play" || !s.turn || s.data.busy || s.order.length < 2) return;
+    const pl = s.P[s.turn];
+    if (!pl || pl.ball.moving || pl.shot.state === "power") return;
+    const idle = U.nowMs() - s.data.turnAt;
+    if (!s.data.warned && idle > CFG.TURN_TIMEOUT_MS - 10000) { s.data.warned = true; UI.big(s.turn, "あと 10 秒で空振り扱い！", 1500, "#ff8888"); }
+    if (idle > CFG.TURN_TIMEOUT_MS) {
+      Core.cancelShot(s, pl);
+      pl.strokes++;
+      UI.broadcastIn(s.order, "⌛ " + pl.name + " は時間切れ（空振り扱い +1）", "#ff9999");
+      if (!Core.checkGiveUp(s, pl)) scheduleNext(s);
+    }
+  };
+
+  R.hudStatus = (s, q) => (q.holed ? "IN " + q.lastScore : (q.strokes + "打 残" + U.yards(Core.distToCup(s, q)) + "y"));
+
+  return R;
+})();
+
+// ----- 08_mode_score.js --------------------------------------------
+// =====================================================================
+// 08_mode_score.js  ―  ③ スコアアタック（1 人用）
+//   ・いつでも 1 人で 5 ホールに挑戦。ホールごとの最少打数とホールインワン記録を DB に永続保存
+//   ・ホットバー 9 番（時計）を選ぶ / R キー / !retry で今のホールを即リトライ（生成し直さない）
+//   ・!restart で 1 番ホールからやり直し
+// DB キー（setPlayerDbValue）：sa_best_<holeId> / sa_best_total / sa_hio_<holeId> / sa_hio_total / sa_plays
+// =====================================================================
+
+MODES.score = (() => {
+  const R = { id: "score", title: "スコアアタック", short: "スコアアタック", color: "#66ccff" };
+  const K = (k) => CFG.SCORE.DB + k;
+  const NEXT_MS = 3800;
+
+  R.holes = () => COURSES_NORMAL.slice();
+
+  function giveRetryItem(pid) {
+    A.call("setItemSlot", pid, CFG.SCORE.RETRY_SLOT, Items.pick(CFG.SCORE.RETRY_ITEMS), 1, {
+      customDisplayName: (CFG.SCORE.RETRY_SLOT + 1) + ". 即リトライ", customDescription: "選ぶと今のホールを 1 打目からやり直し（R キーでも可）",
+    });
   }
 
-  // ---------------- プレイヤー出入り ----------------
-  function onJoin(pid) {
-    giveClubs(pid);
-    Coins.init(pid);
-    sendToLobby(pid);
-    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ 金色のパッドに乗る or チャットで !golf でエントリー（!help で操作説明）", "#aaffaa");
-    if (S.active) UI.msg(pid, "現在ラウンド進行中です。終わるまでロビーでお待ちください", "#ffcc66");
+  function loadRecords(s, pid) {
+    const rec = { best: {}, hio: {}, bestTotal: Db.getNum(pid, K("best_total")), hioTotal: Db.getNum(pid, K("hio_total")) || 0 };
+    for (const h of s.holes) {
+      rec.best[h.id] = Db.getNum(pid, K("best_" + h.id));
+      rec.hio[h.id] = Db.getNum(pid, K("hio_" + h.id)) || 0;
+    }
+    return rec;
   }
 
-  function onLeave(pid) {
-    delete lastAlt[pid]; delete lastWarn[pid];
-    UI.forget(pid);
-    const li = Lobby.entrants.indexOf(pid);
-    if (li >= 0) Lobby.entrants.splice(li, 1);
-    if (!S.P[pid]) return;
-    MeshMgr.destroyTag("ball:" + pid);
-    const wasTurn = S.turn === pid;
-    if (S.flying === pid) S.flying = null;
-    delete S.P[pid];
-    S.order = S.order.filter((p) => p !== pid);
-    if (!S.order.length) { endSession(true); return; }
-    if (S.phase === "play" && wasTurn) { S.turn = null; endTurnDelayed(); }
+  R.onStart = (s) => {
+    const pid = s.order[0];
+    s.data.rec = loadRecords(s, pid);
+    s.data.retries = 0;
+    s.data.locked = false;
+    Db.set(pid, K("plays"), (Db.getNum(pid, K("plays")) || 0) + 1);
+    giveRetryItem(pid);
+    const r = s.data.rec;
+    UI.msg(pid, "⏱ スコアアタック開始！ ベスト合計: " + (r.bestTotal !== null ? r.bestTotal + " 打" : "まだなし") + " ・ ホールインワン通算 " + r.hioTotal + " 回", "#66ccff");
+    UI.msg(pid, "R キー / ホットバー 9 番 / !retry で即リトライ・!restart で最初から", "#aaddff");
+  };
+
+  function beginAttempt(s) {
+    const pid = s.order[0];
+    const pl = s.P[pid];
+    s.data.locked = false;
+    Core.teleportBehindBall(s, pid);
+    const h = s.holes[s.holeIdx];
+    const best = s.data.rec.best[h.id];
+    UI.msg(pid, "▶ HOLE " + (s.holeIdx + 1) + " PAR " + h.par + " ・ このホールのベスト: " + (best !== null ? best + " 打" : "—") + " ・ " + (pl.strokes + 1) + " 打目", "#ffff99");
   }
 
-  // ---------------- tick ----------------
-  let hudAcc = 0, slowAcc = 0;
-  function tick(ms) {
-    Timers.run();
-    if (!Lobby.built) tryBuildLobby();
-    lobbyTick();
-    if (S.active) {
-      if (S.phase === "build") buildTick();
-      else if (S.phase === "play") {
-        if (S.flying) flyTick(ms);
-        // ゲージ表示
-        if (S.turn && S.P[S.turn]) {
-          const pl = S.P[S.turn];
-          if (pl.charging) {
-            const g = gaugeValue(pl, U.nowMs());
-            const club = pl.charging.club;
-            const lie = lieOf(pl);
-            const lieDef = CFG.SURFACES[lie].lie;
-            const mul = club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
-            const est = BallPhysics.estimate(club, Math.pow(g.value, club.gaugeCurve || 1)).total * mul * mul;
-            UI.gauge(S.turn, g.value, g.rising, club, U.yards(est));
-          } else if (!S.flying) {
-            UI.hint(S.turn);
-          }
-          // 無操作タイムアウト（複数人時のみ）
-          if (S.order.length > 1 && !S.flying && !pl.charging) {
-            const idle = U.nowMs() - S.turnAt;
-            if (!S.turnWarned && idle > CFG.TURN_TIMEOUT_MS - 10000) { S.turnWarned = true; UI.big(S.turn, "あと 10 秒で空振り扱い！", 1500, "#ff8888"); }
-            if (idle > CFG.TURN_TIMEOUT_MS) {
-              pl.strokes++;
-              UI.broadcastIn(S.order, "⌛ " + pl.name + " は時間切れ（空振り扱い +1）", "#ff9999");
-              checkGiveUp(pl, S.holes[S.holeIdx].par);
-              S.turnAt = U.nowMs() + 999999;
-              endTurnDelayed();
-            }
+  R.onPlay = (s) => beginAttempt(s);
+
+  R.canShoot = (s) => (s.data.locked ? "ホール終了処理中…（R でリトライ）" : true);
+
+  R.onShotEnd = (s, pl, kind) => {
+    if (kind === "penalty-pending") return;
+    const sid = s.id;
+    const alive = () => Core.get("score") === s && s.id === sid;
+    if (kind === "stop" || kind === "penalty") {
+      Timers.after(700, () => { if (alive() && s.phase === "play" && !pl.holed && !pl.ball.moving) Core.teleportBehindBall(s, pl.pid); }, Core.tag(s, "turn"));
+      return;
+    }
+    // cup / giveup → 記録して次のホールへ（その間も R でリトライ可）
+    s.data.locked = true;
+    if (kind === "cup") record(s, pl);
+    else UI.msg(pl.pid, "R キーでリトライできます", "#aaddff");
+    Timers.after(NEXT_MS, () => {
+      if (!alive() || !s.data.locked) return;
+      if (s.holeIdx + 1 < s.holes.length) Core.startHole(s, s.holeIdx + 1);
+      else R.finish(s);
+    }, Core.tag(s, "hole"));
+  };
+
+  function record(s, pl) {
+    const pid = pl.pid;
+    const h = s.holes[s.holeIdx];
+    const rec = s.data.rec;
+    const n = pl.lastScore;
+    const prev = rec.best[h.id];
+    if (prev === null || n < prev) {
+      rec.best[h.id] = n;
+      Db.set(pid, K("best_" + h.id), n);
+      Coins.add(pid, CFG.COINS.SA_NEW_BEST); pl.coinsEarned += CFG.COINS.SA_NEW_BEST;
+      UI.big(pid, "🎉 NEW RECORD！ " + n + " 打", 2400, "#66ffff");
+      UI.msg(pid, "🎉 HOLE " + (s.holeIdx + 1) + " 自己ベスト更新！ " + (prev === null ? "" : prev + " → ") + n + " 打（+" + CFG.COINS.SA_NEW_BEST + " コイン）", "#66ffff");
+    } else {
+      UI.msg(pid, "HOLE " + (s.holeIdx + 1) + "：" + n + " 打（ベスト " + prev + " 打）。R キーでもう一度挑戦！", "#dddddd");
+    }
+    if (n === 1) {
+      rec.hio[h.id] = (rec.hio[h.id] || 0) + 1;
+      rec.hioTotal++;
+      Db.set(pid, K("hio_" + h.id), rec.hio[h.id]);
+      Db.set(pid, K("hio_total"), rec.hioTotal);
+      UI.msg(pid, "⭐ ホールインワン記録！ このホール " + rec.hio[h.id] + " 回目 / 通算 " + rec.hioTotal + " 回", "#ff99ff");
+    }
+  }
+
+  // 即リトライ：ホールは生成し直さず、ボールと打数だけ戻す
+  R.onRetry = (s, pl) => {
+    if (s.phase !== "play") { UI.flying(pl.pid, "ホール開始後にリトライできます"); return; }
+    Timers.cancelGroup(Core.tag(s, "turn"));
+    Timers.cancelGroup(Core.tag(s, "hole"));
+    Core.cancelShot(s, pl);
+    const tee = s.course.teePos();
+    pl.strokes = 0; pl.holed = false; pl.gaveUp = false;
+    pl.scores[s.holeIdx] = undefined;
+    pl.scores.length = Math.min(pl.scores.length, s.holeIdx);
+    pl.ball = BallPhysics.create([tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]]);
+    pl.lastShotPos = pl.ball.pos.slice();
+    Core.spawnBallMesh(s, pl.pid);
+    s.data.retries++;
+    A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default" });
+    UI.big(pl.pid, "リトライ！", 900, "#66ccff");
+    Fx.sound(pl.pid, CFG.SFX.turn, 0.7, 0.8);
+    beginAttempt(s);
+  };
+
+  R.onSelectSlot = (s, pl, slot) => {
+    if (slot !== CFG.SCORE.RETRY_SLOT) return;
+    R.onRetry(s, pl);
+    const club = s.course && !pl.holed ? Core.suggestClub(s, pl) : Core.clubById("driver");
+    A.quiet("setSelectedInventorySlotI", pl.pid, club.slot);
+    pl.selectedSlot = club.slot;
+  };
+
+  R.restart = (s) => {
+    for (const pid of s.order) { s.P[pid].scores = []; s.P[pid].coinsEarned = 0; }
+    s.data.retries = 0;
+    Core.startHole(s, 0);
+  };
+
+  R.finish = (s) => {
+    s.phase = "final"; s.phaseAt = U.nowMs();
+    const pid = s.order[0];
+    const pl = s.P[pid];
+    const rec = s.data.rec;
+    const tot = Core.totalStrokes(pl);
+    let par = 0; for (const h of s.holes) par += h.par;
+    const lines = ["=========== ⏱ スコアアタック結果（PAR " + par + "）===========",
+      "合計 " + tot + " 打（" + U.toPar(Core.totalToPar(s, pl)) + "） [" + pl.scores.join("-") + "] ・ リトライ " + s.data.retries + " 回"];
+    let bonus = CFG.COINS.ROUND_FINISH;
+    if (rec.bestTotal === null || tot < rec.bestTotal) {
+      lines.push("🎉 合計スコア自己ベスト更新！ " + (rec.bestTotal === null ? "" : rec.bestTotal + " → ") + tot + " 打");
+      rec.bestTotal = tot;
+      Db.set(pid, K("best_total"), tot);
+      bonus += CFG.COINS.SA_NEW_BEST_TOTAL;
+      UI.big(pid, "🏆 NEW BEST " + tot + " 打！", 5000, "#66ffff");
+    } else {
+      lines.push("ベスト合計 " + rec.bestTotal + " 打");
+      UI.big(pid, "ラウンド終了！ " + tot + " 打", 5000, "#ffd84a");
+    }
+    lines.push("ホール別ベスト: " + s.holes.map((h) => (rec.best[h.id] !== null ? rec.best[h.id] : "-")).join(" ") + " ・ ホールインワン通算 " + rec.hioTotal + " 回");
+    Coins.add(pid, bonus); pl.coinsEarned += bonus;
+    lines.push("獲得コイン +" + pl.coinsEarned);
+    UI.msg(pid, lines.join("\n"), "#ffff88");
+    const p = A.quiet("getPosition", pid);
+    if (p) Fx.fireworks([p[0], p[1], p[2]], 5);
+    const sid = s.id;
+    Timers.after(CFG.FINAL_DELAY_MS, () => { if (Core.get("score") === s && s.id === sid) Core.end(s, false); }, Core.tag(s, "hole"));
+  };
+
+  R.hudStatus = (s, q) => (q.holed ? "IN " + q.lastScore : (q.strokes + "打 残" + U.yards(Core.distToCup(s, q)) + "y"));
+
+  return R;
+})();
+
+// ----- 09_mode_battle.js -------------------------------------------
+// =====================================================================
+// 09_mode_battle.js  ―  ② バトルゴルフ（走って妨害しあうスピードゴルフ）
+//   ・全員同時スタート・打順なし。自分のボールまで実際に走って行って打つ（REACH 以内）
+//   ・コース上のアイテムボックスに触れるとアイテム（ホットバー 6〜9 番・最大 4 個）
+//   ・カップインした順にポイント。誰かが入れたら残り AFTER_FIRST_MS で締め切り
+//   ・ステージ（BATTLE_STAGES）× 5 ホール。合計ポイントで順位
+// =====================================================================
+
+MODES.battle = (() => {
+  const R = { id: "battle", title: "バトルゴルフ", short: "バトル", color: "#ff7766" };
+  const B = CFG.BATTLE;
+
+  R.holes = (opts) => {
+    const st = BattleCourses.stage(opts.stage || B.DEFAULT_STAGE);
+    return st ? st.holes.slice() : [];
+  };
+
+  R.onStart = (s) => {
+    const st = BattleCourses.stage(s.opts.stage || B.DEFAULT_STAGE);
+    s.data.stage = st;
+    for (const pid of s.order) { s.P[pid].points = 0; s.P[pid].items = [null, null, null, null]; s.P[pid].fx = {}; }
+    BItems.initSession(s);
+    UI.broadcastIn(s.order, "⚔ バトルゴルフ開始！ STAGE " + st.no + "「" + st.name + "」（" + st.theme + "） 参加: " + s.order.map((p) => s.P[p].name).join(", "), "#ff9988");
+    UI.broadcastIn(s.order, "自分のボールまで走って右クリック！ アイテムボックス（光る箱）に触れるとアイテム。6〜9 番を持って右クリックで使用", "#ffccaa");
+  };
+
+  R.onHoleBuilt = (s) => {
+    s.data.holeStart = 0;
+    for (const pid of s.order) { const pl = s.P[pid]; pl.finishOrder = 0; pl.gaveUp = false; }
+    s.data.finished = 0;
+    BItems.spawnBoxes(s);
+  };
+  R.onClearHole = (s) => BItems.clearHole(s);
+
+  function ballArrow(s, pl) {
+    if (pl.holed) { A.quiet("clearDirectionArrow", pl.pid, "ball"); return; }
+    const b = pl.ball.pos;
+    A.quiet("setDirectionArrow", pl.pid, "ball", [b[0], b[1] + 0.3, b[2]], "ボール", true, { color: "#ffffff" });
+  }
+  function cupArrow(s, pl) {
+    const c = s.course.cupPos();
+    A.quiet("setDirectionArrow", pl.pid, "cup", [c[0], c[1] + 0.5, c[2]], "カップ", true, { color: "#ff5555" });
+  }
+
+  R.onPlay = (s) => {
+    s.data.holeStart = U.nowMs();
+    s.data.deadline = U.nowMs() + B.HOLE_TIME_MS;
+    s.data.firstIn = 0;
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      ballArrow(s, pl); cupArrow(s, pl);
+      A.quiet("setSelectedInventorySlotI", pid, 0);
+      pl.selectedSlot = 0;
+      UI.big(pid, "GO!!", 1200, "#ff6644");
+    }
+    Fx.sound(null, CFG.SFX.nice, 1, 1.3, s.course.teePos(), 60);
+  };
+
+  function playerPos(pid) { return A.quiet("getPosition", pid); }
+  function distPlayerBall(pl) {
+    const p = playerPos(pl.pid);
+    if (!p) return 999;
+    const b = pl.ball.pos;
+    return Math.sqrt((p[0] - b[0]) ** 2 + ((p[1] + 0.3) - b[1]) ** 2 * 0.5 + (p[2] - b[2]) ** 2);
+  }
+
+  R.canShoot = (s, pl) => {
+    const blk = BItems.blocked(s, pl);
+    if (blk) return blk;
+    const d = distPlayerBall(pl);
+    if (d > B.REACH) return "ボールまで走って！（あと " + Math.round(d) + " ブロック）";
+    return true;
+  };
+  R.gaugeMul = (s, pl) => B.GAUGE_MUL * BItems.gaugeMul(s, pl);
+  R.modifyShot = (s, pl, opts, preview) => BItems.modifyShot(s, pl, opts, preview);
+  R.onShot = (s, pl) => { A.quiet("clearDirectionArrow", pl.pid, "ball"); BItems.onShot(s, pl); };
+  R.onLand = (s, pl, ev) => BItems.onLand(s, pl, ev);
+  R.ballMagnet = (s, pl) => BItems.magnet(s, pl);
+  R.onBallMoved = (s, pl) => ballArrow(s, pl);
+  R.onPressItem = (s, pl) => BItems.tryUse(s, pl);
+  R.onSelectSlot = (s, pl, slot) => BItems.onSelectSlot(s, pl, slot);
+  R.onCancel = () => {};
+
+  R.onShotEnd = (s, pl, kind) => {
+    if (kind === "penalty-pending") return;
+    if (kind === "stop" || kind === "penalty") { ballArrow(s, pl); return; }
+    // cup / giveup
+    s.data.finished = (s.data.finished || 0) + 1;
+    pl.finishOrder = kind === "cup" ? s.data.finished : 99;
+    A.quiet("clearDirectionArrow", pl.pid, "ball");
+    A.quiet("clearDirectionArrow", pl.pid, "cup");
+    if (kind === "cup" && !s.data.firstIn) {
+      s.data.firstIn = U.nowMs();
+      const dl = U.nowMs() + B.AFTER_FIRST_MS;
+      if (dl < s.data.deadline) {
+        s.data.deadline = dl;
+        if (s.order.length > 1) UI.broadcastIn(s.order, "⏰ " + pl.name + " が 1 着！ 残り " + Math.round(B.AFTER_FIRST_MS / 1000) + " 秒で締め切り！", "#ffcc44");
+      }
+    }
+    checkAllDone(s);
+  };
+
+  function checkAllDone(s) {
+    if (s.phase !== "play") return;
+    for (const pid of s.order) if (!s.P[pid].holed) return;
+    const sid = s.id;
+    Timers.after(1200, () => { if (Core.get("battle") === s && s.id === sid) endHole(s); }, Core.tag(s, "turn"));
+  }
+
+  // 順位：カップイン済み（着順）→ 未カップイン（カップまでの距離が近い順）
+  function ranking(s) {
+    return s.order.slice().sort((a, b) => {
+      const A1 = s.P[a], B1 = s.P[b];
+      const fa = A1.holed && !A1.gaveUp ? A1.finishOrder : 1000, fb = B1.holed && !B1.gaveUp ? B1.finishOrder : 1000;
+      if (fa !== fb) return fa - fb;
+      const ga = A1.gaveUp ? 1 : 0, gb = B1.gaveUp ? 1 : 0;
+      if (ga !== gb) return ga - gb;
+      return Core.distToCup(s, A1) - Core.distToCup(s, B1);
+    });
+  }
+  // r = 0（1 位）〜 1（最下位）
+  function rankRatio(s, pid) {
+    const r = ranking(s);
+    if (r.length <= 1) return 0.5;
+    return r.indexOf(pid) / (r.length - 1);
+  }
+  R.ranking = ranking;
+  R.rankRatio = rankRatio;
+
+  function endHole(s) {
+    if (s.phase !== "play") return;
+    s.phase = "holeEnd"; s.phaseAt = U.nowMs();
+    const d = s.holes[s.holeIdx];
+    const cap = d.par + CFG.MAX_OVER_PAR;
+    const ranked = ranking(s);
+    const lines = ["―― HOLE " + (s.holeIdx + 1) + " 結果 ――"];
+    ranked.forEach((pid, k) => {
+      const pl = s.P[pid];
+      if (!pl.holed) { pl.scores[s.holeIdx] = cap; pl.lastScore = cap; }
+      const pts = pl.holed && !pl.gaveUp ? (B.POINTS[k] !== undefined ? B.POINTS[k] : 1) : 0;
+      pl.points += pts;
+      const coin = pts * CFG.COINS.BATTLE_PER_POINT;
+      if (coin) { Coins.add(pid, coin); pl.coinsEarned += coin; }
+      const st = pl.holed && !pl.gaveUp ? pl.lastScore + " 打でカップイン" : "未カップイン（残り " + U.yards(Core.distToCup(s, pl)) + "y）";
+      lines.push((k + 1) + "着 " + pl.name + "：" + st + "  +" + pts + "pt（計 " + pl.points + "pt）");
+    });
+    UI.broadcastIn(s.order, lines.join("\n"), "#ffffff");
+    for (const pid of s.order) { Core.cancelShot(s, s.P[pid]); A.quiet("clearDirectionArrow", pid, null); }
+    BItems.resetAllFx(s);
+    Core.nextHoleOrFinish(s);
+  }
+
+  R.onTick = (s, ms) => {
+    if (s.phase !== "play") return;
+    BItems.tick(s, ms);
+    if (Core.get("battle") !== s || s.phase !== "play") return;
+    const left = s.data.deadline - U.nowMs();
+    if (left <= 0) {
+      UI.broadcastIn(s.order, "⏰ タイムアップ！", "#ffcc44");
+      endHole(s);
+      return;
+    }
+    if (left < 10500 && !s.data.warn10) { s.data.warn10 = true; for (const pid of s.order) UI.big(pid, "残り 10 秒！", 1200, "#ff8844"); }
+    if (left > 10500) s.data.warn10 = false;
+  };
+
+  R.finish = (s) => {
+    s.phase = "final"; s.phaseAt = U.nowMs();
+    BItems.resetAllFx(s);
+    const ranked = s.order.slice().sort((a, b) => (s.P[b].points - s.P[a].points) || (Core.totalStrokes(s.P[a]) - Core.totalStrokes(s.P[b])));
+    const lines = ["=========== ⚔ バトルゴルフ 最終結果（STAGE " + s.data.stage.no + "）==========="];
+    ranked.forEach((pid, k) => {
+      const pl = s.P[pid];
+      let bonus = CFG.COINS.ROUND_FINISH;
+      if (k === 0 && ranked.length > 1) bonus += CFG.COINS.WINNER;
+      Coins.add(pid, bonus); pl.coinsEarned += bonus;
+      lines.push((k + 1) + "位 " + pl.name + "  " + pl.points + "pt  [" + pl.scores.join("-") + "]  +" + pl.coinsEarned + " コイン");
+      UI.big(pid, ranked.length > 1 ? (k === 0 ? "🏆 優勝！ " + pl.points + "pt" : (k + 1) + " 位 " + pl.points + "pt") : "STAGE クリア！ " + pl.points + "pt", 5000, "#ffd84a");
+      const p = A.quiet("getPosition", pid);
+      if (p) Fx.fireworks([p[0], p[1], p[2]], 4);
+    });
+    UI.broadcastIn(s.order, lines.join("\n"), "#ffff88");
+    const sid = s.id;
+    Timers.after(CFG.FINAL_DELAY_MS, () => { if (Core.get("battle") === s && s.id === sid) Core.end(s, false); }, Core.tag(s, "hole"));
+  };
+
+  R.onEnd = (s) => BItems.endSession(s);
+  R.onLeave = (s, pid) => BItems.onLeave(s, pid);
+  R.afterLeave = (s) => checkAllDone(s);
+
+  R.hudStatus = (s, q) => {
+    const st = q.holed ? (q.gaveUp ? "リタイア" : q.finishOrder + "着") : (q.strokes + "打 残" + U.yards(Core.distToCup(s, q)) + "y");
+    return q.points + "pt ・ " + st;
+  };
+
+  return R;
+})();
+
+// ----- 10_items.js -------------------------------------------------
+// =====================================================================
+// 10_items.js  ―  バトルゴルフの全 15 種アイテム（BItems）
+//
+//  ・アイテムボックス：コース上に浮かぶ回転する光る箱（メッシュ）。触れるとランダムでアイテム 1 個
+//    順位が低い（カップまで遠い）ほど強いアイテムが出やすい重み付き抽選（CFG.ITEM_TIER_WEIGHT）
+//  ・所持：最大 4 個。ホットバー 6〜9 番（CFG.BATTLE.ITEM_SLOTS）に実在アイテムとして表示
+//    そのスロットを選んで右クリック（F / タップ）で使用
+//  ・爆発・レーザー・氷・竜巻・弾などの演出メッシュはすべて MeshMgr.createTemp（寿命付き）経由。
+//    ホール終了時は Core が "s<id>:fx" プレフィックスで一括 deleteEntity する。
+//  ・ゴーストマント中は全妨害（ノックバック・スタン・凍結・ボール吹き飛ばし・スワップ）を無効化
+// =====================================================================
+
+const BItems = (() => {
+  const F = CFG.ITEM_FX;
+  const now = () => U.nowMs();
+  const DEF = {};
+  for (const d of CFG.ITEMS) DEF[d.id] = d;
+
+  function st(s) {
+    if (!s.data.it) s.data.it = { proj: [], mines: [], tornados: [], lasers: [], walls: [], boxes: [], ramCd: {}, accBox: 0, accFx: 0 };
+    return s.data.it;
+  }
+  const fxTag = (s) => Core.tag(s, "fx");
+  function fxOf(pl) { if (!pl.fx) pl.fx = {}; return pl.fx; }
+  function immune(pl) { return (fxOf(pl).ghostUntil || 0) > now(); }
+  function frozen(pl) { return (fxOf(pl).freezeUntil || 0) > now(); }
+  function stunned(pl) { return (fxOf(pl).stunUntil || 0) > now(); }
+  function posOf(pid) { const p = A.quiet("getPosition", pid); return p ? [p[0], p[1], p[2]] : null; }
+  function hdist(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2); }
+  function dist3(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2); }
+  function meshY(cy, h) { return CFG.MESH_ORIGIN_CENTER ? cy : cy - h / 2; }
+
+  function eyeAndDir(pid) {
+    const fi = A.quiet("getPlayerFacingInfo", pid);
+    const p = posOf(pid) || [0, 0, 0];
+    let dir = fi && fi.dir ? fi.dir.slice() : [0, 0, 1];
+    const l = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
+    dir = [dir[0] / l, dir[1] / l, dir[2] / l];
+    const eye = fi && fi.camPos ? fi.camPos.slice() : [p[0], p[1] + 1.6, p[2]];
+    return { eye, dir, pos: p };
+  }
+
+  // ---------------- セッション / ホール ----------------
+  function initSession(s) { st(s); }
+
+  function clearHole(s) {
+    const t = st(s);
+    removeAllWalls(s);
+    t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; // メッシュは Core が prefix で削除
+  }
+
+  function endSession(s) {
+    removeAllWalls(s);
+    resetAllFx(s);
+  }
+
+  function resetFx(s, pl) {
+    const f = fxOf(pl);
+    if (f.ghostOn) A.quiet("setPlayerOpacity", pl.pid, 1);
+    pl.fx = {};
+    applyMove(pl, true);
+  }
+  function resetAllFx(s) { for (const pid of s.order) if (s.P[pid]) resetFx(s, s.P[pid]); }
+
+  function onLeave(s, pid) { if (s.P[pid]) resetFx(s, s.P[pid]); /* 設置物は寿命で消える */ }
+
+  // ---------------- アイテムボックス ----------------
+  function spawnBoxes(s) {
+    const t = st(s);
+    t.boxes = [];
+    for (const c of s.grid.items || []) {
+      const p = s.course.cellCenter(c[0], c[1]);
+      const box = { pos: [p[0], p[1] + 1.3, p[2]], mesh: null, respawnAt: 0 };
+      makeBoxMesh(s, box);
+      t.boxes.push(box);
+    }
+  }
+  function makeBoxMesh(s, box) {
+    box.mesh = MeshMgr.create(Core.tag(s, "fxbox"), "Box", {
+      width: 0.8, height: 0.8, depth: 0.8, diffuseColor: [1, 0.75, 0.1], emissiveColor: [1, 0.65, 0.05], autoRotate: true,
+    }, [box.pos[0], meshY(box.pos[1], 0.8), box.pos[2]], "?");
+  }
+
+  function freeSlot(pl) { for (let k = 0; k < 4; k++) if (!pl.items[k]) return k; return -1; }
+
+  function setSlotItem(pl, k) {
+    const slot = CFG.BATTLE.ITEM_SLOTS[k];
+    const id = pl.items[k];
+    if (!id) { A.quiet("setItemSlot", pl.pid, slot, "Air"); return; }
+    const d = DEF[id];
+    A.call("setItemSlot", pl.pid, slot, Items.pick(d.items), 1, {
+      customDisplayName: (slot + 1) + ". ★" + d.name, customDescription: d.desc + "（選んで右クリックで使用）",
+    });
+  }
+
+  // 順位連動の重み付き抽選
+  function draw(s, pl) {
+    const r = MODES.battle.rankRatio(s, pl.pid);
+    let tot = 0;
+    const w = CFG.ITEMS.map((d) => { const v = Math.max(0.02, CFG.ITEM_TIER_WEIGHT[d.tier](r)); tot += v; return v; });
+    let x = Math.random() * tot;
+    for (let i = 0; i < w.length; i++) { x -= w[i]; if (x <= 0) return CFG.ITEMS[i].id; }
+    return CFG.ITEMS[CFG.ITEMS.length - 1].id;
+  }
+
+  function give(s, pl, id) {
+    const k = freeSlot(pl);
+    if (k < 0) return false;
+    pl.items[k] = id;
+    setSlotItem(pl, k);
+    return true;
+  }
+
+  function boxTick(s) {
+    const t = st(s);
+    const T = now();
+    for (const box of t.boxes) {
+      if (box.mesh === null) {
+        if (box.respawnAt && T >= box.respawnAt) { box.respawnAt = 0; makeBoxMesh(s, box); }
+        continue;
+      }
+      for (const pid of s.order) {
+        const pl = s.P[pid];
+        const p = posOf(pid);
+        if (!p) continue;
+        if (hdist(p, box.pos) > CFG.BATTLE.BOX_TOUCH_R || Math.abs(p[1] + 0.9 - box.pos[1]) > 2) continue;
+        if (freeSlot(pl) < 0) { UI.flyingThrottled(pid, "アイテムがいっぱい（最大 4 個）"); continue; }
+        const id = draw(s, pl);
+        give(s, pl, id);
+        MeshMgr.destroy(box.mesh);
+        box.mesh = null;
+        box.respawnAt = T + CFG.BATTLE.BOX_RESPAWN_MS;
+        Fx.burst(box.pos, [255, 210, 60], 25, 4);
+        Fx.sound(pid, CFG.SFX.item, 0.8, 1.3);
+        const slot = CFG.BATTLE.ITEM_SLOTS[pl.items.indexOf(id)];
+        UI.big(pid, "★ " + DEF[id].name + "！", 1400, "#ffd84a");
+        UI.msg(pid, "★ " + DEF[id].name + " を入手（" + (slot + 1) + " 番）― " + DEF[id].desc, "#ffd84a");
+        break;
+      }
+    }
+  }
+
+  // ---------------- 使用 ----------------
+  function onSelectSlot(s, pl, slot) {
+    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    if (k < 0 || !pl.items[k]) return;
+    UI.flying(pl.pid, "★ " + DEF[pl.items[k]].name + "：右クリックで使用", 1100);
+  }
+
+  function blocked(s, pl) {
+    if (frozen(pl)) return "凍っていて動けない！";
+    if (stunned(pl)) return "スタン中…";
+    if ((fxOf(pl).jamUntil || 0) > now()) return "エアホーンで集中できない！";
+    return null;
+  }
+
+  function tryUse(s, pl) {
+    const slot = Core.currentSlot(pl.pid);
+    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    if (k < 0 || !pl.items[k]) return false;
+    if (s.phase !== "play") return true;
+    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今は使えない！"); return true; }
+    const id = pl.items[k];
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl);
+    let ok = true;
+    guard("item " + id, () => { ok = USE[id](s, pl) !== false; });
+    if (ok) {
+      pl.items[k] = null;
+      setSlotItem(pl, k);
+      Fx.sound(null, CFG.SFX.item, 0.6, 0.9, posOf(pl.pid) || undefined, 40);
+      for (const pid of s.order) if (pid !== pl.pid) UI.flyingThrottled(pid, pl.name + " が " + DEF[id].name + " を使った！");
+    }
+    return true;
+  }
+
+  // ---------------- 共通効果 ----------------
+  function knock(s, pl, from, h, up) {
+    if (immune(pl)) return false;
+    const p = posOf(pl.pid);
+    if (!p) return false;
+    let dx = p[0] - from[0], dz = p[2] - from[2];
+    const l = Math.sqrt(dx * dx + dz * dz);
+    if (l < 0.05) { const a = Math.random() * Math.PI * 2; dx = Math.cos(a); dz = Math.sin(a); } else { dx /= l; dz /= l; }
+    A.quiet("applyImpulse", pl.pid, dx * h, up, dz * h);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "妨害された！");
+    return true;
+  }
+  function stun(s, pl, ms) {
+    if (immune(pl)) return false;
+    const f = fxOf(pl);
+    f.stunUntil = Math.max(f.stunUntil || 0, now() + ms);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "スタン！");
+    UI.big(pl.pid, "💫 スタン！", Math.min(ms, 1500), "#ffee66");
+    return true;
+  }
+  function freeze(s, pl) {
+    if (immune(pl)) return false;
+    const f = fxOf(pl);
+    f.freezeUntil = now() + F.FREEZE_MS;
+    A.quiet("setVelocity", pl.pid, 0, 0, 0);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "凍った！");
+    const p = posOf(pl.pid);
+    if (p) MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 2.2, depth: 1.3, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
+      [p[0], meshY(p[1] + 1.0, 2.2), p[2]], F.FREEZE_MS);
+    UI.big(pl.pid, "❄ 凍った！", 1500, "#99ddff");
+    return true;
+  }
+  // ボールを吹き飛ばす（罰なし。池・OB に落ちたら元の位置に戻る）
+  function pushBall(s, pl, v) {
+    if (pl.holed || immune(pl)) return false;
+    const ball = pl.ball;
+    if (!ball.moving) ball.preBlastPos = ball.pos.slice();
+    else if (!ball.blasted) ball.preBlastPos = (pl.lastShotPos || ball.pos).slice();
+    ball.blasted = true;
+    BallPhysics.push(ball, v);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "ボールが飛ばされた！");
+    return true;
+  }
+  function blastBalls(s, center, r, power, ownerPid) {
+    for (const pid of s.order) {
+      if (pid === ownerPid) continue;
+      const pl = s.P[pid];
+      const d = dist3(pl.ball.pos, center);
+      if (d > r) continue;
+      let dx = pl.ball.pos[0] - center[0], dz = pl.ball.pos[2] - center[2];
+      const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
+      const k = 1 - d / (r + 0.5);
+      pushBall(s, pl, [dx * (3 + power * k), 4 + power * 0.6 * k, dz * (3 + power * k)]);
+    }
+  }
+  function explodeAt(s, p, r, ownerPid, power) {
+    Fx.explosion(p, r, fxTag(s));
+    A.quiet("shakePlayerCamera", ownerPid, 0.2, 200);
+    for (const pid of s.order) {
+      if (pid === ownerPid) continue;
+      const pl = s.P[pid];
+      const q = posOf(pid);
+      if (!q) continue;
+      const d = dist3([q[0], q[1] + 0.9, q[2]], p);
+      if (d > r) continue;
+      const k = 1 - d / (r + 0.5);
+      if (knock(s, pl, p, 6 + power * k, 6 + power * 0.5 * k)) A.quiet("shakePlayerCamera", pid, 0.5, 400);
+    }
+    blastBalls(s, p, r, power, ownerPid);
+  }
+
+  // 狙っている敵（照準の近く）を探す。いなければ null
+  function aimedEnemy(s, pl, maxDeg, range) {
+    const e = eyeAndDir(pl.pid);
+    let best = null, bestScore = 1e9;
+    for (const pid of s.order) {
+      if (pid === pl.pid) continue;
+      const q = posOf(pid);
+      if (!q) continue;
+      const v = [q[0] - e.eye[0], q[1] + 1 - e.eye[1], q[2] - e.eye[2]];
+      const d = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      if (d < 0.5 || d > range) continue;
+      const cos = (v[0] * e.dir[0] + v[1] * e.dir[1] + v[2] * e.dir[2]) / d;
+      const ang = Math.acos(U.clamp(cos, -1, 1)) * 180 / Math.PI;
+      if (ang > maxDeg) continue;
+      const sc = ang * 3 + d * 0.1;
+      if (sc < bestScore) { bestScore = sc; best = s.P[pid]; }
+    }
+    return best;
+  }
+  function leaderOtherThan(s, pid, needNotHoled) {
+    const r = MODES.battle.ranking(s);
+    for (const p of r) if (p !== pid && (!needNotHoled || !s.P[p].holed)) return s.P[p];
+    return null;
+  }
+
+  // ---------------- 投射物 ----------------
+  function launchProj(s, pl, kind, speed, up, gravity, color, size, range) {
+    const e = eyeAndDir(pl.pid);
+    let d = e.dir;
+    if (up) { const h = Math.sqrt(d[0] * d[0] + d[2] * d[2]) || 1; d = [d[0] / h, Math.max(d[1], 0) + up, d[2] / h]; const l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); d = [d[0] / l, d[1] / l, d[2] / l]; }
+    const p = [e.eye[0] + d[0] * 1.0, e.eye[1] + d[1] * 1.0 - 0.2, e.eye[2] + d[2] * 1.0];
+    const ttl = Math.round((range / speed) * 1000) + 3000;
+    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, diffuseColor: color, emissiveColor: color }, p, ttl);
+    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], gravity, mesh, traveled: 0, range });
+  }
+
+  function projTick(s, ms) {
+    const t = st(s);
+    const dt = ms / 1000;
+    const keep = [];
+    for (const pr of t.proj) {
+      let hit = null;
+      const n = Math.max(1, Math.ceil(Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) * dt / 0.5));
+      const h = dt / n;
+      for (let k = 0; k < n && !hit; k++) {
+        pr.vel[1] -= pr.gravity * h;
+        const np = [pr.pos[0] + pr.vel[0] * h, pr.pos[1] + pr.vel[1] * h, pr.pos[2] + pr.vel[2] * h];
+        pr.traveled += dist3(np, pr.pos);
+        pr.pos = np;
+        const i = s.course.idx(np[0], np[2]);
+        if (i >= 0 && np[1] <= s.course.standY(np[0], np[2])) { hit = "ground"; pr.pos[1] = s.course.standY(np[0], np[2]) + 0.1; break; }
+        if (np[1] < CFG.BASE_Y - 6) { hit = "void"; break; }
+        if (pr.kind === "rocket") {
+          for (const pid of s.order) {
+            if (pid === pr.owner) continue;
+            const q = posOf(pid);
+            if (q && dist3([q[0], q[1] + 0.9, q[2]], np) < 1.3) { hit = "player"; break; }
           }
         }
       }
+      if (!hit && pr.traveled > pr.range) hit = pr.kind === "rocket" ? "air" : "ground";
+      MeshMgr.move(pr.mesh, pr.pos);
+      if (pr.kind === "rocket") Fx.trail(pr.pos);
+      if (!hit) { keep.push(pr); continue; }
+      MeshMgr.destroy(pr.mesh);
+      if (hit === "void") continue;
+      if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14);
+      else if (pr.kind === "freeze") freezeAt(s, pr.pos, pr.owner);
+      else if (pr.kind === "tornado") spawnTornado(s, pr.pos, pr.owner);
     }
-    hudAcc += ms; slowAcc += ms;
-    if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
-    if (slowAcc >= 1000) { slowAcc = 0; guard("rescue", rescueFallen); }
+    t.proj = keep;
   }
 
-  // 島から落ちたプレイヤーを救出
-  function rescueFallen() {
-    const ids = A.quiet("getPlayerIds") || [];
-    for (const pid of ids) {
-      const p = A.quiet("getPosition", pid);
-      if (!p || p[1] > CFG.RESCUE_FALL_Y) continue;
-      if (inSession(pid) && S.course && S.phase !== "build") {
-        const b = S.P[pid].ball.pos;
-        A.call("setPosition", pid, b[0], S.course.standY(b[0], b[2]) + 0.1, b[2]);
-      } else if (inSession(pid) && S.viewer) {
-        A.call("setPosition", pid, S.viewer.x + 0.5, S.viewer.y + 1.1, S.viewer.z + 0.5);
-      } else sendToLobby(pid);
+  function freezeAt(s, p, owner) {
+    Fx.ring(p, [150, 220, 255], F.BLAST_R * 0.6);
+    Fx.ring(p, [200, 240, 255], F.BLAST_R);
+    Fx.particles({ texture: "snowflake", pos1: [p[0] - F.BLAST_R, p[1], p[2] - F.BLAST_R], pos2: [p[0] + F.BLAST_R, p[1] + 2, p[2] + F.BLAST_R],
+      life0: 0.8, life1: 1.5, pow0: 0.5, pow1: 1.5, size0: 0.2, size1: 0.35, gravity: [0, -1, 0], count: 60,
+      colors: [{ timeFraction: 0, minColor: [200, 240, 255, 1], maxColor: [255, 255, 255, 1] }] });
+    MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
+      [p[0], meshY(p[1] + 0.08, 0.15), p[2]], F.FREEZE_MS);
+    Fx.sound(null, CFG.SFX.freeze, 1, 0.8, p, 50);
+    for (const pid of s.order) {
+      if (pid === owner) continue;
+      const q = posOf(pid);
+      if (q && dist3([q[0], q[1] + 0.9, q[2]], p) <= F.BLAST_R + 0.5) freeze(s, s.P[pid]);
     }
-    // ロビー未完成の間は待機位置に保持
-    if (!Lobby.built) for (const pid of ids) if (!inSession(pid)) sendToLobby(pid);
+    // 範囲内の転がっているボールも止める
+    for (const pid of s.order) {
+      if (pid === owner) continue;
+      const b = s.P[pid].ball;
+      if (b.moving && !immune(s.P[pid]) && dist3(b.pos, p) <= F.BLAST_R) { b.vel = [0, Math.min(0, b.vel[1]), 0]; }
+    }
   }
 
-  // ---------------- チャットコマンド ----------------
-  function onChat(pid, msg) {
-    const m = String(msg || "").trim().toLowerCase();
-    if (m === "!golf" || m === "!join") { lobbyJoin(pid, false); return false; }
-    if (m === "!start" || m === "!solo") { lobbyJoin(pid, true); return false; }
-    if (m === "!end" || m === "!quit") {
-      if (S.active && S.P[pid]) { UI.broadcast(name(pid) + " がラウンドを終了しました", "#ffaaaa"); endSession(false); }
+  // ---------------- 竜巻 ----------------
+  function spawnTornado(s, p, owner) {
+    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 9, depth: 1.6, diffuseColor: [0.75, 0.75, 0.8], emissiveColor: [0.35, 0.35, 0.4], autoRotate: true },
+      [p[0], meshY(p[1] + 4.5, 9), p[2]], F.TORNADO_MS);
+    st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, mesh, hitAt: {}, ballAt: {} });
+    Fx.sound(null, CFG.SFX.horn, 0.8, 0.6, p, 50);
+  }
+  function tornadoTick(s) {
+    const t = st(s);
+    const T = now();
+    t.tornados = t.tornados.filter((tn) => {
+      if (T >= tn.until) { MeshMgr.destroy(tn.mesh); return false; }
+      const p = tn.pos;
+      if ((t.accFx | 0) === 0) {
+        for (let k = 0; k < 3; k++) {
+          const a = Math.random() * Math.PI * 2, r = U.rand(0.5, F.TORNADO_R * 0.6), y = U.rand(0, 7);
+          Fx.particles({ texture: "pixel_puff_6", pos1: [p[0] + Math.cos(a) * r, p[1] + y, p[2] + Math.sin(a) * r], pos2: [p[0] + Math.cos(a) * r, p[1] + y, p[2] + Math.sin(a) * r],
+            life0: 0.4, life1: 0.8, pow0: 1, pow1: 2, size0: 0.4, size1: 0.8, gravity: [0, 3, 0], count: 3,
+            colors: [{ timeFraction: 0, minColor: [180, 180, 190, 0.9], maxColor: [230, 230, 240, 0.9] }] });
+        }
+      }
+      for (const pid of s.order) {
+        if (pid === tn.owner) continue;
+        const pl = s.P[pid];
+        const q = posOf(pid);
+        if (q && hdist(q, p) <= F.TORNADO_R && T - (tn.hitAt[pid] || 0) > 450 && !immune(pl)) {
+          tn.hitAt[pid] = T;
+          let dx = q[0] - p[0], dz = q[2] - p[2];
+          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
+          A.quiet("applyImpulse", pid, -dz * 7 + dx * 3, 9, dx * 7 + dz * 3); // 回転しながら上へ
+          if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "竜巻に巻き込まれた！");
+        }
+        const b = pl.ball;
+        if (!pl.holed && hdist(b.pos, p) <= F.TORNADO_R && T - (tn.ballAt[pid] || 0) > 900) {
+          tn.ballAt[pid] = T;
+          let dx = b.pos[0] - p[0], dz = b.pos[2] - p[2];
+          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
+          pushBall(s, pl, [-dz * 6 + dx * 5, 10, dx * 6 + dz * 5]);
+        }
+      }
+      return true;
+    });
+  }
+
+  // ---------------- 地雷 ----------------
+  function mineTick(s) {
+    const t = st(s);
+    const T = now();
+    t.mines = t.mines.filter((m) => {
+      if (!MeshMgr.exists(m.mesh) && m.mesh !== null) return false;
+      if (m.mesh === null && T > m.expire) return false;
+      if (T < m.armAt) return true;
+      for (const pid of s.order) {
+        if (pid === m.owner) continue;
+        const pl = s.P[pid];
+        const q = posOf(pid);
+        if (!q || immune(pl)) continue;
+        if (hdist(q, m.pos) <= F.MINE_R && Math.abs(q[1] - m.pos[1]) < 1.8) {
+          MeshMgr.destroy(m.mesh);
+          Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
+          A.quiet("setVelocity", pid, U.rand(-2, 2), 26, U.rand(-2, 2));
+          A.quiet("shakePlayerCamera", pid, 0.6, 500);
+          if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "地雷を踏んだ！");
+          UI.big(pid, "💥 地雷！", 1200, "#ff6644");
+          blastBalls(s, m.pos, 2.5, 8, m.owner);
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  // ---------------- 軌道レーザー ----------------
+  function laserTick(s) {
+    const t = st(s);
+    const T = now();
+    t.lasers = t.lasers.filter((lz) => {
+      const tgt = s.P[lz.target];
+      if (tgt && T < lz.at - 400) { // 着弾 0.4 秒前まで標的を追尾
+        const q = posOf(lz.target);
+        if (q) { lz.pos = [q[0], q[1], q[2]]; MeshMgr.move(lz.warn, [q[0], meshY(q[1] + 15, 30), q[2]]); }
+      }
+      if (T < lz.at) {
+        Fx.ring(lz.pos, [255, 60, 60], F.LASER_R);
+        return true;
+      }
+      MeshMgr.destroy(lz.warn);
+      const p = lz.pos;
+      MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 2, height: 40, depth: F.LASER_R * 2, diffuseColor: [1, 0.2, 0.9], emissiveColor: [1, 0.3, 1] },
+        [p[0], meshY(p[1] + 20, 40), p[2]], 550);
+      MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 0.8, height: 40.5, depth: F.LASER_R * 0.8, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] },
+        [p[0], meshY(p[1] + 20, 40.5), p[2]], 550);
+      Fx.burst([p[0], p[1] + 0.5, p[2]], [255, 80, 255], 70, 9);
+      Fx.sound(null, CFG.SFX.laser, 1, 0.8, p, 70);
+      Fx.sound(null, CFG.SFX.boom, 1, 0.7, p, 70);
+      for (const pid of s.order) {
+        if (pid === lz.owner) continue;
+        const pl = s.P[pid];
+        const q = posOf(pid);
+        if (!q || hdist(q, p) > F.LASER_R + 0.6) continue;
+        if (stun(s, pl, F.STUN_LASER_MS)) knock(s, pl, p, 10, 12);
+      }
+      blastBalls(s, [p[0], p[1], p[2]], F.LASER_R + 0.5, 12, lz.owner);
       return false;
+    });
+  }
+
+  // ---------------- 移動系（速度・ジャンプ）の反映 ----------------
+  function applyMove(pl, force) {
+    const f = fxOf(pl), T = now();
+    let speed = 1, jump = 8;
+    if ((f.freezeUntil || 0) > T || (f.stunUntil || 0) > T) { speed = 0.02; jump = 0; }
+    else {
+      if ((f.cartUntil || 0) > T) speed = F.CART_SPEED;
+      else if ((f.coffeeUntil || 0) > T) speed = F.COFFEE_SPEED;
+      if ((f.bootsUntil || 0) > T) jump = F.BOOTS_JUMP;
     }
-    if (m === "!lobby") { if (!inSession(pid)) sendToLobby(pid); return false; }
-    if (m === "!help") { UI.help(pid); return false; }
-    if (m === "!score") { UI.scorecard(pid); return false; }
-    return undefined;
+    const key = speed + "/" + jump;
+    if (!force && f.moveKey === key) return;
+    f.moveKey = key;
+    A.quiet("setClientOptions", pl.pid, { speedMultiplier: speed, jumpAmount: jump });
   }
 
-  function onStandStart(pid, x, y, z, blockName) {
-    if (S.active) return;
-    if (blockName !== Blocks.get("startPad")) return;
-    const p = Lobby.padCenter();
-    if (Math.abs(x - p[0]) <= 1 && Math.abs(z - p[2]) <= 1 && Math.abs(y - p[1]) <= 1) lobbyJoin(pid, false);
+  function playerFxTick(s) {
+    const t = st(s);
+    const T = now();
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      const f = fxOf(pl);
+      applyMove(pl, false);
+      if (f.ghostOn && (f.ghostUntil || 0) <= T) { f.ghostOn = false; A.quiet("setPlayerOpacity", pid, 1); UI.flying(pid, "ゴーストマントが切れた"); }
+      // カート：メッシュを追従させ、近くの敵に体当たり
+      if ((f.cartUntil || 0) > T) {
+        const p = posOf(pid);
+        if (p) {
+          if (MeshMgr.exists(f.cartMesh)) MeshMgr.move(f.cartMesh, [p[0], meshY(p[1] + 0.35, 0.7), p[2]]);
+          for (const qid of s.order) {
+            if (qid === pid) continue;
+            const q = posOf(qid);
+            const key = pid + ">" + qid;
+            if (q && hdist(p, q) < 1.7 && Math.abs(p[1] - q[1]) < 1.5 && T - (t.ramCd[key] || 0) > 900) {
+              t.ramCd[key] = T;
+              if (knock(s, s.P[qid], p, 16, 8)) { Fx.burst([q[0], q[1] + 1, q[2]], [255, 255, 255], 20, 5); Fx.sound(null, CFG.SFX.land, 1, 0.6, q, 30); }
+            }
+          }
+        }
+      } else if (f.cartMesh !== undefined && f.cartMesh !== null) { MeshMgr.destroy(f.cartMesh); f.cartMesh = null; }
+      if ((t.accFx | 0) === 0) {
+        const p = (stunned(pl) || (f.coffeeUntil || 0) > T || immune(pl)) ? posOf(pid) : null;
+        if (p && stunned(pl)) Fx.ring([p[0], p[1] + 1.8, p[2]], [255, 240, 80], 0.5);
+        if (p && (f.coffeeUntil || 0) > T && !stunned(pl)) Fx.dot([p[0], p[1] + 0.2, p[2]], [150, 90, 40], 0.5);
+      }
+    }
   }
 
-  // コースエリア・ロビーの保護判定
-  function isProtected(x, y, z) {
-    const ox = CFG.COURSE_ORIGIN_X, oz = CFG.COURSE_ORIGIN_Z;
-    if (x >= ox - 2 && x <= ox + CFG.MAX_HOLE_W + 2 && z >= oz - 2 && z <= oz + CFG.MAX_HOLE_L + 2 &&
-        y >= Builder.floorY() - 1 && y <= Builder.clearTop() + 6) return true;
-    const c = CFG.LOBBY_CENTER, r = CFG.LOBBY_RADIUS + 1;
-    return Math.abs(x - c[0]) <= r && Math.abs(z - c[2]) <= r && y >= c[1] - 2 && y <= c[1] + 7;
+  // ---------------- tick ----------------
+  function tick(s, ms) {
+    const t = st(s);
+    t.accFx = ((t.accFx | 0) + 1) % 6;
+    projTick(s, ms);
+    mineTick(s);
+    tornadoTick(s);
+    laserTick(s);
+    wallTick(s);
+    playerFxTick(s);
+    t.accBox += ms;
+    if (t.accBox >= 100) { t.accBox = 0; boxTick(s); }
   }
 
-  // UI から参照する読み取り専用ビュー
-  function view() { return S; }
+  // ---------------- バリアウォール（ブロック + 物理格子の動的障害物） ----------------
+  function placeWall(s, pl) {
+    const e = eyeAndDir(pl.pid);
+    const p = e.pos;
+    let fx = e.dir[0], fz = e.dir[2];
+    const l = Math.sqrt(fx * fx + fz * fz) || 1; fx /= l; fz /= l;
+    const cx = p[0] - fx * 2.2, cz = p[2] - fz * 2.2;
+    const blk = Blocks.get("barrier");
+    const placed = [], cells = [];
+    for (let k = -1; k <= 1; k++) {
+      const x = Math.floor(cx + fz * k), z = Math.floor(cz - fx * k);
+      const i = s.course.idx(x + 0.5, z + 0.5);
+      const y0 = Math.floor(i >= 0 ? s.course.standY(x + 0.5, z + 0.5) : p[1]);
+      for (let y = y0; y < y0 + 3; y++) {
+        const b = A.quiet("getBlock", x, y, z);
+        if (b !== "Air") continue;
+        A.call("setBlock", x, y, z, blk);
+        placed.push([x, y, z]);
+      }
+      if (i >= 0) { s.course.setDyn(i, y0 + 3); cells.push(i); }
+    }
+    if (!placed.length) return false;
+    st(s).walls.push({ placed, cells, until: now() + F.WALL_MS, blk });
+    Fx.burst([cx, p[1] + 1.5, cz], [180, 220, 255], 25, 3);
+    return true;
+  }
+  function removeWall(s, w) {
+    for (const c of w.placed) if (A.quiet("getBlock", c[0], c[1], c[2]) === w.blk) A.quiet("setBlock", c[0], c[1], c[2], "Air");
+    if (s.course) for (const i of w.cells) s.course.clearDyn(i);
+  }
+  function wallTick(s) {
+    const t = st(s);
+    const T = now();
+    t.walls = t.walls.filter((w) => { if (T < w.until) return true; removeWall(s, w); return false; });
+  }
+  function removeAllWalls(s) {
+    const t = st(s);
+    for (const w of t.walls) removeWall(s, w);
+    t.walls = [];
+  }
+
+  // ---------------- 全 15 種の効果 ----------------
+  const USE = {
+    // 1. ロケットランチャー：向いた方向へ直進、敵 or 地面に当たると爆発
+    rocket(s, pl) {
+      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.45, F.ROCKET_RANGE);
+      Fx.sound(null, CFG.SFX.boom, 0.5, 1.6, posOf(pl.pid) || undefined, 40);
+    },
+    // 2. エアホーン：周囲の敵のショットを妨害（一定時間打てない）＋ノックバック
+    airhorn(s, pl) {
+      const p = posOf(pl.pid);
+      Fx.ring(p, [255, 255, 255], 2); Fx.ring(p, [255, 220, 120], F.AIRHORN_R * 0.6); Fx.ring(p, [255, 180, 80], F.AIRHORN_R);
+      Fx.sound(null, CFG.SFX.horn, 1, 1, p, 60);
+      for (const pid of s.order) {
+        if (pid === pl.pid) continue;
+        const q = posOf(pid);
+        const o = s.P[pid];
+        if (!q || dist3(p, q) > F.AIRHORN_R || immune(o)) continue;
+        fxOf(o).jamUntil = now() + F.JAM_MS;
+        knock(s, o, p, 11, 5);
+        UI.big(pid, "📯 エアホーン！ 集中できない…", 1300, "#ffcc66");
+      }
+    },
+    // 3. 地雷：足元に設置。起動後に踏んだ敵を空へ打ち上げる
+    mine(s, pl) {
+      const p = posOf(pl.pid);
+      const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.14, depth: 0.7, diffuseColor: [0.6, 0.1, 0.1], emissiveColor: [0.5, 0.05, 0.05] },
+        [p[0], meshY(p[1] + 0.08, 0.14), p[2]], F.MINE_TTL_MS);
+      st(s).mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
+      UI.flying(pl.pid, "地雷を設置（" + (F.MINE_ARM_MS / 1000) + " 秒後に起動）");
+    },
+    // 4. ゴルフカート：高速移動＋体当たりで吹き飛ばし
+    cart(s, pl) {
+      const f = fxOf(pl);
+      f.cartUntil = now() + F.CART_MS;
+      const p = posOf(pl.pid);
+      if (f.cartMesh) MeshMgr.destroy(f.cartMesh);
+      f.cartMesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 0.7, depth: 1.8, diffuseColor: [1, 1, 1], emissiveColor: [0.3, 0.6, 0.3] },
+        [p[0], meshY(p[1] + 0.35, 0.7), p[2]], F.CART_MS);
+      applyMove(pl, true);
+      UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりで吹き飛ばせ", 1500, "#aaffaa");
+    },
+    // 5. 軌道レーザー：狙った敵（いなければ先頭）の頭上から極太レーザー
+    laser(s, pl) {
+      const tgt = aimedEnemy(s, pl, 14, 140) || leaderOtherThan(s, pl.pid, false);
+      if (!tgt) { UI.flying(pl.pid, "標的がいない…"); return false; }
+      const q = posOf(tgt.pid) || tgt.ball.pos;
+      const warn = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.25, height: 30, depth: 0.25, diffuseColor: [1, 0.1, 0.1], emissiveColor: [1, 0, 0] },
+        [q[0], meshY(q[1] + 15, 30), q[2]], F.LASER_WARN_MS + 800);
+      st(s).lasers.push({ owner: pl.pid, target: tgt.pid, pos: q.slice(), at: now() + F.LASER_WARN_MS, warn });
+      UI.big(tgt.pid, "⚠ 軌道レーザーに狙われている！ 逃げろ！", F.LASER_WARN_MS, "#ff4444");
+      UI.flying(pl.pid, tgt.name + " を軌道レーザーで狙った！");
+      Fx.sound(null, CFG.SFX.laser, 0.8, 1.4, q, 60);
+    },
+    // 6. スプリングブーツ：ハイジャンプ
+    boots(s, pl) { fxOf(pl).bootsUntil = now() + F.BOOTS_MS; applyMove(pl, true); UI.big(pl.pid, "🦘 スーパージャンプ！", 1200, "#aaffaa"); },
+    // 7. 決闘ピストル：照準先の敵をスタン＋ノックバック（遠距離）
+    pistol(s, pl) {
+      const e = eyeAndDir(pl.pid);
+      const tgt = aimedEnemy(s, pl, 9, F.PISTOL_RANGE);
+      Fx.sound(null, CFG.SFX.shot, 1, 1.8, e.pos, 60);
+      if (!tgt) {
+        Fx.line(e.eye, [e.eye[0] + e.dir[0] * 20, e.eye[1] + e.dir[1] * 20, e.eye[2] + e.dir[2] * 20], [255, 255, 150], 12);
+        UI.flying(pl.pid, "外れた！（敵に照準を合わせて撃とう）");
+        return;
+      }
+      const q = posOf(tgt.pid);
+      Fx.line(e.eye, [q[0], q[1] + 1.2, q[2]], [255, 255, 150], 14);
+      if (stun(s, tgt, F.STUN_PISTOL_MS)) { knock(s, tgt, e.pos, 14, 6); Fx.burst([q[0], q[1] + 1.2, q[2]], [255, 255, 120], 20, 4); UI.flying(pl.pid, "命中！ " + tgt.name + " をスタン"); }
+      else UI.flying(pl.pid, tgt.name + " には効かない（ゴースト中）");
+    },
+    // 8. コーヒー：移動速度＆パワー溜め速度 UP
+    coffee(s, pl) { fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true); UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88"); },
+    // 9. フリーズボム：投げて着弾範囲の敵を凍らせる
+    freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.4, 80); },
+    // 10. ロケットドライバー：次の 1 打が超飛距離＋着弾爆発
+    rdriver(s, pl) { fxOf(pl).rdriver = true; UI.big(pl.pid, "🚀 次のショットが超強化！", 1500, "#ffaa44"); },
+    // 11. トルネードボム：着弾地点に竜巻。敵とボールを巻き上げる
+    tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.4, 80); },
+    // 12. カップマグネット：10 秒間、カップ 3 ブロック以内のボールを吸い込む
+    magnet(s, pl) {
+      fxOf(pl).magnetUntil = now() + F.MAGNET_MS;
+      Fx.ring(s.course.cupPos(), [255, 80, 80], F.MAGNET_R);
+      UI.big(pl.pid, "🧲 カップマグネット ON（" + (F.MAGNET_MS / 1000) + " 秒）", 1500, "#ff8888");
+    },
+    // 13. バリアウォール：背後に 3×3 の壁を一時的に出す
+    wall(s, pl) {
+      if (!placeWall(s, pl)) { UI.flying(pl.pid, "ここには壁を置けない"); return false; }
+      UI.flying(pl.pid, "背後にバリアウォール！（" + (F.WALL_MS / 1000) + " 秒）");
+    },
+    // 14. スワップオーブ：1 位のプレイヤーと位置（ボールごと）を入れ替える
+    swap(s, pl) {
+      const tgt = leaderOtherThan(s, pl.pid, true);
+      if (!tgt || pl.holed) { UI.flying(pl.pid, "入れ替える相手がいない"); return false; }
+      const r = MODES.battle.ranking(s);
+      if (r.indexOf(pl.pid) < r.indexOf(tgt.pid)) { UI.flying(pl.pid, "あなたがトップです！（使用せず保持）"); return false; }
+      if (immune(tgt)) { UI.flying(pl.pid, tgt.name + " はゴースト中で入れ替えられない"); return false; }
+      const a = posOf(pl.pid), b = posOf(tgt.pid);
+      Core.cancelShot(s, tgt, "スワップされた！");
+      const tb = pl.ball; pl.ball = tgt.ball; tgt.ball = tb;
+      const tl = pl.lastShotPos; pl.lastShotPos = tgt.lastShotPos; tgt.lastShotPos = tl;
+      Core.syncBallMesh(s, pl); Core.syncBallMesh(s, tgt);
+      if (a && b) { A.call("setPosition", pl.pid, b[0], b[1], b[2]); A.call("setPosition", tgt.pid, a[0], a[1], a[2]); }
+      for (const q of [a, b]) if (q) Fx.burst([q[0], q[1] + 1, q[2]], [190, 80, 255], 40, 5);
+      MODES.battle.onBallMoved(s, pl); MODES.battle.onBallMoved(s, tgt);
+      UI.big(pl.pid, "🔄 " + tgt.name + " と入れ替わった！", 1500, "#cc88ff");
+      UI.big(tgt.pid, "🔄 " + pl.name + " にスワップされた！", 1500, "#cc88ff");
+    },
+    // 15. ゴーストマント：透明化＋全妨害無効
+    ghost(s, pl) {
+      const f = fxOf(pl);
+      f.ghostUntil = now() + F.GHOST_MS; f.ghostOn = true;
+      A.quiet("setPlayerOpacity", pl.pid, 0.15);
+      UI.big(pl.pid, "👻 ゴーストマント（" + (F.GHOST_MS / 1000) + " 秒 無敵）", 1500, "#ddddff");
+    },
+  };
+
+  // ---------------- ショットへの影響 ----------------
+  function gaugeMul(s, pl) { return (fxOf(pl).coffeeUntil || 0) > now() ? F.COFFEE_GAUGE : 1; }
+  function modifyShot(s, pl, opts, preview) {
+    const f = fxOf(pl);
+    if (!f.rdriver || opts.putter) return opts;
+    if (!preview) f.rdriver = false;
+    return Object.assign({}, opts, { speed: opts.speed * F.RDRIVER_SPEED, special: "rdriver" });
+  }
+  function onShot(s, pl) {
+    if (pl.lastShot && pl.lastShot.special === "rdriver") {
+      Fx.explosion(pl.lastShot.start, 2, fxTag(s));
+      UI.big(pl.pid, "🚀 ロケットドライバー！", 1200, "#ffaa44");
+    }
+  }
+  function onLand(s, pl) {
+    if (!pl.lastShot || pl.lastShot.special !== "rdriver" || pl.ball.blasted) return;
+    pl.lastShot.special = null;
+    explodeAt(s, pl.ball.pos.slice(), F.BLAST_R + 1, pl.pid, 12);
+  }
+  function magnet(s, pl) { return (fxOf(pl).magnetUntil || 0) > now(); }
+
+  function hudLines(s, pl) {
+    const out = [];
+    const T = now();
+    const f = fxOf(pl);
+    const items = pl.items || [];
+    for (let k = 0; k < 4; k++) out.push([(CFG.BATTLE.ITEM_SLOTS[k] + 1) + ". ", items[k] ? "★" + DEF[items[k]].name : "―", items[k] ? "#ffd84a" : "#666666"]);
+    const eff = [];
+    const add = (until, label) => { if ((until || 0) > T) eff.push(label + Math.ceil((until - T) / 1000) + "s"); };
+    add(f.cartUntil, "🚗"); add(f.bootsUntil, "🦘"); add(f.coffeeUntil, "☕"); add(f.magnetUntil, "🧲"); add(f.ghostUntil, "👻");
+    add(f.freezeUntil, "❄"); add(f.stunUntil, "💫"); add(f.jamUntil, "📯");
+    if (f.rdriver) eff.push("🚀次打");
+    if (eff.length) out.push(["効果 ", eff.join(" "), "#aaffff"]);
+    return out;
+  }
 
   return {
-    tick, onJoin, onLeave, onAltAction, onPress, onSelectSlot, onChat, onStandStart,
-    view, inSession, isProtected, distToCup, lieOf, clubBySlot, suggestClub, totalStrokes, totalToPar, currentSlot,
-    Lobby, parTotal,
-    // テスト用
-    _startSession: startSession, _gaugeValue: gaugeValue,
+    initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, onSelectSlot, blocked,
+    gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, draw, DEF, USE,
   };
 })();
 
-// ----- 07_ui.js ----------------------------------------------------
+// ----- 11_hub.js ---------------------------------------------------
 // =====================================================================
-// 07_ui.js  ―  HUD（RightInfoText）・パワーゲージ・メッセージ類
+// 11_hub.js  ―  ホーム（ハブ）と 3 つの待機部屋
+//
+//  ホーム：「バトルゴルフ」「ゴルフ」「スコアアタック」の 3 つの端末（回転するブロックのメッシュ）。
+//          端末を右クリック（E / タップ）するか、端末前の色付きパッドに乗ると各待機部屋へテレポート。
+//  待機部屋：金色のスタートパッドでエントリー（ノーマル/バトルはカウントダウン、スコアアタックは即開始）
+//            白いパッドでホームへ戻る。チャット !home でも戻れる。
+// =====================================================================
+
+const Hub = (() => {
+  const MODE_ORDER = ["battle", "normal", "score"]; // ホームでの並び（左から）
+  const TERM_BLOCK = { normal: "termNormal", score: "termScore", battle: "termBattle" };
+  const built = {};          // "hub" / "normal" / "score" / "battle" -> true
+  const where = {};          // pid -> "hub" | mode
+  const pending = {};        // pid -> 建設待ちの行き先
+  const terminals = {};      // eId -> mode
+  const termPads = {};       // mode -> [x,y,z] パッド中心（ホーム）
+  const rooms = {
+    normal: { entrants: [], countdownEnd: 0 },
+    score: { queue: [] },
+    battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE },
+  };
+
+  const HC = () => CFG.HUB.center;
+  const RC = (mode) => CFG.ROOMS[mode].center;
+  function hubSpawn() { const c = HC(); return [c[0] + 0.5, c[1] + 1.1, c[2] - 5.5]; }
+  function roomSpawn(mode) { const c = RC(mode); return [c[0] + 0.5, c[1] + 1.1, c[2] - 1.5]; }
+  function startPad(mode) { const c = RC(mode); return [c[0], c[1], c[2] + 3]; }
+  function homePad(mode) { const c = RC(mode); return [c[0], c[1], c[2] - 5]; }
+
+  // ---------------- 建設（チャンクがロードされてから） ----------------
+  function loaded(c) {
+    const b = A.quiet("getBlock", c[0], c[1], c[2]);
+    return !(b === "Unloaded" || b === undefined || b === null);
+  }
+  function disc(c, r, floor, edge) {
+    for (let dx = -r - 1; dx <= r + 1; dx++) for (let dz = -r - 1; dz <= r + 1; dz++) {
+      const d2 = dx * dx + dz * dz;
+      if (d2 > (r + 0.5) * (r + 0.5)) continue;
+      const x = c[0] + dx, z = c[2] + dz;
+      api.setBlock(x, c[1] - 1, z, Blocks.get("soil"));
+      api.setBlock(x, c[1], z, d2 > (r - 0.7) * (r - 0.7) ? edge : floor);
+      api.setBlockRect([x, c[1] + 1, z], [x, c[1] + 6, z], "Air");
+    }
+  }
+  function pad(p, blk) { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) api.setBlock(p[0] + dx, p[1], p[2] + dz, blk); }
+
+  function buildHub() {
+    const c = HC();
+    disc(c, CFG.HUB.radius, Blocks.get("lobby"), Blocks.get("lobbyEdge"));
+    MODE_ORDER.forEach((mode, k) => {
+      const x = c[0] + (k - 1) * 6, z = c[2] + 4;
+      const blk = Blocks.get(TERM_BLOCK[mode]);
+      api.setBlock(x, c[1] + 1, z, blk);           // 台座
+      pad([x, c[1], z - 2], blk);                   // 乗っても移動できるパッド
+      termPads[mode] = [x, c[1], z - 2];
+      const id = MeshMgr.create("hub", "BloxdBlock", { blockName: blk, size: 1.1, autoRotate: true },
+        [x + 0.5, c[1] + 3, z + 0.5], CFG.ROOMS[mode].title);
+      if (id !== null) {
+        terminals[id] = mode;
+        A.quiet("setTargetedPlayerSettingForEveryone", id, "interactable", true, true);
+        A.quiet("setTargetedPlayerSettingForEveryone", id, "interactionPrompt", CFG.ROOMS[mode].title + " の待機部屋へ", true);
+      }
+    });
+  }
+  function buildRoom(mode) {
+    const R = CFG.ROOMS[mode];
+    disc(R.center, R.radius, Blocks.get(R.floor), Blocks.get("lobbyEdge"));
+    pad(startPad(mode), Blocks.get("startPad"));
+    pad(homePad(mode), Blocks.get("homePad"));
+  }
+
+  function tryBuild() {
+    if (!built.hub && loaded(HC())) guard("buildHub", () => { buildHub(); built.hub = true; Log.info("hub built"); });
+    for (const mode of MODE_ORDER) {
+      if (!built[mode] && loaded(RC(mode))) guard("buildRoom " + mode, () => { buildRoom(mode); built[mode] = true; });
+    }
+    // 建設待ちだったプレイヤーを床の上へ置き直す
+    for (const pid of Object.keys(pending)) {
+      const dest = pending[pid];
+      if (built[dest]) { delete pending[pid]; teleport(pid, dest); }
+    }
+  }
+
+  // ---------------- 移動 ----------------
+  function teleport(pid, dest) {
+    const p = dest === "hub" ? hubSpawn() : roomSpawn(dest);
+    A.call("setPosition", pid, p[0], p[1], p[2]);
+    A.quiet("setCameraDirection", pid, [0, -0.1, 1]);
+    if (!built[dest]) pending[pid] = dest;
+  }
+  function leaveRoomLists(pid) {
+    for (const m of ["normal", "battle"]) { const e = rooms[m].entrants; const i = e.indexOf(pid); if (i >= 0) e.splice(i, 1); }
+    const q = rooms.score.queue; const i = q.indexOf(pid); if (i >= 0) q.splice(i, 1);
+  }
+  function sendHome(pid) {
+    if (Core.sessionOf(pid)) return;
+    leaveRoomLists(pid);
+    where[pid] = "hub";
+    Core.resetPlayerView(pid);
+    teleport(pid, "hub");
+  }
+  function sendToRoom(pid, mode) {
+    if (Core.sessionOf(pid)) return;
+    if (where[pid] !== mode) leaveRoomLists(pid);
+    where[pid] = mode;
+    Core.resetPlayerView(pid);
+    teleport(pid, mode);
+  }
+  function goRoom(pid, mode) {
+    if (Core.sessionOf(pid)) { UI.msg(pid, "ラウンド中は移動できません（!quit で抜ける）", "#ffcc66"); return; }
+    sendToRoom(pid, mode);
+    Fx.sound(pid, CFG.SFX.turn, 0.7, 1.2);
+    UI.big(pid, CFG.ROOMS[mode].title + " 待機部屋", 1600, CFG.ROOMS[mode].color);
+    const s = Core.get(mode);
+    if (mode === "score") UI.msg(pid, "⏱ 金色のパッドに乗るとすぐスタート（!start でも可）。白いパッド / !home でホームへ", "#66ccff");
+    else UI.msg(pid, "⛳ 金色のパッドに乗ってエントリー → " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始（!start ですぐ開始）。白いパッド / !home でホームへ", CFG.ROOMS[mode].color);
+    if (mode === "battle") UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
+    if (s) UI.msg(pid, "現在ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）。終わったら参加できます", "#ffcc66");
+  }
+
+  // ---------------- エントリー ----------------
+  function entry(pid, mode, startNow) {
+    if (Core.sessionOf(pid)) return;
+    if (where[pid] !== mode) { goRoom(pid, mode); }
+    if (mode === "score") {
+      if (Core.get("score")) {
+        const q = rooms.score.queue;
+        if (q.indexOf(pid) < 0) q.push(pid);
+        UI.msg(pid, "スコアアタックのコースは使用中です。空いたら自動で開始します（待ち " + q.indexOf(pid) + " 人目）", "#ffcc66");
+        return;
+      }
+      Core.start("score", [pid], {});
+      return;
+    }
+    const room = rooms[mode];
+    if (Core.get(mode)) { UI.msg(pid, "現在ラウンド進行中です。終わったら参加できます！", "#ffcc66"); return; }
+    if (room.entrants.indexOf(pid) < 0) {
+      if (room.entrants.length >= CFG.MAX_PLAYERS) { UI.msg(pid, "満員です（最大 " + CFG.MAX_PLAYERS + " 人）", "#ff6666"); return; }
+      room.entrants.push(pid);
+      UI.broadcastIn(roomPlayers(mode), "⛳ " + Core.pname(pid) + " がエントリー！（" + room.entrants.length + " 人）", "#aaffaa");
+      Fx.sound(pid, CFG.SFX.turn, 0.6, 1.2);
+    }
+    if (!room.countdownEnd) {
+      room.countdownEnd = U.nowMs() + CFG.LOBBY_COUNTDOWN_MS;
+      UI.broadcastIn(roomPlayers(mode), CFG.ROOMS[mode].title + " を " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始！ 金色のパッドで参加", "#ffff88");
+    }
+    if (startNow) room.countdownEnd = U.nowMs();
+  }
+
+  function roomPlayers(mode) {
+    const ids = A.quiet("getPlayerIds") || [];
+    return ids.filter((p) => where[p] === mode && !Core.sessionOf(p));
+  }
+
+  function roomTick() {
+    const ids = A.quiet("getPlayerIds") || [];
+    for (const mode of ["normal", "battle"]) {
+      const room = rooms[mode];
+      room.entrants = room.entrants.filter((p) => ids.indexOf(p) >= 0 && where[p] === mode && !Core.sessionOf(p));
+      if (!room.countdownEnd) continue;
+      if (!room.entrants.length) { room.countdownEnd = 0; continue; }
+      if (Core.get(mode)) continue;
+      if (U.nowMs() >= room.countdownEnd) {
+        const list = room.entrants.slice();
+        room.entrants = []; room.countdownEnd = 0;
+        Core.start(mode, list, mode === "battle" ? { stage: room.stage } : {});
+      }
+    }
+    const q = rooms.score.queue;
+    rooms.score.queue = q.filter((p) => ids.indexOf(p) >= 0 && where[p] === "score" && !Core.sessionOf(p));
+    if (rooms.score.queue.length && !Core.get("score")) {
+      const pid = rooms.score.queue.shift();
+      UI.msg(pid, "お待たせしました！ スコアアタック開始", "#66ccff");
+      Core.start("score", [pid], {});
+    }
+  }
+
+  // ---------------- 入力 ----------------
+  // 端末の右クリック：true を返したらゴルフ側の処理はしない
+  function onAltAction(pid, x, y, z, targetEId) {
+    if (Core.sessionOf(pid)) return false;
+    if (targetEId !== null && targetEId !== undefined && terminals[targetEId]) { goRoom(pid, terminals[targetEId]); return true; }
+    // 台座ブロックを右クリックした場合
+    if (typeof x === "number") {
+      const c = HC();
+      for (let k = 0; k < MODE_ORDER.length; k++) {
+        const tx = c[0] + (k - 1) * 6, tz = c[2] + 4;
+        if (Math.floor(x) === tx && Math.floor(z) === tz && Math.abs(Math.floor(y) - (c[1] + 1)) <= 1) { goRoom(pid, MODE_ORDER[k]); return true; }
+      }
+    }
+    return false;
+  }
+
+  function near(p, x, y, z) { return Math.abs(x - p[0]) <= 1 && Math.abs(z - p[2]) <= 1 && Math.abs(y - p[1]) <= 1; }
+  function onStandStart(pid, x, y, z) {
+    if (Core.sessionOf(pid)) return;
+    for (const mode of MODE_ORDER) {
+      if (termPads[mode] && near(termPads[mode], x, y, z)) { goRoom(pid, mode); return; }
+      if (built[mode] && near(startPad(mode), x, y, z)) { entry(pid, mode, false); return; }
+      if (built[mode] && near(homePad(mode), x, y, z)) { sendHome(pid); UI.msg(pid, "ホームに戻りました", "#aaddff"); return; }
+    }
+  }
+
+  function setStage(pid, n) {
+    const k = parseInt(n, 10);
+    if (!(k >= 1 && k <= BattleCourses.count())) { UI.msg(pid, "!stage 1〜" + BattleCourses.count() + " で指定してください", "#ff9999"); return; }
+    rooms.battle.stage = k;
+    const st = BattleCourses.stage(k);
+    UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]),
+      "⚔ ステージ変更：STAGE " + k + "「" + st.name + "」（" + st.theme + "・" + st.holes.length + " ホール）", "#ffaa88");
+  }
+
+  function onJoin(pid) {
+    where[pid] = "hub";
+    teleport(pid, "hub");
+  }
+  function onLeave(pid) {
+    leaveRoomLists(pid);
+    delete where[pid];
+    delete pending[pid];
+  }
+
+  // 島から落ちた・建設前のプレイヤーを戻す
+  function rescue() {
+    const ids = A.quiet("getPlayerIds") || [];
+    for (const pid of ids) {
+      const p = A.quiet("getPosition", pid);
+      if (!p) continue;
+      const inS = !!Core.sessionOf(pid);
+      if (p[1] > CFG.RESCUE_FALL_Y && !(pending[pid] && !inS)) continue;
+      if (inS) {
+        const r = Core.rescuePos(pid);
+        if (r && p[1] <= CFG.RESCUE_FALL_Y) A.call("setPosition", pid, r[0], r[1], r[2]);
+      } else teleport(pid, where[pid] || "hub");
+    }
+  }
+
+  function tick() {
+    tryBuild();
+    roomTick();
+  }
+
+  // コース・ホーム・待機部屋のブロックを保護
+  function isProtected(x, y, z) {
+    for (const k in CFG.ARENAS) {
+      const a = CFG.ARENAS[k];
+      if (x >= a.x - 2 && x <= a.x + CFG.MAX_HOLE_W + 2 && z >= a.z - 2 && z <= a.z + CFG.MAX_HOLE_L + 2 &&
+          y >= BuilderStatic.floorY() - 1 && y <= BuilderStatic.clearTop() + 6) return true;
+    }
+    const inDisc = (c, r) => Math.abs(x - c[0]) <= r + 1 && Math.abs(z - c[2]) <= r + 1 && y >= c[1] - 2 && y <= c[1] + 7;
+    if (inDisc(HC(), CFG.HUB.radius)) return true;
+    for (const m in CFG.ROOMS) if (inDisc(RC(m), CFG.ROOMS[m].radius)) return true;
+    return false;
+  }
+
+  function info(pid) {
+    const w = where[pid] || "hub";
+    const r = rooms[w];
+    return { where: w, room: r, built: !!built[w], stage: rooms.battle.stage };
+  }
+
+  return {
+    tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage,
+    isProtected, info, hubSpawn, roomSpawn, where, rooms, MODE_ORDER,
+  };
+})();
+
+// ----- 12_ui.js ----------------------------------------------------
+// =====================================================================
+// 12_ui.js  ―  HUD（RightInfoText）・パワーゲージ / 方向指定ガイド（middleTextLower）・メッセージ類
 // =====================================================================
 
 const UI = (() => {
@@ -2058,8 +3788,15 @@ const UI = (() => {
   function broadcastIn(pids, text, color) { for (const p of pids) msg(p, text, color); }
   function big(pid, text, ms, color) { A.quiet("queueMiddleTextUpper", pid, [st(text, color || "#ffffff")], ms || 1500); }
   function flying(pid, text, ms) { A.quiet("sendFlyingMiddleMessage", pid, [text], 30, ms || 1200); }
+  const flyAt = {};
+  function flyingThrottled(pid, text, ms) {
+    const k = pid + "|" + text;
+    if (flyAt[k] && U.nowMs() - flyAt[k] < 1600) return;
+    flyAt[k] = U.nowMs();
+    flying(pid, text, ms);
+  }
 
-  // ---------------- パワーゲージ（middleTextLower） ----------------
+  // ---------------- middleTextLower（ゲージ / ガイド） ----------------
   const lowerState = {};
   function setLower(pid, content, key) {
     if (lowerState[pid] === key) return;
@@ -2089,31 +3826,46 @@ const UI = (() => {
     }
     const pct = Math.round(value * 100);
     const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
-    const head = st(club.name + "  ", "#ffffff");
-    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : ""), inJust ? "#ffd84a" : "#ffffff");
+    const head = st("② パワー  " + club.name + "  ", "#ffffff");
+    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
     setLower(pid, [head].concat(segs, [tail]), "g" + pct + (rising ? "u" : "d") + club.id);
-  }
-
-  function hint(pid) {
-    const slot = Golf.currentSlot(pid);
-    const club = Golf.clubBySlot(slot);
-    const t = club ? "▶ " + club.name + "：右クリック（F キー / タップ）でスイング開始 → もう一度で決定"
-      : "▶ 1〜4 番でクラブを選んで右クリック";
-    setLower(pid, [st(t, "#ffffaa")], "h" + slot);
   }
 
   function clearGauge(pid) { setLower(pid, "", ""); }
 
+  // ゲージ以外の時のガイド表示
+  function lowerGuide(s, pid) {
+    const pl = s.P[pid];
+    if (!pl || s.phase !== "play") { setLower(pid, "", "none"); return; }
+    if (pl.shot.state === "power") return; // ゲージは Core が描く
+    if (pl.holed) { setLower(pid, [st("ホールアウト！ 他のプレイヤーを待っています", "#88ff88")], "holed"); return; }
+    if (pl.ball.moving) { setLower(pid, "", "moving"); return; }
+    if (pl.shot.state === "aim") {
+      const sh = pl.shot;
+      const carry = sh.pred ? U.yards(U.hyp2(sh.pred.carry[0] - pl.ball.pos[0], sh.pred.carry[2] - pl.ball.pos[2])) : 0;
+      const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
+      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠" + s.course.hazardName() : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
+      setLower(pid, [st("① 方向指定  " + sh.club.name + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
+        st("   ←/→ で調整・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id);
+      return;
+    }
+    const ok = s.rules.canShoot(s, pl);
+    if (ok !== true) { setLower(pid, [st(ok, "#cccccc")], "w" + ok); return; }
+    const club = Core.clubBySlot(Core.currentSlot(pid));
+    const t = club ? "▶ " + club.name + "：右クリック（F / タップ）で方向指定 → パワー → ショット"
+      : (s.mode === "battle" ? "▶ アイテム選択中：右クリックで使用（1〜4 番でクラブ）" : "▶ 1〜4 番でクラブを選んで右クリック");
+    setLower(pid, [st(t, "#ffffaa")], "h" + (club ? club.id : "x"));
+  }
+
   // ---------------- 風の表示（ボール→カップ方向を基準にした相対矢印） ----------------
-  function windText(from, to) {
-    const S = Golf.view();
-    const ws = S.windSpeed;
+  function windText(s, from, to) {
+    const ws = s.windSpeed;
     if (ws < 0.3) return { arrow: "・", text: "無風" };
     const dx = to[0] - from[0], dz = to[2] - from[2];
     const l = Math.sqrt(dx * dx + dz * dz) || 1;
     const fx = dx / l, fz = dz / l;
-    const fwd = S.wind[0] * fx + S.wind[1] * fz;
-    const right = S.wind[0] * fz - S.wind[1] * fx; // 右方向 = (fz, -fx)
+    const fwd = s.wind[0] * fx + s.wind[1] * fz;
+    const right = s.wind[0] * fz - s.wind[1] * fx; // 右方向 = (fz, -fx)
     const ang = Math.atan2(right, fwd) * 180 / Math.PI; // 0 = 追い風
     const arrows = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"];
     const k = ((Math.round(ang / 45) % 8) + 8) % 8;
@@ -2126,86 +3878,131 @@ const UI = (() => {
   function refreshAll() {
     const ids = A.quiet("getPlayerIds") || [];
     for (const pid of ids) {
-      const content = Golf.inSession(pid) ? sessionHud(pid) : lobbyHud(pid);
+      const s = Core.sessionOf(pid);
+      if (s) lowerGuide(s, pid);
+      else if (lowerState[pid] && lowerState[pid] !== "") clearGauge(pid);
+      const content = s ? sessionHud(s, pid) : lobbyHud(pid);
       const key = JSON.stringify(content);
       if (hudCache[pid] === key) continue; // 変化がなければ送らない
       hudCache[pid] = key;
       A.quiet("setClientOption", pid, "RightInfoText", content);
     }
   }
-  function forget(pid) { delete hudCache[pid]; delete lowerState[pid]; }
-
-  function line(arr, label, value, color) {
-    arr.push(st(label, "#aaaaaa"), st(value + "\n", color || "#ffffff"));
+  function forget(pid) {
+    delete hudCache[pid]; delete lowerState[pid];
+    for (const k of Object.keys(flyAt)) if (k.indexOf(pid + "|") === 0) delete flyAt[k];
   }
 
-  function sessionHud(pid) {
-    const S = Golf.view();
-    const out = [st("⛳ " + CFG.TITLE + "  ノーマル\n", "#7cff6b")];
-    const hole = S.holes[S.holeIdx];
+  function line(arr, label, value, color) { arr.push(st(label, "#aaaaaa"), st(value + "\n", color || "#ffffff")); }
+  const SEP = () => st("━━━━━━━━━━━━━━\n", "#555555");
+
+  function sessionHud(s, pid) {
+    const R = s.rules;
+    const out = [st("⛳ " + CFG.TITLE + "  " + R.title + "\n", R.color)];
+    if (s.mode === "battle" && s.data.stage) out.push(st("STAGE " + s.data.stage.no + "「" + s.data.stage.name + "」\n", "#ffaa88"));
+    const hole = s.holes[s.holeIdx];
     if (!hole) return out;
-    if (S.phase === "build") {
-      out.push(st("HOLE " + (S.holeIdx + 1) + "/" + S.holes.length + "  PAR " + hole.par + "\n", "#ffffff"));
-      out.push(st("コース生成中… " + Math.round((S.buildProgress || 0) * 100) + "%\n", "#ffff88"));
+    if (s.phase === "build") {
+      out.push(st("HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "  PAR " + hole.par + "\n", "#ffffff"));
+      out.push(st("コース生成中… " + Math.round((s.buildProgress || 0) * 100) + "%\n", "#ffff88"));
       return out;
     }
-    if (S.phase === "final") {
+    if (s.phase === "final") {
       out.push(st("🏁 ラウンド終了\n", "#ffd84a"));
-      const ranked = S.order.slice().sort((a, b) => Golf.totalStrokes(S.P[a]) - Golf.totalStrokes(S.P[b]));
-      ranked.forEach((p, k) => out.push(st((k + 1) + ". " + S.P[p].name + "  " + Golf.totalStrokes(S.P[p]) + " (" + U.toPar(Golf.totalToPar(S.P[p])) + ")\n", p === pid ? "#ffff66" : "#ffffff")));
-      out.push(st("まもなくロビーへ戻ります\n", "#aaaaaa"));
+      const ranked = s.mode === "battle"
+        ? s.order.slice().sort((a, b) => s.P[b].points - s.P[a].points)
+        : s.order.slice().sort((a, b) => Core.totalStrokes(s.P[a]) - Core.totalStrokes(s.P[b]));
+      ranked.forEach((p, k) => out.push(st((k + 1) + ". " + s.P[p].name + "  " + (s.mode === "battle" ? s.P[p].points + "pt" : Core.totalStrokes(s.P[p]) + " (" + U.toPar(Core.totalToPar(s, s.P[p])) + ")") + "\n", p === pid ? "#ffff66" : "#ffffff")));
+      out.push(st("まもなく待機部屋へ戻ります\n", "#aaaaaa"));
       return out;
     }
-    const pl = S.P[pid];
-    const cup = S.course ? S.course.cupPos() : null;
-    const tee = S.course ? S.course.teePos() : null;
+    const pl = s.P[pid];
+    const cup = s.course ? s.course.cupPos() : null;
+    const tee = s.course ? s.course.teePos() : null;
     const len = cup && tee ? U.yards(U.hyp2(cup[0] - tee[0], cup[2] - tee[2])) : 0;
-    out.push(st("HOLE " + (S.holeIdx + 1) + "/" + S.holes.length + "  PAR " + hole.par + "  " + len + "y\n", "#ffffff"));
+    out.push(st("HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "  PAR " + hole.par + "  " + len + "y\n", "#ffffff"));
     out.push(st(hole.name + "\n", "#bbbbbb"));
-    out.push(st("━━━━━━━━━━━━━━\n", "#555555"));
-    if (pl && S.course) {
-      const toPar = Golf.totalToPar(pl);
+    if (s.mode === "battle" && s.phase === "play" && s.data.deadline) {
+      const sec = Math.max(0, Math.ceil((s.data.deadline - U.nowMs()) / 1000));
+      out.push(st("⏱ 残り " + Math.floor(sec / 60) + ":" + U.pad(sec % 60, 2) + "\n", sec <= 10 ? "#ff6644" : "#ffcc66"));
+    }
+    out.push(SEP());
+    if (pl && s.course) {
+      const toPar = Core.totalToPar(s, pl);
       line(out, "打数   ", pl.holed ? "ホールアウト（" + pl.lastScore + "）" : (pl.strokes + 1) + " 打目", pl.holed ? "#88ff88" : "#ffffff");
-      line(out, "通算   ", U.toPar(toPar), toPar < 0 ? "#55ddff" : toPar > 0 ? "#ffaaaa" : "#ffffff");
+      if (s.mode === "battle") line(out, "ポイント ", pl.points + "pt", "#ffd84a");
+      else line(out, "通算   ", U.toPar(toPar), toPar < 0 ? "#55ddff" : toPar > 0 ? "#ffaaaa" : "#ffffff");
+      if (s.mode === "score" && s.data.rec) {
+        const b = s.data.rec.best[hole.id];
+        line(out, "ベスト ", (b !== null && b !== undefined ? b + " 打" : "—") + (s.data.rec.hio[hole.id] ? "  HIO×" + s.data.rec.hio[hole.id] : ""), "#66ffff");
+      }
       if (!pl.holed) {
-        const lie = Golf.lieOf(pl);
-        line(out, "残り   ", U.yards(Golf.distToCup(pl)) + "y  (" + CFG.SURFACES[lie].name + ")", lie === SURF.BUNKER ? "#ffdd88" : "#ffffff");
-        const w = windText(pl.ball.pos, cup);
+        const lie = Core.lieOf(s, pl);
+        line(out, "残り   ", U.yards(Core.distToCup(s, pl)) + "y  (" + CFG.SURFACES[lie].name + ")", lie === SURF.BUNKER ? "#ffdd88" : "#ffffff");
+        const w = windText(s, pl.ball.pos, cup);
         line(out, "風     ", w.arrow + " " + w.text, "#aaddff");
-        const club = Golf.clubBySlot(Golf.currentSlot(pid));
+        const club = Core.clubBySlot(Core.currentSlot(pid));
         if (club) line(out, "クラブ ", club.name + "（最大 " + U.yards(BallPhysics.estimate(club, 1).total) + "y）", "#ffff88");
         else line(out, "クラブ ", "1〜4 番で選択", "#ff9999");
       }
+      if (s.mode === "battle") {
+        out.push(SEP());
+        for (const l of BItems.hudLines(s, pl)) line(out, l[0], l[1], l[2]);
+      }
     }
-    out.push(st("━━━━━━━━━━━━━━\n", "#555555"));
-    for (const p of S.order) {
-      const q = S.P[p];
+    out.push(SEP());
+    const order = s.mode === "battle" ? MODES.battle.ranking(s) : s.order;
+    for (const p of order) {
+      const q = s.P[p];
       if (!q) continue;
-      const isTurn = S.turn === p;
-      const status = q.holed ? "IN " + q.lastScore : (q.strokes + "打 残" + U.yards(Golf.distToCup(q)) + "y");
-      out.push(st((isTurn ? "▶ " : "   ") + q.name + "  " + status + "\n", isTurn ? "#ffff66" : q.holed ? "#88ff88" : "#dddddd"));
+      const isTurn = s.turn === p;
+      out.push(st((isTurn ? "▶ " : "   ") + q.name + "  " + R.hudStatus(s, q) + "\n", isTurn ? "#ffff66" : p === pid ? "#ffffaa" : q.holed ? "#88ff88" : "#dddddd"));
     }
     out.push(st("コイン " + Coins.get(pid) + "\n", "#ffd84a"));
     return out;
   }
 
   function lobbyHud(pid) {
-    const S = Golf.view();
-    const L = Golf.Lobby;
-    const out = [st("⛳ " + CFG.TITLE + "\n", "#7cff6b"), st("ロビー\n", "#ffffff")];
-    if (S.active) {
-      out.push(st("ラウンド進行中（HOLE " + (S.holeIdx + 1) + "/" + S.holes.length + "）\n", "#ffcc66"));
-      out.push(st("終了後に参加できます\n", "#aaaaaa"));
-    } else {
-      out.push(st("金色のパッド / !golf でエントリー\n", "#ffff88"));
-      if (L.countdownEnd) {
-        const sec = Math.max(0, Math.ceil((L.countdownEnd - U.nowMs()) / 1000));
-        out.push(st("エントリー " + L.entrants.length + " 人 ・ 開始まで " + sec + " 秒\n", "#88ff88"));
-        out.push(st("!start ですぐ開始\n", "#aaaaaa"));
+    const inf = Hub.info(pid);
+    const out = [st("⛳ " + CFG.TITLE + "\n", "#7cff6b")];
+    if (inf.where === "hub") {
+      out.push(st("ホーム\n", "#ffffff"));
+      out.push(st("端末を右クリック（E / タップ）\nまたは端末前のパッドに乗って\n各モードの待機部屋へ\n", "#ffff88"));
+      out.push(SEP());
+      for (const m of Hub.MODE_ORDER) {
+        const s = Core.get(m);
+        out.push(st(CFG.ROOMS[m].title + "：" + (s ? "プレイ中 " + s.order.length + "人（H" + (s.holeIdx + 1) + "/" + s.holes.length + "）" : "空き") + "\n", CFG.ROOMS[m].color));
       }
+      out.push(st("チャット: !golf !score !battle\n", "#aaaaaa"));
+    } else {
+      const m = inf.where;
+      out.push(st(CFG.ROOMS[m].title + " 待機部屋\n", CFG.ROOMS[m].color));
+      const s = Core.get(m);
+      if (m === "battle") {
+        const stg = BattleCourses.stage(inf.stage);
+        out.push(st("STAGE " + inf.stage + "「" + stg.name + "」" + stg.theme + "\n", "#ffaa88"));
+        out.push(st("!stage 1〜" + BattleCourses.count() + " で変更\n", "#aaaaaa"));
+      }
+      if (s) out.push(st("ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）\n", "#ffcc66"));
+      if (m === "score") {
+        const q = inf.room.queue;
+        out.push(st("金色のパッド / !start ですぐ開始\n", "#ffff88"));
+        if (q.length) out.push(st("待ち " + q.length + " 人" + (q.indexOf(pid) >= 0 ? "（あなたは " + (q.indexOf(pid) + 1) + " 番目）" : "") + "\n", "#ffcc66"));
+        const bt = Db.getNum(pid, CFG.SCORE.DB + "best_total");
+        const hio = Db.getNum(pid, CFG.SCORE.DB + "hio_total");
+        out.push(st("ベスト合計: " + (bt !== null ? bt + " 打" : "—") + "\nホールインワン通算: " + (hio || 0) + " 回\n", "#66ffff"));
+      } else {
+        out.push(st("金色のパッド / !join でエントリー\n", "#ffff88"));
+        if (inf.room.countdownEnd) {
+          const sec = Math.max(0, Math.ceil((inf.room.countdownEnd - U.nowMs()) / 1000));
+          out.push(st("エントリー " + inf.room.entrants.length + " 人 ・ 開始まで " + sec + " 秒\n", "#88ff88"));
+          out.push(st("!start ですぐ開始\n", "#aaaaaa"));
+        }
+      }
+      out.push(st("白いパッド / !home でホームへ\n", "#aaaaaa"));
     }
-    out.push(st("━━━━━━━━━━━━━━\n", "#555555"));
-    out.push(st("1〜4: クラブ選択\n右クリック: スイング開始→決定\n金色ゾーンで止めるとナイスショット！\n", "#dddddd"));
+    out.push(SEP());
+    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\n", "#dddddd"));
     out.push(st("コイン " + Coins.get(pid) + "\n", "#ffd84a"));
     return out;
   }
@@ -2213,34 +4010,38 @@ const UI = (() => {
   function help(pid) {
     const lines = [
       "―― " + CFG.TITLE + " 操作説明 ――",
-      "・ホットバー 1:ドライバー 2:アイアン 3:ウェッジ 4:パター（自分の番に自動でおすすめを選択）",
-      "・打ちたい方向へカメラを向けて 右クリック（F キー / タップ）でゲージ開始 → もう一度で決定",
-      "・ゲージ上昇中の金色ゾーンで止めると「ナイスショット！」：まっすぐ＆飛距離 UP",
-      "・下降中に止めると曲がりやすい。パワーが大きいほど曲がりやすい",
-      "・ラフ=飛距離減 / バンカー=大きく減速（ウェッジ推奨） / 池・OB=1 打罰で前の位置から",
-      "・HUD の風矢印は「カップ方向を↑」とした向き",
-      "・コマンド: !golf 参加 / !start すぐ開始 / !score スコア / !end 終了 / !lobby ロビーへ",
+      "・ホーム：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックかパッドに乗って待機部屋へ",
+      "・ホットバー 1:ドライバー 2:アイアン 3:ウェッジ 4:パター（バトルは 6〜9 番がアイテム）",
+      "・ショットは 3 ステップ：",
+      "   ① 右クリック（F / タップ）→ マップ視点で方向指定。黄色い板 = 落下点、赤い板 = 止まる位置",
+      "      ←/→ キー（またはマウス）で向きを調整、1〜4 でクラブを替えると予測も変わる",
+      "   ② もう一度押す → 方向決定・パワーゲージ開始（落下予測がゲージに合わせて動く）",
+      "   ③ もう一度押す → ショット！ 上昇中の金色ゾーンで止めるとナイスショット",
+      "・X キーでショットをキャンセル。ラフ=飛距離減 / バンカー=減速 / 池・OB=1 打罰",
+      "・スコアアタック：R キー / 9 番（時計）/ !retry で即リトライ、!restart で最初から",
+      "・バトル：自分のボールまで走って打つ。光る箱でアイテム、6〜9 番を選んで右クリックで使用",
+      "・コマンド: !home !golf !score !battle !join !start !stage N !retry !restart !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");
   }
 
   function scorecard(pid) {
-    const S = Golf.view();
-    if (!S.active) { msg(pid, "ラウンド中ではありません", "#cccccc"); return; }
-    const lines = ["―― スコアカード ――", "PAR: " + S.holes.map((h) => h.par).join(" ")];
-    for (const p of S.order) {
-      const q = S.P[p];
-      lines.push(q.name + ": " + S.holes.map((h, i) => (q.scores[i] ? q.scores[i] : "-")).join(" ") + "  (" + U.toPar(Golf.totalToPar(q)) + ")");
+    const s = Core.sessionOf(pid);
+    if (!s) { msg(pid, "ラウンド中ではありません", "#cccccc"); return; }
+    const lines = ["―― スコアカード ――", "PAR: " + s.holes.map((h) => h.par).join(" ")];
+    for (const p of s.order) {
+      const q = s.P[p];
+      lines.push(q.name + ": " + s.holes.map((h, i) => (q.scores[i] ? q.scores[i] : "-")).join(" ") + "  (" + U.toPar(Core.totalToPar(s, q)) + ")" + (s.mode === "battle" ? "  " + q.points + "pt" : ""));
     }
     msg(pid, lines.join("\n"), "#ffffff");
   }
 
-  return { forget, msg, broadcast, broadcastIn, big, flying, gauge, hint, clearGauge, refreshAll, help, scorecard, windText };
+  return { forget, msg, broadcast, broadcastIn, big, flying, flyingThrottled, gauge, clearGauge, refreshAll, help, scorecard, windText };
 })();
 
-// ----- 08_main.js --------------------------------------------------
+// ----- 13_main.js --------------------------------------------------
 // =====================================================================
-// 08_main.js  ―  Bloxd.io コールバック登録（エントリポイント）
+// 13_main.js  ―  Bloxd.io コールバック登録（エントリポイント）
 // すべての callback は guard() で包み、例外でワールドコードが止まらないようにする。
 // =====================================================================
 
@@ -2254,72 +4055,382 @@ function golfBoot() {
   Log.info(CFG.TITLE + " " + CFG.VERSION + " booted");
 }
 
-tick = (ms) => {
-  guard("tick", () => {
+const Main = (() => {
+  let hudAcc = 0, slowAcc = 0;
+  function tick(ms) {
     golfBoot();
-    Golf.tick(ms || 50);
-  });
-};
+    Timers.run();
+    MeshMgr.sweep();          // 寿命切れの演出メッシュを必ず削除
+    Hub.tick();
+    Core.tick(ms);
+    hudAcc += ms; slowAcc += ms;
+    if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
+    if (slowAcc >= 1000) { slowAcc = 0; guard("rescue", () => Hub.rescue()); }
+  }
 
-onPlayerJoin = (playerId) => {
-  guard("onPlayerJoin", () => {
+  const BUTTONS = [
+    { id: "golf_shot", icon: "flag", keycode: "KeyF", description: "ショット（右クリックと同じ）" },
+    { id: "aim_left", icon: "arrow-left", keycode: "ArrowLeft", description: "方向を左へ" },
+    { id: "aim_right", icon: "arrow-right", keycode: "ArrowRight", description: "方向を右へ" },
+    { id: "aim_cancel", icon: "xmark", keycode: "KeyX", description: "ショットをキャンセル" },
+    { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
+  ];
+
+  function onJoin(pid) {
     golfBoot();
-    A.quiet("setClientOptions", playerId, {
-      invincible: true,
-      fallDamage: false,
-      customButtons: [{ id: "golf_shot", icon: "flag", keycode: "KeyF", description: "ショット（右クリックと同じ）" }],
-    });
-    Golf.onJoin(playerId);
-  });
-};
+    A.quiet("setClientOptions", pid, { invincible: true, fallDamage: false, customButtons: BUTTONS });
+    Core.giveClubs(pid);
+    Core.clearExtraSlots(pid);
+    Coins.init(pid);
+    Hub.onJoin(pid);
+    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックして待機部屋へ（!help で操作説明）", "#aaffaa");
+  }
 
-onPlayerLeave = (playerId) => {
-  guard("onPlayerLeave", () => Golf.onLeave(playerId));
-};
+  function onLeave(pid) {
+    Core.leave(pid);
+    Hub.onLeave(pid);
+    UI.forget(pid);
+  }
 
-// 右クリック / E / タップ：長押し中は 50〜150ms ごとに繰り返し呼ばれるので Golf 側で押下判定する
+  function onChat(pid, raw) {
+    const m = String(raw || "").trim().toLowerCase();
+    const s = Core.sessionOf(pid);
+    const parts = m.split(/\s+/);
+    switch (parts[0]) {
+      case "!help": UI.help(pid); return false;
+      case "!score":
+      case "!card": if (s) { UI.scorecard(pid); return false; } if (parts[0] === "!score") { Hub.goRoom(pid, "score"); } return false;
+      case "!home": case "!lobby": if (!s) Hub.sendHome(pid); else UI.msg(pid, "ラウンド中です（!quit で抜ける）", "#ffcc66"); return false;
+      case "!golf": case "!normal": if (!s) Hub.goRoom(pid, "normal"); return false;
+      case "!battle": if (!s) Hub.goRoom(pid, "battle"); return false;
+      case "!sa": case "!scoreattack": if (!s) Hub.goRoom(pid, "score"); return false;
+      case "!join": case "!start": case "!solo": {
+        if (s) return false;
+        const w = Hub.info(pid).where;
+        if (w === "hub") { UI.msg(pid, "先に端末から待機部屋へ移動してください（!golf / !score / !battle）", "#ffcc66"); return false; }
+        Hub.entry(pid, w, parts[0] !== "!join");
+        return false;
+      }
+      case "!stage": Hub.setStage(pid, parts[1]); return false;
+      case "!retry": if (s && s.rules.onRetry) s.rules.onRetry(s, s.P[pid]); return false;
+      case "!restart": if (s && s.rules.restart) s.rules.restart(s); return false;
+      case "!end": case "!quit":
+        if (s) {
+          if (s.order.length <= 1) { Core.end(s, false); }
+          else { UI.broadcastIn(s.order, Core.pname(pid) + " がラウンドを抜けました", "#ffaaaa"); Core.leave(pid); Core.clearExtraSlots(pid); Hub.sendToRoom(pid, s.mode); }
+        }
+        return false;
+      default: return undefined;
+    }
+  }
+
+  return { tick, onJoin, onLeave, onChat };
+})();
+
+tick = (ms) => { guard("tick", () => Main.tick(ms || 50)); };
+
+onPlayerJoin = (playerId) => { guard("onPlayerJoin", () => Main.onJoin(playerId)); };
+
+onPlayerLeave = (playerId) => { guard("onPlayerLeave", () => Main.onLeave(playerId)); };
+
+// 右クリック / E / タップ：長押し中は 50〜150ms ごとに繰り返し呼ばれるので Core 側で押下判定する
 onPlayerAltAction = (playerId, x, y, z, block, targetEId) => {
-  guard("onPlayerAltAction", () => Golf.onAltAction(playerId));
+  guard("onPlayerAltAction", () => {
+    if (Hub.onAltAction(playerId, x, y, z, targetEId)) return;
+    Core.onAltAction(playerId);
+  });
 };
 
 // 予備：右クリックが onPlayerClick 側にだけ届く環境向け（AltAction と同時に来ても押下判定で 1 回にまとまる）
 // ※ onPlayerAttemptAltAction で "preventAction" を返すと onPlayerAltAction 自体が止まる恐れがあるので使わない
 onPlayerClick = (playerId, wasAltClick) => {
   if (!wasAltClick) return;
-  guard("onPlayerClick", () => Golf.onAltAction(playerId));
+  guard("onPlayerClick", () => Core.onAltAction(playerId));
 };
 
 onPlayerPressedButton = (playerId, buttonId) => {
-  guard("onPlayerPressedButton", () => { if (buttonId === "golf_shot") Golf.onAltAction(playerId); });
+  guard("onPlayerPressedButton", () => {
+    if (buttonId === "golf_shot") Core.onAltAction(playerId);
+    else Core.onButton(playerId, buttonId, true);
+  });
+};
+
+onPlayerReleasedButton = (playerId, buttonId) => {
+  guard("onPlayerReleasedButton", () => Core.onButton(playerId, buttonId, false));
 };
 
 onPlayerSelectInventorySlot = (playerId, slotIndex) => {
-  guard("onPlayerSelectInventorySlot", () => Golf.onSelectSlot(playerId, slotIndex));
+  guard("onPlayerSelectInventorySlot", () => Core.onSelectSlot(playerId, slotIndex));
 };
 
 onPlayerChat = (playerId, chatMessage) => {
   let r;
-  guard("onPlayerChat", () => { r = Golf.onChat(playerId, chatMessage); });
+  guard("onPlayerChat", () => { r = Main.onChat(playerId, chatMessage); });
   return r;
 };
 
 onBlockStandStart = (playerId, x, y, z, blockName) => {
-  guard("onBlockStandStart", () => Golf.onStandStart(playerId, x, y, z, blockName));
+  guard("onBlockStandStart", () => Hub.onStandStart(playerId, x, y, z, blockName));
 };
 
-// コース・ロビーのブロックは壊させない（それ以外の場所はワールド主が自由に編集できる）
+// コース・ホーム・待機部屋のブロックは壊させない（それ以外の場所はワールド主が自由に編集できる）
 onPlayerAttemptChangeBlock = (playerId, x, y, z) => {
   let r;
-  guard("onPlayerAttemptChangeBlock", () => { if (Golf.inSession(playerId) || Golf.isProtected(x, y, z)) r = "preventChange"; });
+  guard("onPlayerAttemptChangeBlock", () => { if (Core.sessionOf(playerId) || Hub.isProtected(x, y, z)) r = "preventChange"; });
   return r;
 };
 
-// ラウンド中はクラブを捨てられない
-onPlayerDropItem = (playerId) => (Golf.inSession(playerId) ? "preventDrop" : undefined);
+// クラブ・アイテムは捨てられない
+onPlayerDropItem = (playerId) => "preventDrop";
 
 onRespawnRequest = (playerId) => {
   let pos;
-  guard("onRespawnRequest", () => { pos = Golf.Lobby.spawn(); });
+  guard("onRespawnRequest", () => { pos = Core.rescuePos(playerId) || Hub.hubSpawn(); });
   return pos;
+};
+
+// ----- courses_battle/00_index.js ----------------------------------
+// =====================================================================
+// courses_battle/00_index.js  ―  バトルゴルフのステージ登録（6 ステージ × 5 ホール = 30 ホール）
+//
+//  各ステージファイル（01_meadow.js 〜 06_neon.js）は純粋なデータ（設計図）だけを持つ。
+//  形式は 03_courses_normal.js と同じ + 以下：
+//    theme : CFG.THEMES のキー（ブロック・地面挙動の上書き）
+//    items : [[x, z], ...]  アイテムボックスの位置（void / 水の上は自動で除外）
+//  ステージ定義： { no, id, name, theme(表示名), themeId, planned(予定ホール数), holes:[設計図...] }
+//  まだ 5 ホール揃っていないステージは planned との差を「予定」として表示する（遊べるのは収録分だけ）。
+// =====================================================================
+
+const BattleCourses = (() => {
+  let cache = null;
+  function list() {
+    if (cache) return cache;
+    const raw = [STAGE_MEADOW, STAGE_DESERT, STAGE_ICE, STAGE_LAVA, STAGE_SKY, STAGE_NEON];
+    cache = raw.map((st, k) => {
+      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1) }, h));
+      return Object.assign({}, st, { no: k + 1, holes });
+    });
+    return cache;
+  }
+  function stage(n) { const l = list(); return l[(n | 0) - 1] || l[0]; }
+  function count() { return list().length; }
+  function all() { return list(); }
+  return { stage, count, all };
+})();
+
+// ----- courses_battle/01_meadow.js ---------------------------------
+// =====================================================================
+// courses_battle/01_meadow.js  ―  STAGE 1「草原」：広いフェアウェイで走りやすい入門ステージ（5 ホール収録）
+// =====================================================================
+
+const STAGE_MEADOW = {
+  id: "meadow", name: "グリーンメドウ", theme: "草原", themeId: "meadow", planned: 5,
+  holes: [
+    {
+      name: "ひろびろスタート", par: 3, desc: "まっすぐ広い。走ってボールを追いかけろ！",
+      size: [50, 96], wind: [0, 3], tee: [25, 6], cup: [25, 76],
+      hills: [{ x: 10, z: 40, r: 9, h: 2 }, { x: 40, z: 52, r: 8, h: 1 }],
+      paint: [
+        { s: "fairway", path: [[25, 10], [25, 70]], w: 16 },
+        { s: "green", circle: [25, 76, 7] },
+        { s: "bunker", circle: [16, 70, 3] },
+        { s: "bunker", circle: [34, 82, 3] },
+      ],
+      trees: [[6, 22], [44, 26], [8, 62], [42, 68]],
+      items: [[18, 30], [32, 30], [25, 48], [14, 58], [36, 58]],
+    },
+    {
+      name: "ツインフェアウェイ", par: 4, desc: "左右 2 本のルート。真ん中は池",
+      size: [64, 140], wind: [1, 4], tee: [32, 6], cup: [32, 122],
+      hills: [{ x: 32, z: 100, r: 10, h: 2 }],
+      paint: [
+        { s: "fairway", path: [[32, 10], [18, 50], [22, 112]], w: 12 },
+        { s: "fairway", path: [[32, 10], [46, 50], [42, 112]], w: 12 },
+        { s: "water", ellipse: [32, 66, 7, 16] },
+        { s: "green", circle: [32, 121, 8] },
+        { s: "bunker", circle: [22, 116, 3] },
+        { s: "bunker", circle: [42, 128, 3] },
+      ],
+      trees: [[8, 30], [56, 34], [32, 34], [8, 90], [56, 92]],
+      items: [[18, 40], [46, 40], [22, 80], [42, 80], [32, 96], [32, 22]],
+    },
+    {
+      name: "ドッグレッグの丘", par: 4, desc: "右に大きく曲がる。木を越えてショートカット！",
+      size: [80, 150], wind: [1, 5], tee: [14, 8], cup: [64, 130],
+      hills: [{ x: 44, z: 60, r: 16, h: 3 }, { x: 70, z: 40, r: 10, h: 2 }],
+      paint: [
+        { s: "fairway", path: [[14, 12], [16, 70], [40, 102], [62, 124]], w: 14 },
+        { s: "green", circle: [64, 129, 7] },
+        { s: "bunker", circle: [26, 80, 3.5] },
+        { s: "bunker", circle: [56, 120, 3] },
+      ],
+      trees: [[30, 50], [34, 60], [38, 70], [44, 78], [26, 40], [8, 100], [70, 104]],
+      items: [[16, 40], [18, 70], [38, 96], [52, 110], [50, 70]],
+    },
+    {
+      name: "池越えショート", par: 3, desc: "池を越えて一直線。人は池の横を走って回り込め",
+      size: [56, 100], wind: [2, 5], tee: [28, 6], cup: [28, 80], teeRaise: 1,
+      paint: [
+        { s: "fairway", rect: [20, 60, 36, 72] },
+        { s: "water", ellipse: [28, 44, 19, 11] },
+        { s: "green", circle: [28, 79, 7] },
+        { s: "bunker", circle: [20, 86, 3] },
+      ],
+      trees: [[5, 70], [50, 72]],
+      items: [[5, 44], [51, 44], [28, 64], [12, 24], [44, 24]],
+    },
+    {
+      name: "グランドフィナーレ", par: 5, desc: "小川越えのロングホール。アイテムで逆転を狙え！",
+      size: [84, 210], wind: [1, 6], tee: [42, 6], cup: [42, 190], greenRaise: 1,
+      hills: [{ x: 20, z: 60, r: 12, h: 2 }, { x: 64, z: 150, r: 12, h: 2 }],
+      paint: [
+        { s: "fairway", path: [[42, 10], [30, 60], [52, 110], [42, 180]], w: 16 },
+        { s: "water", rect: [6, 118, 77, 121] },
+        { s: "green", circle: [42, 189, 8] },
+        { s: "bunker", circle: [30, 176, 3.5] },
+        { s: "bunker", circle: [55, 196, 3] },
+        { s: "bunker", circle: [44, 84, 4] },
+      ],
+      trees: [[10, 30], [72, 36], [14, 100], [70, 96], [20, 150], [74, 170]],
+      items: [[30, 40], [54, 40], [42, 70], [24, 104], [60, 104], [42, 136], [30, 160], [56, 160]],
+    },
+  ],
+};
+
+// ----- courses_battle/02_desert.js ---------------------------------
+// =====================================================================
+// courses_battle/02_desert.js  ―  STAGE 2「砂漠」：バンカーだらけ・サボテン（1 ホール収録 / 5 予定）
+// =====================================================================
+
+const STAGE_DESERT = {
+  id: "desert", name: "サンドストーム砂漠", theme: "砂漠", themeId: "desert", planned: 5,
+  holes: [
+    {
+      name: "サボテン街道", par: 4, desc: "フェアウェイ以外は砂だらけ。サボテンに注意",
+      size: [60, 130], wind: [3, 7], tee: [30, 6], cup: [30, 112],
+      hills: [{ x: 12, z: 50, r: 12, h: 3 }, { x: 48, z: 80, r: 12, h: 3 }],
+      paint: [
+        { s: "bunker", rect: [3, 14, 56, 104] },
+        { s: "fairway", path: [[30, 10], [22, 50], [38, 90], [30, 104]], w: 9 },
+        { s: "bunker", circle: [30, 64, 4] },
+        { s: "green", circle: [30, 111, 7] },
+      ],
+      trees: [[12, 30, 3], [46, 36, 3], [10, 70, 3], [50, 60, 3], [20, 96, 3], [42, 100, 3]],
+      items: [[22, 40], [38, 40], [30, 76], [20, 86], [40, 92]],
+    },
+  ],
+};
+
+// ----- courses_battle/03_ice.js ------------------------------------
+// =====================================================================
+// courses_battle/03_ice.js  ―  STAGE 3「氷雪」：ツルツル滑るフェアウェイ（1 ホール収録 / 5 予定）
+// =====================================================================
+
+const STAGE_ICE = {
+  id: "ice", name: "フローズンピーク", theme: "氷雪", themeId: "ice", planned: 5,
+  holes: [
+    {
+      name: "アイスリンク", par: 3, desc: "フェアウェイは氷。転がりすぎに注意！",
+      size: [52, 110], wind: [2, 6], tee: [26, 6], cup: [26, 90],
+      tilt: [0, 0.02],
+      paint: [
+        { s: "fairway", path: [[26, 10], [26, 82]], w: 14 },
+        { s: "water", ellipse: [12, 64, 5, 8] },
+        { s: "water", ellipse: [40, 50, 5, 8] },
+        { s: "green", circle: [26, 89, 7] },
+        { s: "bunker", circle: [26, 99, 3] },
+      ],
+      trees: [[6, 30], [46, 30], [6, 84], [46, 84]],
+      items: [[20, 34], [32, 34], [26, 60], [18, 76], [34, 76]],
+    },
+  ],
+};
+
+// ----- courses_battle/04_lava.js -----------------------------------
+// =====================================================================
+// courses_battle/04_lava.js  ―  STAGE 4「溶岩」：溶岩の川と黒曜石の壁（1 ホール収録 / 5 予定）
+// =====================================================================
+
+const STAGE_LAVA = {
+  id: "lava", name: "ボルケーノ回廊", theme: "溶岩", themeId: "lava", planned: 5,
+  holes: [
+    {
+      name: "溶岩回廊", par: 4, desc: "溶岩の川を 2 本越える。落ちたら 1 打罰",
+      size: [64, 140], wind: [0, 4], tee: [32, 6], cup: [32, 122],
+      hills: [{ x: 32, z: 100, r: 12, h: 2 }],
+      paint: [
+        { s: "fairway", path: [[32, 10], [32, 116]], w: 14 },
+        { s: "water", rect: [5, 40, 46, 44] },
+        { s: "water", rect: [18, 84, 58, 88] },
+        { s: "green", circle: [32, 121, 7] },
+        { s: "bunker", circle: [24, 114, 3] },
+      ],
+      walls: [{ rect: [12, 60, 14, 68], h: 3 }, { rect: [48, 60, 50, 68], h: 3 }, { rect: [30, 70, 34, 71], h: 2 }],
+      trees: [[8, 100, 3], [56, 30, 3]],
+      items: [[52, 42], [10, 86], [32, 62], [20, 100], [44, 100]],
+    },
+  ],
+};
+
+// ----- courses_battle/05_sky.js ------------------------------------
+// =====================================================================
+// courses_battle/05_sky.js  ―  STAGE 5「空中島」：浮島を細い橋でつなぐ。島の外は奈落（OB）
+//   （1 ホール収録 / 5 予定）  ※ void で全面を空にしてから島を塗る。obBorder: 0
+// =====================================================================
+
+const STAGE_SKY = {
+  id: "sky", name: "スカイアイランズ", theme: "空中島", themeId: "sky", planned: 5,
+  holes: [
+    {
+      name: "浮島めぐり", par: 4, desc: "島から島へ。橋から落ちないように走れ！",
+      size: [70, 130], wind: [3, 8], tee: [20, 10], cup: [50, 116], obBorder: 0,
+      paint: [
+        { s: "void", rect: [0, 0, 69, 129] },
+        { s: "rough", circle: [20, 12, 9] },
+        { s: "fairway", circle: [20, 12, 6] },
+        { s: "rough", path: [[20, 18], [26, 44]], w: 3 },
+        { s: "rough", circle: [28, 52, 11] },
+        { s: "fairway", circle: [28, 52, 8] },
+        { s: "rough", path: [[34, 60], [46, 84]], w: 3 },
+        { s: "rough", circle: [48, 90, 9] },
+        { s: "fairway", circle: [48, 90, 6] },
+        { s: "rough", path: [[48, 98], [50, 108]], w: 3 },
+        { s: "rough", circle: [50, 116, 9] },
+        { s: "green", circle: [50, 116, 6] },
+        { s: "bunker", circle: [28, 60, 2.5] },
+      ],
+      trees: [[14, 48], [56, 86]],
+      items: [[24, 16], [24, 30], [30, 52], [40, 72], [48, 90], [46, 112]],
+    },
+  ],
+};
+
+// ----- courses_battle/06_neon.js -----------------------------------
+// =====================================================================
+// courses_battle/06_neon.js  ―  STAGE 6「ネオン立体」：段差と壁が入り組む立体コース（1 ホール収録 / 5 予定）
+// =====================================================================
+
+const STAGE_NEON = {
+  id: "neon", name: "ネオンシティ", theme: "ネオン立体", themeId: "neon", planned: 5,
+  holes: [
+    {
+      name: "ネオンタワー", par: 4, desc: "段々のフェアウェイと光る壁。高低差を読め！",
+      size: [60, 140], wind: [0, 3], tee: [30, 6], cup: [30, 124], greenRaise: 3,
+      tilt: [0, 0.025],
+      hills: [{ x: 14, z: 70, r: 10, h: 3 }, { x: 46, z: 70, r: 10, h: 3 }],
+      paint: [
+        { s: "fairway", path: [[30, 10], [30, 116]], w: 16 },
+        { s: "green", circle: [30, 123, 7] },
+        { s: "bunker", circle: [30, 96, 3] },
+      ],
+      walls: [
+        { rect: [16, 36, 24, 37], h: 2 }, { rect: [36, 36, 44, 37], h: 2 },
+        { rect: [26, 56, 34, 57], h: 3 },
+        { rect: [12, 84, 20, 85], h: 2 }, { rect: [40, 84, 48, 85], h: 2 },
+        { rect: [22, 110, 23, 116], h: 3 }, { rect: [37, 110, 38, 116], h: 3 },
+      ],
+      items: [[30, 30], [16, 50], [44, 50], [30, 74], [20, 100], [40, 100]],
+    },
+  ],
 };
 

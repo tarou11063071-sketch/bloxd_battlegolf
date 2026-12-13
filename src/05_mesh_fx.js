@@ -10,12 +10,13 @@
 // =====================================================================
 
 const MeshMgr = (() => {
-  const ents = {}; // eId -> { tag, type }
+  const ents = {}; // eId -> { tag, type, expireAt }
 
-  function create(tag, type, opts, pos) {
+  // name: 名札に出す文字（"" で非表示）
+  function create(tag, type, opts, pos, name) {
     if (!A.has("attemptCreateMeshEntity")) return null;
     let id = null;
-    try { id = api.attemptCreateMeshEntity(type, opts, "", { doPhysics: false }); }
+    try { id = api.attemptCreateMeshEntity(type, opts, name || "", { doPhysics: false }); }
     catch (e) { Log.err("createMesh " + type, e); id = null; }
     if (id === null || id === undefined) return null;
     ents[id] = { tag, type };
@@ -54,7 +55,24 @@ const MeshMgr = (() => {
   }
   function count() { return Object.keys(ents).length; }
 
-  return { create, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count };
+  // 寿命付きメッシュ（爆発・レーザー・氷など）：ttlMs 後に必ず deleteEntity される
+  function createTemp(tag, type, opts, pos, ttlMs, name) {
+    const id = create(tag, type, opts, pos, name);
+    if (id !== null) ents[id].expireAt = U.nowMs() + (ttlMs || 1000);
+    return id;
+  }
+  function setTtl(id, ttlMs) { if (id !== null && ents[id]) ents[id].expireAt = U.nowMs() + ttlMs; }
+  function exists(id) { return id !== null && id !== undefined && !!ents[id]; }
+  // tick ごとに期限切れを削除
+  function sweep() {
+    const now = U.nowMs();
+    for (const id of Object.keys(ents)) {
+      const e = ents[id];
+      if (e && e.expireAt && e.expireAt <= now) destroy(isNaN(+id) ? id : +id);
+    }
+  }
+
+  return { create, createTemp, setTtl, exists, sweep, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count };
 })();
 
 // ---------------------------------------------------------------------
@@ -177,5 +195,39 @@ const Fx = (() => {
     else A.quiet("playSound", pid, name, vol || 1, rate || 1, ps);
   }
 
-  return { particles, trail, burst, fireworks, splash, sandPuff, turfPuff, niceShot, sound };
+  function explosion(p, r, tag) {
+    burst(p, [255, 140, 40], 70, 9);
+    burst(p, [255, 230, 120], 40, 5);
+    particles({ texture: "pixel_puff_6", pos1: [p[0] - 1, p[1], p[2] - 1], pos2: [p[0] + 1, p[1] + 1.5, p[2] + 1],
+      life0: 0.6, life1: 1.2, pow0: 1, pow1: 3, size0: 0.6, size1: 1.1, gravity: [0, 2, 0], count: 25,
+      colors: [{ timeFraction: 0, minColor: [90, 90, 90, 1], maxColor: [160, 160, 160, 1] }] });
+    // 一瞬だけ光る火球メッシュ（寿命付き）
+    const s = Math.max(1, (r || 4) * 0.7);
+    MeshMgr.createTemp(tag || "fx", "Box", { width: s, height: s, depth: s, diffuseColor: [1, 0.5, 0.1], emissiveColor: [1, 0.45, 0.05] },
+      [p[0], CFG.MESH_ORIGIN_CENTER ? p[1] + s / 2 : p[1], p[2]], 260);
+    sound(null, CFG.SFX.boom, 1, U.rand(0.8, 1.1), p, 60);
+  }
+  function ring(p, rgb, r) {
+    for (let k = 0; k < 10; k++) {
+      const a = k / 10 * Math.PI * 2;
+      const q = [p[0] + Math.cos(a) * r, p[1] + 0.3, p[2] + Math.sin(a) * r];
+      particles({ texture: "square_particle", pos1: q, pos2: q, life0: 0.3, life1: 0.6, pow0: 0.3, pow1: 1, size0: 0.2, size1: 0.3,
+        gravity: [0, 1, 0], count: 4, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [255, 255, 255, 1] }] });
+    }
+  }
+  function line(a, b, rgb, n) {
+    const k = n || 8;
+    for (let i = 0; i <= k; i++) {
+      const t = i / k;
+      const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      particles({ texture: "glint", pos1: q, pos2: q, life0: 0.15, life1: 0.3, pow0: 0, pow1: 0.1, size0: 0.15, size1: 0.22,
+        gravity: [0, 0, 0], count: 1, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [255, 255, 255, 1] }] });
+    }
+  }
+  function dot(p, rgb, life) {
+    particles({ texture: "glint", pos1: p, pos2: p, life0: life || 0.4, life1: life || 0.4, pow0: 0, pow1: 0, size0: 0.25, size1: 0.25,
+      gravity: [0, 0, 0], count: 1, blend: 0, colors: [{ timeFraction: 0, minColor: [rgb[0], rgb[1], rgb[2], 1], maxColor: [rgb[0], rgb[1], rgb[2], 1] }] });
+  }
+
+  return { particles, trail, burst, fireworks, splash, sandPuff, turfPuff, niceShot, sound, explosion, ring, line, dot };
 })();

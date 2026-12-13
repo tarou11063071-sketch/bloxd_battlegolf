@@ -101,7 +101,20 @@ const Blocks = (() => {
     return resolved[key];
   }
   function isValidName(name) { return valid(name); }
-  return { resolveAll, get, isValidName };
+  // テーマ別のブロック：CFG.THEMES[theme].blocks[key] があればそちらの候補から選ぶ
+  const themeCache = {};
+  function theme(themeId, key) {
+    const t = CFG.THEMES && CFG.THEMES[themeId];
+    if (!t || !t.blocks || !t.blocks[key]) return get(key);
+    const ck = themeId + ":" + key;
+    if (!themeCache[ck]) {
+      let found = null;
+      for (const n of t.blocks[key]) if (valid(n)) { found = n; break; }
+      themeCache[ck] = found || get(key);
+    }
+    return themeCache[ck];
+  }
+  return { resolveAll, get, theme, isValidName };
 })();
 
 // ---------------------------------------------------------------------
@@ -126,4 +139,21 @@ const Items = (() => {
     return list[list.length - 1];
   }
   return { valid, pick };
+})();
+
+// ---------------------------------------------------------------------
+// プレイヤー DB（永続保存）：スコアアタックのベスト記録など
+// ---------------------------------------------------------------------
+const Db = (() => {
+  function get(pid, key) {
+    const v = A.quiet("getPlayerDbValue", pid, key);
+    return v === undefined ? null : v;
+  }
+  function getNum(pid, key) {
+    const v = get(pid, key);
+    const n = typeof v === "number" ? v : v === null ? NaN : parseFloat(v);
+    return isFinite(n) ? n : null;
+  }
+  function set(pid, key, value) { A.call("setPlayerDbValue", pid, key, value); }
+  return { get, getNum, set };
 })();

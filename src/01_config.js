@@ -4,24 +4,31 @@
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.1.0-step1",
+  VERSION: "0.2.0-step2",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
-  // コースは「専用エリア」に 1 ホールずつ都度生成する。
-  // ORIGIN = ホールローカル座標 (0,0) のワールド座標。BASE_Y = 地面の基準高さ。
+  // コースは「専用エリア（アリーナ）」に 1 ホールずつ都度生成する。モードごとに別アリーナなので同時進行できる。
+  // アリーナ原点 = ホールローカル座標 (0,0) のワールド座標。BASE_Y = 地面の基準高さ。
   // 空中に浮いた島として生成するので、既存地形の高さに依存しない。
-  COURSE_ORIGIN_X: 1000,
-  COURSE_ORIGIN_Z: 1000,
+  ARENAS: {
+    normal: { x: 1000, z: 1000 },
+    score:  { x: 1200, z: 1000 },
+    battle: { x: 1400, z: 1000 },
+  },
   BASE_Y: 70,
   FLOOR_DEPTH: 3,        // 地表の下に敷く土の層数
   CLEAR_HEIGHT: 16,      // 地表から上をこの高さまで Air で掃除する（前ホールの残骸・木を消す）
-  MAX_HOLE_W: 72,        // 設計図の最大サイズ（ビルド範囲の上限チェック用）
-  MAX_HOLE_L: 220,
+  MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
+  MAX_HOLE_L: 230,
 
-  // ロビー（ゲーム外の待機場所）。コースエリアの手前に浮島として生成。
-  LOBBY_CENTER: [1036, 70, 960],
-  LOBBY_RADIUS: 8,
+  // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
+  HUB: { center: [1200, 70, 860], radius: 11 },
+  ROOMS: {
+    normal: { center: [1160, 70, 905], radius: 7, title: "ゴルフ（ノーマル）", floor: "roomNormal", color: "#7cff6b" },
+    score:  { center: [1200, 70, 915], radius: 7, title: "スコアアタック",       floor: "roomScore",  color: "#66ccff" },
+    battle: { center: [1240, 70, 905], radius: 7, title: "バトルゴルフ",         floor: "roomBattle", color: "#ff7766" },
+  },
 
   // ---- 生成エンジン -------------------------------------------------
   BUILD_BUDGET_PER_TICK: 6000,   // 1tick あたりに設置する最大ブロック数（目安）
@@ -99,11 +106,104 @@ const CFG = {
     LAG_COMP_MS: 90,       // 通信遅延の補正（決定クリックの瞬間より少し前のゲージ値を採用）
   },
 
+  // ---- 方向指定（エイム）：1 回目の押下でマップ視点 + 落下予測を表示 ----
+  AIM: {
+    ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
+    TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
+    MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
+    MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
+    PREDICT_INTERVAL_MS: 120,
+    PATH_DOT_INTERVAL_MS: 350,
+  },
+
+  // ---- スコアアタック（1 人用） ----
+  SCORE: {
+    RETRY_SLOT: 8,         // ホットバー 9 番 = 即リトライ
+    RETRY_ITEMS: ["Clock", "Compass", "Iron Bar", "Stick"],
+    DB: "sa_",             // setPlayerDbValue のキー接頭辞
+  },
+
+  // ---- バトルゴルフ ----
+  BATTLE: {
+    REACH: 3.2,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
+    HOLE_TIME_MS: 180000,       // 1 ホールの制限時間
+    AFTER_FIRST_MS: 30000,      // 誰かがカップインしたら残りはこの時間で締め切り
+    POINTS: [10, 8, 6, 5, 4, 3, 2, 1],
+    ITEM_SLOTS: [5, 6, 7, 8],   // ホットバー 6〜9 番にアイテム（最大 4 個）
+    BOX_TOUCH_R: 1.5,
+    BOX_RESPAWN_MS: 9000,
+    GAUGE_MUL: 0.85,            // バトルはゲージが少し速い
+    DEFAULT_STAGE: 1,
+  },
+
+  // ---- 全 15 種アイテム（バトルゴルフ） ----
+  // tier: weak / mid / strong（後ろの順位ほど strong が出やすい重み付け抽選）
+  // items: インベントリに表示する実在アイテム名の候補（無効なら次。最後は確実に存在する名前）
+  ITEMS: [
+    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Firework Rocket", "Fireworks", "TNT", "Iron Bar"], desc: "向いた方向へ発射。着弾で爆発＆吹き飛ばし" },
+    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Note Block", "Bell", "Iron Bar"], desc: "周囲の敵のショットを妨害＆弾き飛ばす" },
+    { id: "mine",     name: "地雷",               tier: "mid",    items: ["Stone Pressure Plate", "Pressure Plate", "TNT", "Iron Bar"], desc: "足元に設置。踏んだ敵を空へ吹き飛ばす" },
+    { id: "cart",     name: "ゴルフカート",       tier: "mid",    items: ["Minecart", "Boat", "Iron Bar"], desc: "8 秒間超高速移動＋体当たりで吹き飛ばし" },
+    { id: "laser",    name: "軌道レーザー",       tier: "strong", items: ["Beacon", "End Rod", "Diamond", "Iron Bar"], desc: "狙った敵（いなければ 1 位）の頭上から極太レーザー" },
+    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Iron Boots", "Leather Boots", "Iron Bar"], desc: "10 秒間超ハイジャンプ" },
+    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Pistol", "Gun", "Bow", "Iron Bar"], desc: "遠距離の敵をスタン＆ノックバック" },
+    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coffee", "Cocoa Beans", "Bread", "Iron Bar"], desc: "12 秒間 移動速度＆パワー溜め速度 UP" },
+    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Snowball", "Ice", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬け" },
+    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Golden Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾爆発" },
+    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Feather", "String", "Iron Bar"], desc: "竜巻で敵とボールを吹き飛ばす" },
+    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Magnet", "Iron Ingot", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内のボールを自動吸引" },
+    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Glass", "Stone Bricks", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して足止め" },
+    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Ender Pearl", "Diamond", "Iron Bar"], desc: "1 位のプレイヤーと位置（ボールごと）を入れ替える" },
+    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Cobweb", "White Wool", "Iron Bar"], desc: "6 秒間 透明化＋全妨害無効" },
+  ],
+  // 順位重み：r = 0（1 位）〜 1（最下位）
+  ITEM_TIER_WEIGHT: {
+    weak:   (r) => 1.6 - 1.2 * r,
+    mid:    (r) => 1.0,
+    strong: (r) => 0.15 + 1.7 * r,
+  },
+  ITEM_FX: {
+    ROCKET_SPEED: 34, ROCKET_RANGE: 70, BLAST_R: 4.5,
+    THROW_SPEED: 17, THROW_UP: 0.55, THROW_GRAVITY: 18,
+    FREEZE_MS: 3000, STUN_PISTOL_MS: 1400, STUN_LASER_MS: 2200,
+    JAM_MS: 2500, AIRHORN_R: 8,
+    MINE_ARM_MS: 1200, MINE_R: 1.3, MINE_TTL_MS: 90000,
+    CART_MS: 8000, CART_SPEED: 2.6, BOOTS_MS: 10000, BOOTS_JUMP: 22,
+    COFFEE_MS: 12000, COFFEE_SPEED: 1.6, COFFEE_GAUGE: 0.65,
+    LASER_WARN_MS: 1100, LASER_R: 2.5, PISTOL_RANGE: 50,
+    TORNADO_MS: 3500, TORNADO_R: 5.5, MAGNET_MS: 10000, MAGNET_R: 3,
+    WALL_MS: 8000, GHOST_MS: 6000, RDRIVER_SPEED: 1.32,
+  },
+
+  // テーマ（バトルの 6 ステージ）：ブロック候補とサーフェス挙動の上書き
+  THEMES: {
+    meadow: { name: "草原" },
+    desert: { name: "砂漠",
+      blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
+        tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
+        leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Red Sand", "Sand"] } },
+    ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
+      blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Snow Block", "White Concrete", "White Wool"],
+        ob: ["White Concrete", "White Wool"], tee: ["Packed Ice", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
+        bunker: ["Ice", "Packed Ice", "Light Blue Wool", "Sand"], trunk: ["Spruce Log", "Oak Log"], leaves: ["Spruce Leaves", "Oak Leaves", "White Wool"] } },
+    lava: { name: "溶岩", hazardName: "溶岩",
+      blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Netherrack", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
+        tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
+        trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Obsidian", "Stone Bricks"] } },
+    sky: { name: "空中島",
+      blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"] } },
+    neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
+      blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
+        ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
+        bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
+        trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"] } },
+  },
+
   // ---- 進行 ---------------------------------------------------------
   TURN_DELAY_MS: 1100,          // ボール停止 → 次の人の番までの間
   HOLE_END_DELAY_MS: 4200,
   FINAL_DELAY_MS: 9000,
-  LOBBY_COUNTDOWN_MS: 8000,     // スタートパッドを踏んでから開始までの受付時間
+  LOBBY_COUNTDOWN_MS: 8000,     // 待機部屋でスタートパッドを踏んでから開始までの受付時間
   MAX_OVER_PAR: 5,              // パー+5 打でホールアウト扱い（ギブアップ）
   TURN_TIMEOUT_MS: 60000,       // 複数人プレイ時、無操作なら空振り扱い
   MAX_PLAYERS: 8,
@@ -114,6 +214,7 @@ const CFG = {
   COINS: {
     PER_HOLE: 5, HIO: 100, ALBATROSS: 60, EAGLE: 30, BIRDIE: 15, PAR: 8, BOGEY: 3,
     ROUND_FINISH: 20, WINNER: 25, UNDER_PAR_ROUND: 30,
+    SA_NEW_BEST: 15, SA_NEW_BEST_TOTAL: 40, BATTLE_PER_POINT: 2,
   },
 
   // ---- ブロック（実在名の候補。起動時に api.blockNameToBlockId で検証して先頭の有効なものを採用） ----
@@ -137,6 +238,14 @@ const CFG = {
     lobby:   ["Stone Bricks", "Stone", "Dirt"],
     lobbyEdge:["White Concrete", "Stone Bricks", "Dirt"],
     startPad:["Block of Gold", "Yellow Concrete", "Red Concrete", "Dirt"],
+    homePad: ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
+    roomNormal:["Lime Concrete", "Lime Wool", "Stone Bricks"],
+    roomScore: ["Light Blue Concrete", "Blue Concrete", "Stone Bricks"],
+    roomBattle:["Red Concrete", "Red Wool", "Stone Bricks"],
+    termNormal:["Emerald Block", "Lime Concrete", "Block of Gold"],
+    termScore: ["Diamond Block", "Block of Diamond", "Light Blue Concrete", "Block of Gold"],
+    termBattle:["Redstone Block", "Block of Redstone", "Red Concrete", "Block of Gold"],
+    barrier: ["Glass", "Ice", "Stone Bricks", "Dirt"],
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
   },
 
@@ -151,5 +260,10 @@ const CFG = {
     fanfare: "levelUp",
     turn: "equip_leather1",
     error: "error",
+    boom: "explosion",
+    laser: "laser",
+    item: "pickup",
+    freeze: "glass",
+    horn: "horn",
   },
 };

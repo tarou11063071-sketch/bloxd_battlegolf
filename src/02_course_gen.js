@@ -10,7 +10,7 @@
 // =====================================================================
 
 const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7 };
-const SURF_BY_KEY = { rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7 };
+const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7 };
 const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3 };
 
 const CourseGen = (() => {
@@ -81,7 +81,7 @@ const CourseGen = (() => {
     // 塗り（順番に上書き）
     for (const p of d.paint || []) {
       const code = SURF_BY_KEY[p.s];
-      if (!code) continue;
+      if (code === undefined) continue;
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (inShape(p, x + 0.5, z + 0.5)) s[z * W + x] = code;
       }
@@ -91,13 +91,13 @@ const CourseGen = (() => {
     for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
       if (x < ob || z < ob || x >= W - ob || z >= L - ob) {
         const i = z * W + x;
-        if (s[i] !== SURF.WATER) s[i] = SURF.OB;
+        if (s[i] !== SURF.WATER && s[i] !== SURF.VOID) s[i] = SURF.OB;
       }
     }
     // ティーグラウンド（5x4）
     const tx = d.tee[0], tz = d.tee[1];
     for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
-      if (x >= 0 && z >= 0 && x < W && z < L) s[z * W + x] = SURF.TEE;
+      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) s[z * W + x] = SURF.TEE;
     }
 
     // 整数高さ
@@ -121,7 +121,7 @@ const CourseGen = (() => {
         const xx = x + dx, zz = z + dz;
         if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
         const j = zz * W + xx;
-        if (s[j] !== SURF.WATER && pre[j] < m) m = pre[j];
+        if (s[j] !== SURF.WATER && s[j] !== SURF.VOID && pre[j] < m) m = pre[j];
       }
       if (m === 99) m = pre[i];
       h[i] = Math.min(pre[i], m) - 1;
@@ -180,8 +180,19 @@ const CourseGen = (() => {
 
     if (s[cupZ * W + cupX] !== SURF.GREEN) throw new Error("cup is not on green: " + d.id);
 
+    // アイテムボックス位置（バトル用）。void / 水の上は除外
+    const items = [];
+    for (const it of d.items || []) {
+      const x = Math.floor(it[0]), z = Math.floor(it[1]);
+      if (x < 0 || z < 0 || x >= W || z >= L) continue;
+      const sc = s[z * W + x];
+      if (sc === SURF.VOID || sc === SURF.WATER) continue;
+      items.push([x, z]);
+    }
+
     return {
       id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4],
+      theme: d.theme || "meadow", items,
       W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks,
       tee: [tx, tz], cup: [cupX, cupZ],
     };
@@ -193,21 +204,37 @@ const CourseGen = (() => {
 // ---------------------------------------------------------------------
 // Course：コンパイル済み格子 + ワールド座標変換（物理エンジン用の地形クエリ）
 // ---------------------------------------------------------------------
-function Course(grid) {
-  const ox = CFG.COURSE_ORIGIN_X, oz = CFG.COURSE_ORIGIN_Z, by = CFG.BASE_Y;
+function Course(grid, arena) {
+  const ox = arena.x, oz = arena.z, by = CFG.BASE_Y;
   const W = grid.W, L = grid.L;
+  const theme = (CFG.THEMES && CFG.THEMES[grid.theme]) || {};
+  const surfCache = {};
+  const dyn = {}; // 動的障害物（バリアウォール等）: idx -> 上面 y
   const self = {
-    grid, ox, oz, W, L,
-    // ワールド座標 → セル index（範囲外は -1）
+    grid, ox, oz, W, L, theme, arena,
+    // ワールド座標 → セル index（範囲外・void は -1）
     idx(wx, wz) {
       const x = Math.floor(wx - ox), z = Math.floor(wz - oz);
       if (x < 0 || z < 0 || x >= W || z >= L) return -1;
-      return z * W + x;
+      const i = z * W + x;
+      return grid.s[i] === SURF.VOID ? -1 : i;
     },
     surf(i) { return i < 0 ? SURF.VOID : grid.s[i]; },
+    // テーマで上書きされたサーフェス定義
+    surfDef(code) {
+      if (surfCache[code]) return surfCache[code];
+      const base = CFG.SURFACES[code] || CFG.SURFACES[1];
+      const o = theme.surf && theme.surf[code];
+      const d = o ? Object.assign({}, base, { roll: base.roll * (o.roll || 1), lin: base.lin * (o.lin || 1), e: base.e * (o.e || 1) }) : base;
+      surfCache[code] = d;
+      return d;
+    },
+    hazardName() { return theme.hazardName || "池"; },
     // 地表の上面（ボールが乗る面）の y
     top(i) { return by + grid.h[i] + 1; },
-    obstTop(i) { return grid.obstTop[i]; },
+    obstTop(i) { const d = dyn[i]; const g = grid.obstTop[i]; return d !== undefined && d > g ? d : g; },
+    setDyn(i, topY) { dyn[i] = topY; },
+    clearDyn(i) { delete dyn[i]; },
     leafLo(i) { return grid.leafLo[i]; },
     leafHi(i) { return grid.leafHi[i] + 1; },
     cellCenter(x, z) { const i = z * W + x; return [ox + x + 0.5, by + grid.h[i] + 1, oz + z + 0.5]; },
@@ -219,7 +246,8 @@ function Course(grid) {
       const i = self.idx(wx, wz);
       if (i < 0) return by + 2;
       const t = self.top(i);
-      return Math.max(t, grid.obstTop[i] > -9999 ? grid.obstTop[i] : t);
+      const o = self.obstTop(i);
+      return Math.max(t, o > -9999 ? o : t);
     },
     center() { return [ox + W / 2, by, oz + L / 2]; },
     bounds() { return [ox, oz, ox + W, oz + L]; },
@@ -230,7 +258,13 @@ function Course(grid) {
 // ---------------------------------------------------------------------
 // Builder：格子 → ブロック設置（tick 予算制・未ロードチャンクは後回し）
 // ---------------------------------------------------------------------
-const Builder = (() => {
+const BuilderStatic = {
+  floorY() { return CFG.BASE_Y - CFG.FLOOR_DEPTH - 1; },
+  clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; },
+};
+
+// アリーナごとに 1 つ作る
+function makeBuilder(arena) {
   let job = null;
   let lastExtent = null; // 前回生成した範囲 [W, L]（次の生成時に残骸を消すため）
 
@@ -238,14 +272,15 @@ const Builder = (() => {
   function clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; }
 
   function surfBlock(code) {
+    const B = (k) => Blocks.theme(job.grid.theme, k);
     switch (code) {
-      case SURF.FAIRWAY: return Blocks.get("fairway");
-      case SURF.GREEN: return Blocks.get("green");
-      case SURF.BUNKER: return Blocks.get("bunker");
-      case SURF.WATER: return Blocks.get("water");
-      case SURF.OB: return Blocks.get("ob");
-      case SURF.TEE: return Blocks.get("tee");
-      default: return Blocks.get("rough");
+      case SURF.FAIRWAY: return B("fairway");
+      case SURF.GREEN: return B("green");
+      case SURF.BUNKER: return B("bunker");
+      case SURF.WATER: return B("water");
+      case SURF.OB: return B("ob");
+      case SURF.TEE: return B("tee");
+      default: return B("rough");
     }
   }
 
@@ -256,8 +291,8 @@ const Builder = (() => {
       grid, EW, EL, total: EW * EL, next: 0, deferred: [], deferredSince: 0,
       loadedChunks: {}, startedAt: U.nowMs(), done: false, forced: false,
       blocks: {
-        soil: Blocks.get("soil"), sandSoil: Blocks.get("sandSoil"), trunk: Blocks.get("trunk"),
-        leaves: Blocks.get("leaves"), wall: Blocks.get("wall"), stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"),
+        soil: Blocks.theme(grid.theme, "soil"), sandSoil: Blocks.theme(grid.theme, "sandSoil"), trunk: Blocks.theme(grid.theme, "trunk"),
+        leaves: Blocks.theme(grid.theme, "leaves"), wall: Blocks.theme(grid.theme, "wall"), stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"),
       },
     };
     lastExtent = [EW, EL];
@@ -285,10 +320,10 @@ const Builder = (() => {
   function buildColumn(ci) {
     const g = job.grid;
     const x = ci % job.EW, z = Math.floor(ci / job.EW);
-    const wx = CFG.COURSE_ORIGIN_X + x, wz = CFG.COURSE_ORIGIN_Z + z;
+    const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
-    if (x >= g.W || z >= g.L) {
-      return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す
+    if (x >= g.W || z >= g.L || g.s[z * g.W + x] === SURF.VOID) {
+      return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す / 空中島の隙間
     }
     const i = z * g.W + x;
     const top = CFG.BASE_Y + g.h[i];
@@ -326,7 +361,7 @@ const Builder = (() => {
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
       const x = ci % job.EW, z = Math.floor(ci / job.EW);
-      if (!force && !chunkLoaded(CFG.COURSE_ORIGIN_X + x, CFG.COURSE_ORIGIN_Z + z)) return false;
+      if (!force && !chunkLoaded(arena.x + x, arena.z + z)) return false;
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
@@ -351,7 +386,7 @@ const Builder = (() => {
       let sx = 0, sz = 0;
       const k = Math.min(job.deferred.length, 200);
       for (let j = 0; j < k; j++) { const ci = job.deferred[j]; sx += ci % job.EW; sz += Math.floor(ci / job.EW); }
-      res.needViewerAt = [CFG.COURSE_ORIGIN_X + sx / k, CFG.COURSE_ORIGIN_Z + sz / k];
+      res.needViewerAt = [arena.x + sx / k, arena.z + sz / k];
     }
     return res;
   }
@@ -359,4 +394,4 @@ const Builder = (() => {
   function busy() { return !!job && !job.done; }
   function cancel() { job = null; }
   return { start, step, busy, cancel, floorY, clearTop };
-})();
+}

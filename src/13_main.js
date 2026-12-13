@@ -1,0 +1,148 @@
+// =====================================================================
+// 13_main.js  ―  Bloxd.io コールバック登録（エントリポイント）
+// すべての callback は guard() で包み、例外でワールドコードが止まらないようにする。
+// =====================================================================
+
+let __golfBooted = false;
+function golfBoot() {
+  if (__golfBooted) return;
+  __golfBooted = true;
+  guard("resolveBlocks", () => Blocks.resolveAll());
+  // 距離テーブルを先に計算しておく（初回ショット時のカクつき防止）
+  guard("distTable", () => { for (const c of CFG.CLUBS) BallPhysics.estimate(c, 1); });
+  Log.info(CFG.TITLE + " " + CFG.VERSION + " booted");
+}
+
+const Main = (() => {
+  let hudAcc = 0, slowAcc = 0;
+  function tick(ms) {
+    golfBoot();
+    Timers.run();
+    MeshMgr.sweep();          // 寿命切れの演出メッシュを必ず削除
+    Hub.tick();
+    Core.tick(ms);
+    hudAcc += ms; slowAcc += ms;
+    if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
+    if (slowAcc >= 1000) { slowAcc = 0; guard("rescue", () => Hub.rescue()); }
+  }
+
+  const BUTTONS = [
+    { id: "golf_shot", icon: "flag", keycode: "KeyF", description: "ショット（右クリックと同じ）" },
+    { id: "aim_left", icon: "arrow-left", keycode: "ArrowLeft", description: "方向を左へ" },
+    { id: "aim_right", icon: "arrow-right", keycode: "ArrowRight", description: "方向を右へ" },
+    { id: "aim_cancel", icon: "xmark", keycode: "KeyX", description: "ショットをキャンセル" },
+    { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
+  ];
+
+  function onJoin(pid) {
+    golfBoot();
+    A.quiet("setClientOptions", pid, { invincible: true, fallDamage: false, customButtons: BUTTONS });
+    Core.giveClubs(pid);
+    Core.clearExtraSlots(pid);
+    Coins.init(pid);
+    Hub.onJoin(pid);
+    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックして待機部屋へ（!help で操作説明）", "#aaffaa");
+  }
+
+  function onLeave(pid) {
+    Core.leave(pid);
+    Hub.onLeave(pid);
+    UI.forget(pid);
+  }
+
+  function onChat(pid, raw) {
+    const m = String(raw || "").trim().toLowerCase();
+    const s = Core.sessionOf(pid);
+    const parts = m.split(/\s+/);
+    switch (parts[0]) {
+      case "!help": UI.help(pid); return false;
+      case "!score":
+      case "!card": if (s) { UI.scorecard(pid); return false; } if (parts[0] === "!score") { Hub.goRoom(pid, "score"); } return false;
+      case "!home": case "!lobby": if (!s) Hub.sendHome(pid); else UI.msg(pid, "ラウンド中です（!quit で抜ける）", "#ffcc66"); return false;
+      case "!golf": case "!normal": if (!s) Hub.goRoom(pid, "normal"); return false;
+      case "!battle": if (!s) Hub.goRoom(pid, "battle"); return false;
+      case "!sa": case "!scoreattack": if (!s) Hub.goRoom(pid, "score"); return false;
+      case "!join": case "!start": case "!solo": {
+        if (s) return false;
+        const w = Hub.info(pid).where;
+        if (w === "hub") { UI.msg(pid, "先に端末から待機部屋へ移動してください（!golf / !score / !battle）", "#ffcc66"); return false; }
+        Hub.entry(pid, w, parts[0] !== "!join");
+        return false;
+      }
+      case "!stage": Hub.setStage(pid, parts[1]); return false;
+      case "!retry": if (s && s.rules.onRetry) s.rules.onRetry(s, s.P[pid]); return false;
+      case "!restart": if (s && s.rules.restart) s.rules.restart(s); return false;
+      case "!end": case "!quit":
+        if (s) {
+          if (s.order.length <= 1) { Core.end(s, false); }
+          else { UI.broadcastIn(s.order, Core.pname(pid) + " がラウンドを抜けました", "#ffaaaa"); Core.leave(pid); Core.clearExtraSlots(pid); Hub.sendToRoom(pid, s.mode); }
+        }
+        return false;
+      default: return undefined;
+    }
+  }
+
+  return { tick, onJoin, onLeave, onChat };
+})();
+
+tick = (ms) => { guard("tick", () => Main.tick(ms || 50)); };
+
+onPlayerJoin = (playerId) => { guard("onPlayerJoin", () => Main.onJoin(playerId)); };
+
+onPlayerLeave = (playerId) => { guard("onPlayerLeave", () => Main.onLeave(playerId)); };
+
+// 右クリック / E / タップ：長押し中は 50〜150ms ごとに繰り返し呼ばれるので Core 側で押下判定する
+onPlayerAltAction = (playerId, x, y, z, block, targetEId) => {
+  guard("onPlayerAltAction", () => {
+    if (Hub.onAltAction(playerId, x, y, z, targetEId)) return;
+    Core.onAltAction(playerId);
+  });
+};
+
+// 予備：右クリックが onPlayerClick 側にだけ届く環境向け（AltAction と同時に来ても押下判定で 1 回にまとまる）
+// ※ onPlayerAttemptAltAction で "preventAction" を返すと onPlayerAltAction 自体が止まる恐れがあるので使わない
+onPlayerClick = (playerId, wasAltClick) => {
+  if (!wasAltClick) return;
+  guard("onPlayerClick", () => Core.onAltAction(playerId));
+};
+
+onPlayerPressedButton = (playerId, buttonId) => {
+  guard("onPlayerPressedButton", () => {
+    if (buttonId === "golf_shot") Core.onAltAction(playerId);
+    else Core.onButton(playerId, buttonId, true);
+  });
+};
+
+onPlayerReleasedButton = (playerId, buttonId) => {
+  guard("onPlayerReleasedButton", () => Core.onButton(playerId, buttonId, false));
+};
+
+onPlayerSelectInventorySlot = (playerId, slotIndex) => {
+  guard("onPlayerSelectInventorySlot", () => Core.onSelectSlot(playerId, slotIndex));
+};
+
+onPlayerChat = (playerId, chatMessage) => {
+  let r;
+  guard("onPlayerChat", () => { r = Main.onChat(playerId, chatMessage); });
+  return r;
+};
+
+onBlockStandStart = (playerId, x, y, z, blockName) => {
+  guard("onBlockStandStart", () => Hub.onStandStart(playerId, x, y, z, blockName));
+};
+
+// コース・ホーム・待機部屋のブロックは壊させない（それ以外の場所はワールド主が自由に編集できる）
+onPlayerAttemptChangeBlock = (playerId, x, y, z) => {
+  let r;
+  guard("onPlayerAttemptChangeBlock", () => { if (Core.sessionOf(playerId) || Hub.isProtected(x, y, z)) r = "preventChange"; });
+  return r;
+};
+
+// クラブ・アイテムは捨てられない
+onPlayerDropItem = (playerId) => "preventDrop";
+
+onRespawnRequest = (playerId) => {
+  let pos;
+  guard("onRespawnRequest", () => { pos = Core.rescuePos(playerId) || Hub.hubSpawn(); });
+  return pos;
+};

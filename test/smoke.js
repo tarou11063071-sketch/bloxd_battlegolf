@@ -1,117 +1,272 @@
 // =====================================================================
-// test/smoke.js ― モック api 上でボットが実際に 5 ホールを回る統合テスト
+// test/smoke.js ― モック api 上でボットが実際にプレイする統合テスト
 //   node build.js --smoke [--verbose]
-// 確認すること：例外ログが出ない / 全ホール完走 / 終了後にメッシュが 0 個 / 途中退出に耐える
+// 確認すること：
+//   ・ホーム → 端末（interactable メッシュ）→ 待機部屋 → スタートパッド → ラウンド開始 の導線
+//   ・3 段階ショット（方向指定 → パワー開始 → 決定）で全ホール完走（ノーマル / スコアアタック / バトル）
+//   ・3 モード同時進行（別アリーナ）
+//   ・スコアアタックの即リトライ・DB 記録
+//   ・バトルの全 15 アイテム使用（例外なし）・走ってボールへ近づく
+//   ・例外ログ 0 / 終了後メッシュ 0 個 / モックに無い api を呼んでいない
 // =====================================================================
 "use strict";
 const vm = require("vm");
 const { createMockApi } = require("./mock_api.js");
 
 function scenario(code, cfg) {
-  const mock = createMockApi({ quiet: true, loadRadius: cfg.loadRadius });
+  const mock = createMockApi({ quiet: true, loadRadius: cfg.loadRadius, db: cfg.db });
   const ctx = mock.context;
   vm.createContext(ctx);
   vm.runInContext(code, ctx, { filename: "dist_world_code.js" });
   const G = (expr) => vm.runInContext(expr, ctx);
   const st = mock.state;
+  const names = ["Alice", "Bob", "Chika", "Dan", "Emi", "Fumi"];
+  const step = (n) => { for (let i = 0; i < (n || 1); i++) { st.time += 50; ctx.tick(50); } };
 
+  // ---- 参加 → ホーム ----
   const pids = [];
   for (let k = 0; k < cfg.players; k++) {
     const id = "p" + (k + 1);
     pids.push(id);
-    mock.addPlayer(id, ["Alice", "Bob", "Chika", "Dan"][k]);
+    mock.addPlayer(id, names[k]);
     ctx.onPlayerJoin(id);
   }
-  const step = (n) => { for (let i = 0; i < (n || 1); i++) { st.time += 50; ctx.tick(50); } };
   step(10);
-  if (!G("Golf.Lobby.built")) throw new Error("lobby not built");
-  for (let k = 1; k < pids.length; k++) ctx.onPlayerChat(pids[k], "!golf");
-  ctx.onPlayerChat(pids[0], "!start");
+  if (!G("Hub.info('p1').built")) throw new Error("hub not built");
 
-  const LAG = G("CFG.GAUGE.LAG_COMP_MS");
-  let bot = { turn: null, at: 0, target: null };
-  let ticks = 0, shots = 0, maxTicks = 20 * 60 * 40;
-  let leftDone = false;
-  const holesSeen = new Set();
-  while (ticks++ < maxTicks) {
-    step(1);
-    const S = G("Golf.view()");
-    if (!S.active) break;
-    holesSeen.add(S.holeIdx);
-    if (cfg.leaveAt && !leftDone && S.holeIdx === cfg.leaveAt[0] && S.phase === "play") {
-      leftDone = true;
-      ctx.onPlayerLeave(cfg.leaveAt[1]);
-      mock.removePlayer(cfg.leaveAt[1]);
-      continue;
-    }
-    if (S.phase !== "play" || !S.turn || S.flying) { bot.turn = null; continue; }
-    const pid = S.turn;
-    const pl = S.P[pid];
-    if (bot.turn !== pid + ":" + pl.strokes) { bot = { turn: pid + ":" + pl.strokes, at: st.time, target: null }; continue; }
-    if (!pl.charging) {
-      if (st.time - bot.at < 400) continue;
-      // カップへ向く（少しだけ狙いをぶらす）
-      const cup = S.course.cupPos(), b = pl.ball.pos;
-      const a = Math.atan2(cup[2] - b[2], cup[0] - b[0]) + (Math.random() - 0.5) * 0.06;
-      st.players[pid].facing = [Math.cos(a), -0.3, Math.sin(a)];
-      ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
-      bot.pressAt = st.time;
-      continue;
-    }
-    if (st.time - bot.pressAt < 250) continue;
-    if (bot.target === null) {
-      const club = pl.charging.club;
-      const d = G("Golf.distToCup(Golf.view().P['" + pid + "'])");
-      const lie = G("Golf.lieOf(Golf.view().P['" + pid + "'])");
-      const lieDef = G("CFG.SURFACES[" + lie + "].lie");
-      const mul = club.putter ? 1 : club.id === "wedge" ? lieDef.wedgePower : lieDef.power;
-      // 必要パワーを二分探索
-      let lo = 0, hi = 1;
-      for (let i = 0; i < 20; i++) {
-        const m = (lo + hi) / 2;
-        const est = G("BallPhysics.estimate(CFG.CLUBS.find(c=>c.id==='" + club.id + "'), " + m + ").total") * mul * mul;
-        if (est < d * (club.putter ? 1.08 : 1)) lo = m; else hi = m;
+  // ---- 端末（interactable な BloxdBlock メッシュ）を右クリック → 待機部屋 ----
+  const termOf = (mode) => {
+    const title = G("CFG.ROOMS['" + mode + "'].title");
+    for (const id in st.meshes) if (st.meshes[id].type === "BloxdBlock" && st.meshes[id].name === title) return +id;
+    throw new Error("terminal not found: " + mode);
+  };
+  for (const mode of ["normal", "score", "battle"]) {
+    const t = termOf(mode);
+    if (!st.entitySettings[t] || st.entitySettings[t].interactable !== true) throw new Error("terminal not interactable: " + mode);
+  }
+  const groups = cfg.groups; // [{mode, pids:[...], stage?}]
+  for (const g of groups) for (const pid of g.pids) ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", termOf(g.mode));
+  step(20); // 部屋の建設待ち
+  for (const g of groups) {
+    for (const pid of g.pids) if (G("Hub.info('" + pid + "').where") !== g.mode) throw new Error(pid + " not in room " + g.mode);
+    if (g.stage) ctx.onPlayerChat(g.pids[0], "!stage " + g.stage);
+    // スタートパッドに乗る（先頭はパッド、残りは !join、最後に !start）
+    const c = G("CFG.ROOMS['" + g.mode + "'].center");
+    ctx.onBlockStandStart(g.pids[0], c[0], c[1], c[2] + 3, "Block of Gold");
+    for (let k = 1; k < g.pids.length; k++) ctx.onPlayerChat(g.pids[k], "!join");
+    if (g.mode !== "score") ctx.onPlayerChat(g.pids[0], "!start");
+  }
+  step(2);
+  for (const g of groups) if (!G("!!Core.get('" + g.mode + "')")) throw new Error("session not started: " + g.mode);
+
+  // ---- ボット ----
+  const bots = {};
+  for (const p of pids) bots[p] = { at: 0, target: null };
+  const SG = (mode, expr) => G("(() => { const s = Core.get('" + mode + "'); return " + expr + "; })()");
+  const stats = { shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0 };
+  const itemOrder = G("CFG.ITEMS.map(d => d.id)");
+  let itemK = 0, lastItemAt = 0, leftDone = false, retryDone = 0;
+  let ticks = 0;
+  const maxTicks = 20 * 60 * 60;
+
+  function botAct(mode, pid) {
+    const b = bots[pid];
+    const info = SG(mode, "(() => { const pl = s.P['" + pid + "']; if (!pl) return null; return { phase: s.phase, turn: s.turn, busy: !!s.data.busy, locked: !!s.data.locked, holed: pl.holed, moving: pl.ball.moving, shot: pl.shot.state, ball: pl.ball.pos, cup: s.course ? s.course.cupPos() : null, strokes: pl.strokes, hole: s.holeIdx }; })()");
+    if (!info || info.phase !== "play" || info.holed || info.moving) { b.at = st.time; b.target = null; return; }
+    if (mode === "normal" && (info.turn !== pid || info.busy)) { b.at = st.time; return; }
+    if (mode === "score" && info.locked) return;
+    const me = st.players[pid];
+    if (mode === "battle") {
+      // 自分のボールまで走る（7 ブロック/秒）
+      const dx = info.ball[0] - me.pos[0], dz = info.ball[2] - me.pos[2];
+      const d = Math.hypot(dx, dz);
+      if (d > 1.8) {
+        const sp = Math.min(d - 1.2, 0.35);
+        const nx = me.pos[0] + dx / d * sp, nz = me.pos[2] + dz / d * sp;
+        me.pos = [nx, SG(mode, "s.course.standY(" + nx + "," + nz + ")") + 0.02, nz];
+        stats.ran++;
+        b.at = st.time;
+        return;
       }
-      bot.target = Math.pow(Math.min(1, lo), 1 / (club.gaugeCurve || 1));
     }
-    const g = G("Golf._gaugeValue(Golf.view().P['" + pid + "'], " + (st.time - LAG) + ")");
-    if ((g.rising && g.value >= bot.target) || (!g.rising && g.value <= bot.target)) {
+    if (info.shot === "idle") {
+      if (st.time - b.at < 400) return;
+      const club = SG(mode, "Core.suggestClub(s, s.P['" + pid + "']).slot");
+      me.slot = club;
+      const a = Math.atan2(info.cup[2] - info.ball[2], info.cup[0] - info.ball[0]) + (Math.random() - 0.5) * 0.05;
+      me.facing = [Math.cos(a), -0.3, Math.sin(a)];
       ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
-      shots++;
+      b.at = st.time;
+      return;
+    }
+    if (info.shot === "aim") {
+      if (st.time - b.at < 300) return;
+      // ←/→ ボタンをタップして戻す（方向調整の動作確認）
+      if (Math.random() < 0.3) {
+        ctx.onPlayerPressedButton(pid, "aim_left"); ctx.onPlayerReleasedButton(pid, "aim_left");
+        ctx.onPlayerPressedButton(pid, "aim_right"); ctx.onPlayerReleasedButton(pid, "aim_right");
+        stats.aimTaps++;
+      }
+      const pred = SG(mode, "s.P['" + pid + "'].shot.pred");
+      if (!pred || !pred.carry) throw new Error("no prediction in aim");
+      stats.aims++;
+      ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
+      b.at = st.time; b.target = null;
+      return;
+    }
+    if (info.shot === "power") {
+      if (st.time - b.at < 250) return;
+      if (b.target === null) {
+        const club = SG(mode, "s.P['" + pid + "'].shot.club");
+        const d = SG(mode, "Core.distToCup(s, s.P['" + pid + "'])");
+        const lie = SG(mode, "Core.lieOf(s, s.P['" + pid + "'])");
+        const lieDef = SG(mode, "s.course.surfDef(" + lie + ").lie");
+        const mul = club.putter ? 1 : club.id === "wedge" ? lieDef.wedgePower : lieDef.power;
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 20; i++) {
+          const m = (lo + hi) / 2;
+          const est = G("BallPhysics.estimate(CFG.CLUBS.find(c=>c.id==='" + club.id + "'), " + m + ").total") * mul * mul;
+          if (est < d * (club.putter ? 1.08 : 1)) lo = m; else hi = m;
+        }
+        b.target = Math.pow(Math.min(1, lo), 1 / (club.gaugeCurve || 1));
+      }
+      const g = SG(mode, "Core.gaugeValue(s.P['" + pid + "'], " + (st.time - G("CFG.GAUGE.LAG_COMP_MS")) + ")");
+      if ((g.rising && g.value >= b.target) || (!g.rising && g.value <= b.target)) {
+        ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
+        stats.shots++;
+        b.at = st.time;
+      }
     }
   }
-  // 終了処理の残りを流す
-  step(40);
-  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|lobby built|Bloxd Golf)/.test(l));
-  const S = G("Golf.view()");
+
+  // バトル：一定間隔でアイテムを渡して使わせる（全 15 種を順番に）
+  function feedItem(g) {
+    if (st.time - lastItemAt < 1500) return;
+    const phase = SG("battle", "s.phase");
+    if (phase !== "play") return;
+    // 凍結・スタン中の人は使えない（正しい挙動）ので、使える人を探して渡す
+    const id = itemOrder[itemK % itemOrder.length];
+    // スワップは先頭だと使えない（正しい挙動）ので、後ろの人から探す
+    const cand = id === "swap" ? SG("battle", "MODES.battle.ranking(s).slice().reverse()").filter((p) => g.pids.indexOf(p) >= 0)
+      : g.pids.map((_, j) => g.pids[(itemK + j) % g.pids.length]);
+    let user = null;
+    for (let j = 0; j < cand.length && !user; j++) {
+      const p = cand[j];
+      const ok = SG("battle", "(() => { const pl = s.P['" + p + "']; return pl && !pl.holed && !pl.ball.moving && pl.shot.state === 'idle' && !BItems.blocked(s, pl); })()");
+      if (ok) user = p;
+    }
+    if (!user) return;
+    // 敵の方を向く（照準系アイテム用）
+    const other = g.pids.find((p) => p !== user && st.players[p]);
+    if (other) {
+      const a = st.players[user].pos, o = st.players[other].pos;
+      const d = Math.hypot(o[0] - a[0], o[2] - a[2]) || 1;
+      st.players[user].facing = [(o[0] - a[0]) / d, (o[1] - a[1]) / d * 0.5, (o[2] - a[2]) / d];
+    }
+    const had = SG("battle", "s.P['" + user + "'].items.filter(Boolean).length");
+    if (had >= 4) SG("battle", "(s.P['" + user + "'].items = [null,null,null,null], 0)");
+    G("BItems.give(Core.get('battle'), Core.get('battle').P['" + user + "'], '" + id + "')");
+    const k = SG("battle", "s.P['" + user + "'].items.indexOf('" + id + "')");
+    const slot = G("CFG.BATTLE.ITEM_SLOTS")[k];
+    st.players[user].slot = slot;
+    ctx.onPlayerSelectInventorySlot(user, slot);
+    st.time += 200; // AltAction の連打判定を避ける
+    ctx.onPlayerAltAction(user, 0, 0, 0, "Air", null);
+    const left = SG("battle", "s.P['" + user + "'].items.indexOf('" + id + "')");
+    if (left < 0) stats.itemsUsed[id] = (stats.itemsUsed[id] || 0) + 1;
+    st.players[user].slot = 0;
+    ctx.onPlayerSelectInventorySlot(user, 0);
+    lastItemAt = st.time;
+    itemK++;
+  }
+
+  while (ticks++ < maxTicks) {
+    step(1);
+    let anyActive = false;
+    for (const g of groups) {
+      const active = G("!!Core.get('" + g.mode + "')");
+      if (!active) continue;
+      anyActive = true;
+      const hole = SG(g.mode, "s.holeIdx");
+      (stats.holes[g.mode] = stats.holes[g.mode] || new Set()).add(hole);
+      // 途中退出
+      if (cfg.leaveAt && !leftDone && g.mode === cfg.leaveAt.mode && hole === cfg.leaveAt.hole && SG(g.mode, "s.phase") === "play") {
+        leftDone = true;
+        ctx.onPlayerLeave(cfg.leaveAt.pid);
+        mock.removePlayer(cfg.leaveAt.pid);
+        g.pids = g.pids.filter((p) => p !== cfg.leaveAt.pid);
+        continue;
+      }
+      // スコアアタック：ホール 2 で R キー、ホール 3 で 9 番スロットのリトライ
+      if (g.mode === "score") {
+        const pid = g.pids[0];
+        const sk = SG("score", "s.P['" + pid + "'].strokes");
+        if (hole === 1 && retryDone === 0 && sk === 1 && !SG("score", "s.P['" + pid + "'].ball.moving")) {
+          ctx.onPlayerPressedButton(pid, "retry");
+          if (SG("score", "s.P['" + pid + "'].strokes") !== 0) throw new Error("retry did not reset strokes");
+          retryDone = 1; stats.retries++;
+        } else if (hole === 2 && retryDone === 1 && sk === 1 && !SG("score", "s.P['" + pid + "'].ball.moving")) {
+          st.players[pid].slot = 8;
+          ctx.onPlayerSelectInventorySlot(pid, 8);
+          if (SG("score", "s.P['" + pid + "'].strokes") !== 0) throw new Error("slot retry did not reset strokes");
+          retryDone = 2; stats.retries++;
+        }
+      }
+      if (g.mode === "battle" && cfg.items) feedItem(g);
+      for (const pid of g.pids) if (st.players[pid]) botAct(g.mode, pid);
+    }
+    if (!anyActive) break;
+  }
+  step(60);
+  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|hub built|Bloxd Golf)/.test(l));
+  const activeLeft = groups.filter((g) => G("!!Core.get('" + g.mode + "')")).map((g) => g.mode);
+  const holes = {};
+  for (const k in stats.holes) holes[k] = stats.holes[k].size;
   return {
-    name: cfg.name, ticks, shots, holes: holesSeen.size, active: S.active,
-    meshesLeft: Object.keys(st.meshes).length, maxMeshes: st.maxMeshes, errors,
-    setBlocks: st.setBlockCount,
-    results: st.messages.filter((m) => /最終リザルト/.test(m[1])).map((m) => m[1]).slice(0, 1),
+    name: cfg.name, ticks, stats, holes, activeLeft,
+    meshesLeft: Object.keys(st.meshes).filter((id) => st.meshes[id].type !== "BloxdBlock").length,
+    maxMeshes: st.maxMeshes, errors, setBlocks: st.setBlockCount, impulses: st.impulses, db: st.db,
+    results: st.messages.filter((m) => /最終|結果（PAR/.test(m[1])).map((m) => m[1]).slice(0, 3),
     unknownCalls: Object.keys(st.calls).filter((k) => !(k in mock.impl)),
+    whereAfter: pids.filter((p) => st.players[p]).map((p) => p + ":" + G("Hub.info('" + p + "').where")),
   };
 }
 
 function runSmoke(code, opts) {
   opts = opts || {};
+  const sharedDb = {};
   const scenarios = [
-    { name: "solo", players: 1 },
-    { name: "3 players + leave", players: 3, leaveAt: [1, "p2"] },
-    { name: "small load radius", players: 2, loadRadius: 70 },
+    { name: "normal solo", players: 1, groups: [{ mode: "normal", pids: ["p1"] }], expect: { normal: 5 } },
+    { name: "normal 3p + leave", players: 3, groups: [{ mode: "normal", pids: ["p1", "p2", "p3"] }], leaveAt: { mode: "normal", hole: 1, pid: "p2" }, expect: { normal: 5 } },
+    { name: "score attack + retry", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
+      check: (r) => r.stats.retries === 2 && r.db.p1 && typeof r.db.p1.sa_best_total === "number" && typeof r.db.p1["sa_best_N1"] === "number" },
+    { name: "score attack (records persist)", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
+      check: (r) => r.db.p1.sa_plays === 2 },
+    { name: "battle 3p stage1 + all 15 items", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], items: true, expect: { battle: 5 },
+      check: (r) => Object.keys(r.stats.itemsUsed).length === 15 && r.stats.ran > 0 && r.impulses > 0 },
+    { name: "all 3 modes at once (5p)", players: 5, groups: [{ mode: "normal", pids: ["p1", "p2"] }, { mode: "battle", pids: ["p3", "p4"] }, { mode: "score", pids: ["p5"] }],
+      items: true, expect: { normal: 5, battle: 5, score: 5 } },
+    { name: "battle stage5 sky (void)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 5 }], expect: { battle: 1 } },
+    { name: "battle stage6 neon + small load radius", players: 2, loadRadius: 70, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 6 }], items: true, expect: { battle: 1 } },
   ];
   let ok = true;
   for (const sc of scenarios) {
     let r;
     try { r = scenario(code, sc); }
     catch (e) { console.error("✘ smoke[" + sc.name + "] crashed: " + e.stack); ok = false; continue; }
-    const pass = !r.active && r.holes === 5 && r.meshesLeft === 0 && r.errors.length === 0 && r.unknownCalls.length === 0;
-    console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] holes=" + r.holes + " shots=" + r.shots + " gameTime=" +
-      Math.round(r.ticks / 20) + "s meshesLeft=" + r.meshesLeft + " maxMeshes=" + r.maxMeshes + " setBlocks=" + r.setBlocks +
-      (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : ""));
+    let pass = !r.activeLeft.length && r.meshesLeft === 0 && r.errors.length === 0 && r.unknownCalls.length === 0;
+    for (const m in sc.expect) if (r.holes[m] !== sc.expect[m]) pass = false;
+    if (sc.check && !sc.check(r)) pass = false;
+    console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] holes=" + JSON.stringify(r.holes) + " shots=" + r.stats.shots +
+      " gameTime=" + Math.round(r.ticks / 20) + "s meshesLeft=" + r.meshesLeft + " maxMeshes=" + r.maxMeshes +
+      (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/15" : "") +
+      (r.stats.retries ? " retries=" + r.stats.retries : "") +
+      (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
+      (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
     if (opts.verbose || !pass) {
       for (const e of r.errors.slice(0, 10)) console.log("    error: " + e);
       for (const l of r.results) console.log("    " + l.split("\n").join("\n    "));
+      console.log("    after: " + r.whereAfter.join(" ") + (Object.keys(r.stats.itemsUsed).length ? " itemsUsed=" + JSON.stringify(r.stats.itemsUsed) : ""));
     }
     if (!pass) ok = false;
   }

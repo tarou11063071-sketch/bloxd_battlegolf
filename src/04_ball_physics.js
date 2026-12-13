@@ -8,7 +8,10 @@
 const BallPhysics = (() => {
   const P = CFG.PHYS;
 
-  function surfDef(code) { return CFG.SURFACES[code] || CFG.SURFACES[1]; }
+  function surfDef(code, course) {
+    if (course && course.surfDef) return course.surfDef(code);
+    return CFG.SURFACES[code] || CFG.SURFACES[1];
+  }
 
   // 新しいボール状態
   function create(pos) {
@@ -94,6 +97,18 @@ const BallPhysics = (() => {
     const topNew = effTop(course, ni);
     const groundNew = topNew + R;
 
+    // ---- カップマグネット（アイテム）：カップ周辺の転がるボールを強く引き寄せる ----
+    if (ball.magnet && ball.onGround && ni >= 0) {
+      const cp = course.cupPos();
+      const dx = nx - cp[0], dz = nz - cp[2];
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05) {
+        vel[0] -= dx / d * 9 * dt; vel[2] -= dz / d * 9 * dt;
+        const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
+        if (hs > 4) { vel[0] *= 4 / hs; vel[2] *= 4 / hs; }
+      }
+    }
+
     // ---- カップ判定 ----
     if (ni === course.cupIdx()) {
       const cp = course.cupPos();
@@ -147,7 +162,7 @@ const BallPhysics = (() => {
         ball.moving = false;
         return { type: "water" };
       } else {
-        const sd = surfDef(sNew);
+        const sd = surfDef(sNew, course);
         const vy = -vel[1];
         if (!ball.onGround) {
           // 着地
@@ -181,7 +196,7 @@ const BallPhysics = (() => {
       } else {
         ny = groundNew;
         vel[1] = 0;
-        const sd = surfDef(sNew);
+        const sd = surfDef(sNew, course);
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;
@@ -292,5 +307,36 @@ const BallPhysics = (() => {
     };
   }
 
-  return { create, launch, step, advance, estimate, shotOpts, simulateDistance };
+  // 外から力を加える（爆発・竜巻など）。止まっているボールも飛ぶ
+  function push(ball, v) {
+    if (!ball.moving) {
+      ball.t = 0; ball.bounces = 0; ball.curve = [0, 0]; ball.club = null; ball.lipCd = 0;
+      ball.carry = null; ball.startPos = ball.pos.slice(); ball.maxY = ball.pos[1];
+    }
+    ball.vel[0] += v[0]; ball.vel[1] += v[1]; ball.vel[2] += v[2];
+    if (v[1] > 0.5) { ball.onGround = false; ball.pos[1] += 0.05; }
+    ball.moving = true;
+  }
+
+  // 落下予測（曲がり・ランダムなし）。{ carry:[x,y,z], rest:[x,y,z], path:[[x,y,z]...], end:'stop'|'water'|'ob'|'cup' }
+  function predict(fromPos, dir, opts, course, wind) {
+    const b = create(fromPos);
+    const o = Object.assign({}, opts, { curveAccel: 0 });
+    launch(b, dir, o);
+    const path = [b.pos.slice()];
+    let carry = null, end = "stop", acc = 0;
+    for (let i = 0; i < 700 && b.moving; i++) {
+      const evs = advance(b, course, wind, 50);
+      acc += 50;
+      if (!b.onGround && acc >= 150) { acc = 0; path.push(b.pos.slice()); }
+      for (const e of evs) {
+        if (e.type === "land" && carry === null) carry = b.pos.slice();
+        if (e.type === "water" || e.type === "ob" || e.type === "cup") end = e.type;
+      }
+    }
+    path.push(b.pos.slice());
+    return { carry: carry || b.pos.slice(), rest: b.pos.slice(), path, end };
+  }
+
+  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict };
 })();

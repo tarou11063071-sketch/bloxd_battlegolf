@@ -9,9 +9,13 @@ const KNOWN_BLOCKS = new Set([
   "Air", "Dirt", "Grass Block", "Stone", "Stone Bricks", "Sand", "Water", "Glass",
   "Red Concrete", "Blue Concrete", "White Concrete", "Lime Concrete", "Green Concrete", "Yellow Concrete",
   "Lime Wool", "Green Wool", "White Wool", "Red Wool", "Block of Gold", "Oak Log", "Oak Leaves",
+  // テーマ用（砂漠・氷雪・溶岩・ネオン）
+  "Sandstone", "Snow", "Ice", "Lava", "Obsidian", "Gray Concrete", "Black Concrete", "Cyan Concrete",
+  "Magenta Concrete", "Purple Concrete", "Light Blue Concrete", "Spruce Log", "Gravel", "Cactus",
 ]);
 const KNOWN_ITEMS = new Set([
   "Diamond Sword", "Iron Sword", "Stone Sword", "Wood Sword", "Iron Pickaxe", "Stone Pickaxe", "Wood Pickaxe", "Stick",
+  "Iron Bar", "Snowball", "Bread",
 ]);
 
 function createMockApi(opts) {
@@ -20,7 +24,10 @@ function createMockApi(opts) {
     time: 1700000000000,
     blocks: new Map(),
     players: {},        // id -> { pos, name, slot, facing, opts:{}, items:{} }
-    meshes: {},         // id -> { type, opts, pos }
+    meshes: {},         // id -> { type, opts, pos, name }
+    db: opts.db || {},  // pid -> { key: value }（シナリオ間で共有すると永続化のテストになる）
+    impulses: 0,
+    entitySettings: {},
     meshSeq: 1000,
     maxMeshes: 0,
     logs: [],
@@ -112,14 +119,30 @@ function createMockApi(opts) {
       if (Object.keys(state.meshes).length >= 400) return null;
       if (!["Box", "BloxdBlock", "Person", "ParticleEmitter", "Leaderboard"].includes(type)) throw new Error("bad mesh type");
       const id = ++state.meshSeq;
-      state.meshes[id] = { type, opts: o, pos: [0, 0, 0] };
+      if (type === "BloxdBlock" && !KNOWN_BLOCKS.has(o.blockName)) throw new Error("bad blockName " + o.blockName);
+      state.meshes[id] = { type, opts: o, pos: [0, 0, 0], name };
       state.maxMeshes = Math.max(state.maxMeshes, Object.keys(state.meshes).length);
       return id;
     },
     deleteEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     deleteMeshEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     updateMeshEntity: () => undefined,
-    setTargetedPlayerSettingForEveryone: () => undefined,
+    setTargetedPlayerSettingForEveryone: (eId, k, v) => { (state.entitySettings[eId] = state.entitySettings[eId] || {})[k] = v; },
+    applyImpulse: (eId, x, y, z) => {
+      if (![x, y, z].every(Number.isFinite)) throw new Error("bad impulse");
+      if (!ent(eId)) throw new Error("no entity " + eId);
+      state.impulses++;
+    },
+    setVelocity: (eId, x, y, z) => {
+      if (![x, y, z].every(Number.isFinite)) throw new Error("bad velocity");
+      if (!ent(eId)) throw new Error("no entity " + eId);
+    },
+    setPlayerOpacity: (pid, o) => { if (!state.players[pid]) throw new Error("no player"); state.players[pid].opacity = o; },
+    getPlayerDbValue: (pid, key) => { const d = state.db[pid]; return d && key in d ? d[key] : null; },
+    setPlayerDbValue: (pid, key, v) => {
+      if (typeof v !== "string" && typeof v !== "number") throw new Error("db value must be string|number");
+      (state.db[pid] = state.db[pid] || {})[key] = v;
+    },
     setDirectionArrow: () => undefined,
     clearDirectionArrow: () => undefined,
     shakePlayerCamera: () => undefined,

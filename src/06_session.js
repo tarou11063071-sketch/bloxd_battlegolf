@@ -1,0 +1,773 @@
+// =====================================================================
+// 06_session.js  ―  共通セッションエンジン（全モード共通）
+//
+//  セッション = 1 つのモードの 1 ラウンド。モードごとに専用アリーナを持つので同時進行できる。
+//  ・ホール生成（設計図 → Builder）→ フライオーバー紹介 → プレイ → 次ホール → リザルト
+//  ・ショット操作（3 段階）
+//      ① 1 回目の押下：方向指定モード。マップ（見下ろし）視点 + 落下予測マーカー＆軌道を表示
+//                      ←/→ ボタン（またはマウス）で向きを調整、クラブ持ち替えで予測も更新
+//      ② 2 回目の押下：方向決定 → パワーゲージ開始（マーカーは現在のパワーでの落下点に追従）
+//      ③ 3 回目の押下：パワー決定 → ショット！
+//  ・ボール物理の進行、池/OB/カップイン/ギブアップの共通処理
+//  モード固有のルールは MODES[mode]（07〜09）が持つ。
+// =====================================================================
+
+const Coins = (() => {
+  const local = {};
+  function init(pid) {
+    local[pid] = local[pid] || 0;
+    const amt = A.quiet("getCurrencyAmount", pid, CFG.COIN_ID);
+    if (amt === null || amt === undefined) {
+      A.quiet("setCurrency", pid, CFG.COIN_ID, { amount: 0, icon: "coins", iconColour: "gold", persistent: true });
+    }
+  }
+  function add(pid, n) {
+    if (!n) return;
+    local[pid] = (local[pid] || 0) + n;
+    let ok = false;
+    if (A.has("giveCurrencyAmount")) { try { api.giveCurrencyAmount(pid, CFG.COIN_ID, n); ok = true; } catch (e) { ok = false; } }
+    if (!ok) { init(pid); A.quiet("giveCurrencyAmount", pid, CFG.COIN_ID, n); }
+  }
+  function get(pid) {
+    const a = A.quiet("getCurrencyAmount", pid, CFG.COIN_ID);
+    return typeof a === "number" ? a : (local[pid] || 0);
+  }
+  return { init, add, get };
+})();
+
+const MODES = {}; // 07_mode_normal / 08_mode_score / 09_mode_battle が登録する
+
+const Core = (() => {
+  const sessions = {};   // mode -> session
+  const byPlayer = {};   // pid -> session
+  let seq = 0;
+
+  const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
+  const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
+  const pname = (pid) => { const n = A.quiet("getEntityName", pid); return n ? String(n) : "Player"; };
+  const tag = (s, name) => "s" + s.id + ":" + name;
+
+  function sessionOf(pid) { return byPlayer[pid] || null; }
+  function get(mode) { return sessions[mode] || null; }
+  function all() { return Object.keys(sessions).map((k) => sessions[k]); }
+
+  // ---------------- クラブ配布 ----------------
+  function giveClubs(pid) {
+    for (const c of CFG.CLUBS) {
+      A.call("setItemSlot", pid, c.slot, Items.pick(c.items), 1, {
+        customDisplayName: (c.slot + 1) + ". " + c.name, customDescription: c.desc,
+      });
+    }
+  }
+  function clearExtraSlots(pid) { for (let k = 4; k <= 9; k++) A.quiet("setItemSlot", pid, k, "Air"); }
+
+  // メッシュの原点が中心か底面かの差を吸収
+  function meshY(centerY, height) { return CFG.MESH_ORIGIN_CENTER ? centerY : centerY - height / 2; }
+
+  // ---------------- 開始・終了 ----------------
+  function start(mode, pids, opts) {
+    if (sessions[mode]) return null;
+    const rules = MODES[mode];
+    const s = {
+      id: ++seq, mode, rules, arena: CFG.ARENAS[mode], builder: makeBuilder(CFG.ARENAS[mode]),
+      holes: rules.holes(opts || {}), holeIdx: 0, grid: null, course: null,
+      phase: "idle", phaseAt: 0, P: {}, order: pids.slice(), turn: null,
+      wind: [0, 0], windSpeed: 0, viewer: null, flagBlocks: [], buildMinEnd: 0, buildProgress: 0,
+      data: {}, opts: opts || {}, result: null,
+    };
+    if (!s.holes.length) return null;
+    sessions[mode] = s;
+    for (const pid of pids) {
+      byPlayer[pid] = s;
+      s.P[pid] = {
+        pid, name: pname(pid), strokes: 0, scores: [], holed: false, ball: BallPhysics.create([0, 0, 0]),
+        meshId: null, lastShotPos: null, shot: { state: "idle" }, coinsEarned: 0, lastScore: 0,
+        selectedSlot: 0, fx: {}, items: [], points: 0,
+      };
+      giveClubs(pid);
+      clearExtraSlots(pid);
+      Coins.init(pid);
+    }
+    if (rules.onStart) rules.onStart(s);
+    startHole(s, 0);
+    return s;
+  }
+
+  function end(s, silent) {
+    if (sessions[s.mode] !== s) return;
+    Timers.cancelGroup(tag(s, "turn"));
+    Timers.cancelGroup(tag(s, "hole"));
+    s.builder.cancel();
+    removeViewer(s);
+    clearHoleObjects(s);
+    MeshMgr.destroyPrefix("s" + s.id + ":");
+    if (s.rules.onEnd) guard("rules.onEnd", () => s.rules.onEnd(s));
+    delete sessions[s.mode];
+    const ids = A.quiet("getPlayerIds") || [];
+    for (const pid of Object.keys(s.P)) {
+      delete byPlayer[pid];
+      if (ids.indexOf(pid) >= 0) {
+        resetPlayerView(pid);
+        clearExtraSlots(pid);
+        Hub.sendToRoom(pid, s.mode);
+      }
+    }
+    s.phase = "ended";
+    if (!silent) UI.broadcastIn(Object.keys(s.P).filter((p) => ids.indexOf(p) >= 0), s.rules.title + " 終了。待機部屋に戻りました", "#aaddff");
+  }
+
+  function resetPlayerView(pid) {
+    A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
+    A.quiet("clearDirectionArrow", pid, null);
+    A.quiet("setClientOption", pid, "groundArrowPath", null);
+    UI.clearGauge(pid);
+  }
+
+  function clearHoleObjects(s) {
+    MeshMgr.destroyTag(tag(s, "hole"));
+    MeshMgr.destroyPrefix(tag(s, "ball:"));
+    MeshMgr.destroyPrefix(tag(s, "aim:"));
+    MeshMgr.destroyPrefix(tag(s, "fx"));
+    Timers.cancelGroup(tag(s, "fx"));
+    for (const b of s.flagBlocks) A.quiet("setBlock", b[0], b[1], b[2], "Air");
+    s.flagBlocks = [];
+    for (const pid in s.P) { s.P[pid].meshId = null; s.P[pid].shot = { state: "idle" }; }
+    if (s.rules.onClearHole) guard("rules.onClearHole", () => s.rules.onClearHole(s));
+  }
+
+  // ---------------- ホール開始（設計図 → 生成） ----------------
+  function startHole(s, i) {
+    Timers.cancelGroup(tag(s, "turn"));
+    clearHoleObjects(s);
+    s.holeIdx = i;
+    const design = s.holes[i];
+    let grid = null;
+    try { grid = CourseGen.compile(design); } catch (e) { Log.err("compile " + design.id, e); }
+    if (!grid) {
+      if (i + 1 < s.holes.length) return startHole(s, i + 1);
+      return s.rules.finish(s);
+    }
+    s.grid = grid;
+    s.course = Course(grid, s.arena);
+    const ws = U.round1(U.rand(grid.wind[0], grid.wind[1]));
+    const wa = Math.random() * Math.PI * 2;
+    s.windSpeed = ws;
+    s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
+    const tee = s.course.teePos();
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      pl.strokes = 0; pl.holed = false; pl.finishOrder = 0; pl.shot = { state: "idle" };
+      pl.ball = BallPhysics.create([tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]]);
+      pl.lastShotPos = pl.ball.pos.slice();
+    }
+    s.turn = null;
+    s.builder.start(grid);
+    s.phase = "build"; s.phaseAt = U.nowMs();
+    s.buildMinEnd = U.nowMs() + 1200;
+    const c = s.course.center();
+    placeViewer(s, c[0], c[2]);
+    for (const pid of s.order) UI.big(pid, "HOLE " + (i + 1) + " を生成中…", 1600, "#ffffff");
+  }
+
+  // 見学台（ガラス 3x3）：生成中にプレイヤーを置いてチャンクをロードさせる
+  function placeViewer(s, x, z) {
+    removeViewer(s);
+    const y = BuilderStatic.clearTop() + 4;
+    const bx = Math.floor(x), bz = Math.floor(z);
+    const blk = Blocks.get("viewer");
+    const cells = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      A.call("setBlock", bx + dx, y, bz + dz, blk);
+      cells.push([bx + dx, y, bz + dz]);
+    }
+    s.viewer = { x: bx, y, z: bz, cells, movedAt: U.nowMs() };
+    for (const pid of s.order) A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5);
+  }
+  function removeViewer(s) {
+    if (!s.viewer) return;
+    for (const c of s.viewer.cells) A.quiet("setBlock", c[0], c[1], c[2], "Air");
+    s.viewer = null;
+  }
+
+  function buildTick(s) {
+    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK);
+    if (!res.done) {
+      if (res.needViewerAt && s.viewer && U.nowMs() - s.viewer.movedAt > CFG.BUILD_RETRY_MS) placeViewer(s, res.needViewerAt[0], res.needViewerAt[1]);
+      s.buildProgress = res.progress;
+      return;
+    }
+    s.buildProgress = 1;
+    if (U.nowMs() < s.buildMinEnd) return;
+    onHoleBuilt(s);
+  }
+
+  function dirTo(a, b) {
+    const dx = b[0] - a[0], dz = b[2] - a[2];
+    const l = Math.sqrt(dx * dx + dz * dz) || 1;
+    return [dx / l, dz / l];
+  }
+
+  function onHoleBuilt(s) {
+    removeViewer(s);
+    const course = s.course;
+    const cup = course.cupPos();
+    // 旗：白いポール + 赤い旗（メッシュ）。失敗したらブロックで代用
+    const pole = MeshMgr.create(tag(s, "hole"), "Box", { width: 0.07, height: 2.6, depth: 0.07, diffuseColor: [1, 1, 1], emissiveColor: [0.5, 0.5, 0.5] },
+      [cup[0], meshY(cup[1] + 1.3, 2.6), cup[2]]);
+    const flag = MeshMgr.create(tag(s, "hole"), "Box", { width: 0.85, height: 0.55, depth: 0.04, diffuseColor: [1, 0.08, 0.08], emissiveColor: [0.75, 0, 0] },
+      [cup[0] + 0.46, meshY(cup[1] + 2.28, 0.55), cup[2]]);
+    if (pole === null || flag === null) {
+      if (pole !== null) MeshMgr.destroy(pole);
+      if (flag !== null) MeshMgr.destroy(flag);
+      const fx = Math.floor(cup[0]) + 1, fz = Math.floor(cup[2]), fy = Math.floor(cup[1]);
+      A.call("setBlock", fx, fy, fz, Blocks.get("poleBlk"));
+      A.call("setBlock", fx, fy + 1, fz, Blocks.get("poleBlk"));
+      A.call("setBlock", fx, fy + 2, fz, Blocks.get("flagBlk"));
+      s.flagBlocks = [[fx, fy, fz], [fx, fy + 1, fz], [fx, fy + 2, fz]];
+    }
+    for (const pid of s.order) spawnBallMesh(s, pid);
+    const tee = course.teePos();
+    const dir = dirTo(tee, cup);
+    const d = s.holes[s.holeIdx];
+    const distY = U.yards(U.hyp2(cup[0] - tee[0], cup[2] - tee[2]));
+    const themeName = course.theme.name ? "［" + course.theme.name + "］" : "";
+    s.order.forEach((pid, k) => {
+      const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
+      const px = tee[0] - dir[0] * 2.2 + dir[1] * off, pz = tee[2] - dir[1] * 2.2 - dir[0] * off;
+      A.call("setPosition", pid, px, course.standY(px, pz) + 0.05, pz);
+      A.quiet("setCameraDirection", pid, [dir[0], -0.2, dir[1]]);
+      const mid = [(tee[0] + cup[0]) / 2, CFG.BASE_Y + 26, (tee[2] + cup[2]) / 2];
+      A.quiet("setClientOption", pid, "gameCamera", {
+        mode: "path",
+        keyframes: [
+          { timeMs: 0, position: [cup[0] + dir[0] * 10, cup[1] + 9, cup[2] + dir[1] * 10], lookAt: cup },
+          { timeMs: Math.round(CFG.HOLE_INTRO_MS * 0.5), position: mid, lookAt: cup },
+          { timeMs: CFG.HOLE_INTRO_MS, position: [tee[0] - dir[0] * 6, tee[1] + 4, tee[2] - dir[1] * 6], lookAt: cup },
+        ],
+      });
+      UI.big(pid, "HOLE " + (s.holeIdx + 1) + "  PAR " + d.par, CFG.HOLE_INTRO_MS, "#ffffff");
+      UI.msg(pid, "⛳ " + themeName + "HOLE " + (s.holeIdx + 1) + "「" + d.name + "」 PAR " + d.par + " / " + distY + "y / 風 " + s.windSpeed + "m/s ― " + (d.desc || ""), "#ffffff");
+    });
+    if (s.rules.onHoleBuilt) s.rules.onHoleBuilt(s);
+    s.phase = "intro"; s.phaseAt = U.nowMs();
+    const sid = s.id;
+    Timers.after(CFG.HOLE_INTRO_MS + 150, () => {
+      if (sessions[s.mode] !== s || s.id !== sid || s.phase !== "intro") return;
+      for (const pid of s.order) A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 500 });
+      s.phase = "play"; s.phaseAt = U.nowMs();
+      s.rules.onPlay(s);
+    }, tag(s, "hole"));
+  }
+
+  // ---------------- ボール ----------------
+  function ballMeshPos(pl) { const p = pl.ball.pos; return [p[0], meshY(p[1], 0.2), p[2]]; }
+  function spawnBallMesh(s, pid) {
+    const pl = s.P[pid];
+    if (!pl) return;
+    MeshMgr.destroyTag(tag(s, "ball:" + pid));
+    pl.meshId = MeshMgr.create(tag(s, "ball:" + pid), "Box", {
+      width: 0.2, height: 0.2, depth: 0.2, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1],
+    }, ballMeshPos(pl), s.order.length > 1 ? pl.name : "");
+  }
+  function syncBallMesh(s, pl) { if (pl.meshId !== null) MeshMgr.move(pl.meshId, ballMeshPos(pl)); }
+
+  function distToCup(s, pl) {
+    const c = s.course.cupPos();
+    return U.hyp2(c[0] - pl.ball.pos[0], c[2] - pl.ball.pos[2]);
+  }
+  function lieOf(s, pl) {
+    const i = s.course.idx(pl.ball.pos[0], pl.ball.pos[2]);
+    return s.course.surf(i) || SURF.ROUGH;
+  }
+  function suggestClub(s, pl) {
+    const lie = lieOf(s, pl);
+    const d = distToCup(s, pl);
+    if (lie === SURF.GREEN) return clubById("putter");
+    if (lie === SURF.BUNKER) return clubById("wedge");
+    if (d <= 6 && lie === SURF.FAIRWAY) return clubById("putter");
+    if (d <= BallPhysics.estimate(clubById("wedge"), 1).total * 1.05) return clubById("wedge");
+    if (d <= BallPhysics.estimate(clubById("iron"), 1).total * 1.05 || lie === SURF.ROUGH) return clubById("iron");
+    return clubById("driver");
+  }
+
+  // ボールの後ろへ移動してカップを向く（ターン制モード用）
+  function teleportBehindBall(s, pid) {
+    const pl = s.P[pid];
+    const cup = s.course.cupPos();
+    const dir = dirTo(pl.ball.pos, cup);
+    const px = pl.ball.pos[0] - dir[0] * 1.6, pz = pl.ball.pos[2] - dir[1] * 1.6;
+    const py = Math.max(s.course.standY(px, pz), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
+    A.call("setPosition", pid, px, py, pz);
+    A.quiet("setCameraDirection", pid, [dir[0], -0.32, dir[1]]);
+    const club = suggestClub(s, pl);
+    A.quiet("setSelectedInventorySlotI", pid, club.slot);
+    pl.selectedSlot = club.slot;
+    showCupGuides(s, pid);
+  }
+  function showCupGuides(s, pid) {
+    const pl = s.P[pid];
+    const cup = s.course.cupPos();
+    A.quiet("setDirectionArrow", pid, "cup", [cup[0], cup[1] + 0.5, cup[2]], "カップ", true, { color: "#ff5555" });
+    if (lieOf(s, pl) === SURF.GREEN) A.quiet("setClientOption", pid, "groundArrowPath", { target: [cup[0], cup[1], cup[2]], colour: "#ffffff" });
+    else A.quiet("setClientOption", pid, "groundArrowPath", null);
+  }
+
+  function currentSlot(pid) {
+    const s = A.quiet("getSelectedInventorySlotI", pid);
+    if (typeof s === "number") return s;
+    const ss = byPlayer[pid];
+    return ss && ss.P[pid] ? ss.P[pid].selectedSlot : 0;
+  }
+
+  // ---------------- ショット操作（方向 → パワー → ショット） ----------------
+  function facingDir(pid) {
+    const fi = A.quiet("getPlayerFacingInfo", pid);
+    if (fi && fi.dir) {
+      const l = U.hyp2(fi.dir[0], fi.dir[2]);
+      if (l > 0.05) return [fi.dir[0] / l, fi.dir[2] / l];
+    }
+    return null;
+  }
+  function rotate(dir, deg) {
+    const a = deg * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+    // 右方向 = (dz, -dx)（+z 前方で右が +x の座標系）
+    return [dir[0] * c + dir[1] * sn, dir[1] * c - dir[0] * sn];
+  }
+  const heading = (dir) => Math.atan2(dir[0], dir[1]) * 180 / Math.PI;
+
+  function press(s, pid) {
+    const pl = s.P[pid];
+    if (!pl || s.phase !== "play") return;
+    if (s.rules.onPressItem && s.rules.onPressItem(s, pl)) return; // アイテムスロット選択中ならアイテム使用
+    if (pl.ball.moving || pl.holed) return;
+    const st = pl.shot.state;
+    if (st === "idle") {
+      const ok = s.rules.canShoot(s, pl);
+      if (ok !== true) { UI.flyingThrottled(pid, ok || "今は打てません"); return; }
+      enterAim(s, pl);
+    } else if (st === "aim") {
+      enterPower(s, pl);
+    } else if (st === "power") {
+      const g = gaugeValue(pl);
+      fire(s, pl, g.value, g.rising);
+    }
+  }
+
+  function shotClub(pid, pl, s) { return clubBySlot(currentSlot(pid)) || suggestClub(s, pl); }
+
+  function enterAim(s, pl) {
+    const pid = pl.pid;
+    const club = shotClub(pid, pl, s);
+    const dir = facingDir(pid) || dirTo(pl.ball.pos, s.course.cupPos());
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
+    const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
+    const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
+    pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
+    updatePrediction(s, pl, 1);
+    updateMapCamera(s, pl, true);
+    Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
+    UI.msg(pid, "🎯 方向指定：←/→ ボタン（またはマウス）で向き調整・1〜4 でクラブ変更 → もう一度押してパワーへ（X でキャンセル）", "#ffffaa");
+  }
+
+  function enterPower(s, pl) {
+    const pid = pl.pid;
+    const sh = pl.shot;
+    const ok = s.rules.canShoot(s, pl); // 方向指定中に離れた・スタンした等
+    if (ok !== true) { cancelShot(s, pl, ok || "今は打てません"); return; }
+    const club = shotClub(pid, pl, s);
+    sh.club = club;
+    sh.state = "power";
+    sh.start = U.nowMs();
+    sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
+    sh.predAt = 0;
+    // 打つ方向を後ろから見るカメラ
+    const b = pl.ball.pos, d = sh.dir;
+    const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 20, b[1], b[2] + d[1] * 20];
+    A.quiet("setClientOption", pid, "gameCamera", {
+      mode: "fixed", position: [b[0] - d[0] * 5, b[1] + 2.6, b[2] - d[1] * 5], lookAt: [look[0], look[1], look[2]], blendInMs: 350,
+    });
+    Fx.sound(pid, CFG.SFX.turn, 0.4, 1.7);
+  }
+
+  function cancelShot(s, pl, msg) {
+    if (pl.shot.state === "idle") return;
+    MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
+    pl.shot = { state: "idle" };
+    UI.clearGauge(pl.pid);
+    A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
+    if (msg) UI.flying(pl.pid, msg);
+  }
+
+  // ゲージ：0→1→0 を往復。at 未指定（決定時）はラグ補正込み
+  function gaugeValue(pl, at) {
+    const sh = pl.shot;
+    const t = Math.max(0, ((at || U.nowMs()) - sh.start - (at ? 0 : CFG.GAUGE.LAG_COMP_MS)) / sh.gaugeMs);
+    const u = t % 2;
+    return { value: u <= 1 ? u : 2 - u, rising: u <= 1 };
+  }
+
+  function lieMul(s, pl, club) {
+    const lieDef = s.course.surfDef(lieOf(s, pl)).lie;
+    return club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
+  }
+
+  function shotOptsFor(s, pl, club, gaugeVal) {
+    const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
+    let opts = BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0);
+    if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, true) || opts;
+    return opts;
+  }
+
+  function updatePrediction(s, pl, gaugeVal) {
+    const sh = pl.shot;
+    const opts = shotOptsFor(s, pl, sh.club, gaugeVal);
+    sh.pred = BallPhysics.predict(pl.ball.pos, sh.dir, opts, s.course, s.wind);
+    sh.predAt = U.nowMs();
+    const c = sh.pred.carry, r = sh.pred.rest;
+    MeshMgr.move(sh.marker, [c[0], meshY(c[1] + 0.06, 0.12), c[2]]);
+    MeshMgr.move(sh.restMarker, [r[0], meshY(r[1] + 0.05, 0.1), r[2]]);
+  }
+
+  function updateMapCamera(s, pl, force) {
+    const sh = pl.shot;
+    const hd = heading(sh.dir);
+    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 2 && U.nowMs() - sh.camAt < 1000) return;
+    if (!force && U.nowMs() - sh.camAt < 180) return;
+    sh.camAt = U.nowMs(); sh.camHeading = hd;
+    const b = pl.ball.pos, cup = s.course.cupPos();
+    const targets = [[b[0], b[1], b[2]], [cup[0], cup[1], cup[2]]];
+    if (sh.pred) { targets.push(sh.pred.carry.slice()); targets.push(sh.pred.rest.slice()); }
+    A.quiet("setClientOption", pl.pid, "gameCamera", {
+      mode: "frame", targets, viewElevation: CFG.AIM.MAP_ELEVATION, viewHeading: hd,
+      padding: 4, closestDistance: 14, furthestDistance: 160, blendInMs: force ? 350 : 150,
+    });
+  }
+
+  function aimTick(s, pl, ms) {
+    const sh = pl.shot;
+    let changed = false;
+    if (sh.rot) { sh.dir = rotate(sh.dir, sh.rot * CFG.AIM.ROT_DEG_PER_SEC * ms / 1000); changed = true; }
+    if (CFG.AIM.MOUSE_FOLLOW) {
+      const f = facingDir(pl.pid);
+      if (f && sh.yaw) {
+        const delta = (heading(f) - heading(sh.yaw) + 540) % 360 - 180;
+        if (Math.abs(delta) > 0.4) { sh.dir = rotate(sh.dir, delta); changed = true; }
+      }
+      if (f) sh.yaw = f;
+    }
+    const club = shotClub(pl.pid, pl, s);
+    if (club.id !== sh.club.id) { sh.club = club; changed = true; }
+    const now = U.nowMs();
+    if ((changed || sh.dirty) && now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { sh.dirty = false; updatePrediction(s, pl, 1); updateMapCamera(s, pl, false); }
+    else if (changed) sh.dirty = true;
+    if (sh.pred && now - sh.dotAt >= CFG.AIM.PATH_DOT_INTERVAL_MS) {
+      sh.dotAt = now;
+      const p = sh.pred.path;
+      const step = Math.max(1, Math.ceil(p.length / 14));
+      for (let k = 0; k < p.length; k += step) Fx.dot(p[k], [255, 240, 120], 0.45);
+    }
+  }
+
+  function powerTick(s, pl) {
+    const sh = pl.shot;
+    const club = shotClub(pl.pid, pl, s);
+    if (club.id !== sh.club.id) { // パワー中に持ち替え → 方向指定に戻る
+      sh.state = "aim"; sh.club = club; sh.dirty = true; UI.clearGauge(pl.pid); updateMapCamera(s, pl, true);
+      UI.flying(pl.pid, "クラブ変更：方向指定に戻ります");
+      return;
+    }
+    const g = gaugeValue(pl, U.nowMs());
+    const opts = shotOptsFor(s, pl, club, g.value);
+    const est = BallPhysics.estimate(club, Math.pow(g.value, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(U.clamp(Math.pow(g.value, club.gaugeCurve || 1), 0.02, 1))), 2);
+    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est));
+    if (U.nowMs() - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) updatePrediction(s, pl, g.value);
+  }
+
+  function fire(s, pl, gaugeVal, rising) {
+    const pid = pl.pid;
+    const sh = pl.shot;
+    const club = sh.club;
+    const dir0 = sh.dir;
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    pl.shot = { state: "idle" };
+    UI.clearGauge(pid);
+    gaugeVal = U.clamp(gaugeVal, 0, 1);
+    const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
+    const lie = lieOf(s, pl);
+    const lieDef = s.course.surfDef(lie).lie;
+    let powerMul = lieMul(s, pl, club);
+    const G = CFG.GAUGE;
+    const just = !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
+    if (just) powerMul *= G.JUST_BONUS;
+    let dir = dir0, angleErr = 0, curve = 0;
+    if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
+    else if (!just) {
+      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
+      curve = U.randn() * disp * club.curveMax;
+      angleErr = U.randn() * disp * 0.035;
+    }
+    if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
+    pl.lastShotPos = pl.ball.pos.slice();
+    pl.strokes++;
+    let opts = BallPhysics.shotOpts(club, power, powerMul, curve);
+    if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
+    BallPhysics.launch(pl.ball, dir, opts);
+    pl.ball.blasted = false;
+    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null };
+    const p = pl.lastShotPos;
+    if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
+    Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
+    if (just) {
+      Fx.niceShot(p);
+      Fx.sound(pid, CFG.SFX.nice, 0.8, 1.2);
+      for (const id of s.order) UI.big(id, id === pid ? "ナイスショット！" : pl.name + " ナイスショット！", 1400, "#ffd84a");
+      A.quiet("shakePlayerCamera", pid, 0.25, 200);
+    } else if (!club.putter && Math.abs(curve) > club.curveMax * 0.45) {
+      UI.flying(pid, curve > 0 ? "フック！（左へ曲がる）" : "スライス！（右へ曲がる）");
+    }
+    if (!club.putter && pl.meshId !== null) {
+      A.quiet("setClientOption", pid, "gameCamera", {
+        mode: "follow", target: pl.meshId, offset: [-dir[0] * 6.5, 2.8, -dir[1] * 6.5], avoidTerrain: true, blendInMs: 250,
+      });
+    } else A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 300 });
+    A.quiet("clearDirectionArrow", pid, "cup");
+    A.quiet("setClientOption", pid, "groundArrowPath", null);
+    if (s.rules.onShot) s.rules.onShot(s, pl);
+  }
+
+  // ---------------- ボール進行 ----------------
+  function ballTick(s, pl, ms) {
+    const ball = pl.ball;
+    ball.magnet = !!(s.rules.ballMagnet && s.rules.ballMagnet(s, pl));
+    const evs = BallPhysics.advance(ball, s.course, s.wind, ms);
+    syncBallMesh(s, pl);
+    if (!ball.onGround && ball.moving) Fx.trail(ball.pos);
+    for (const ev of evs) {
+      if (ev.type === "land" && ev.first) {
+        if (ev.surf === SURF.BUNKER) Fx.sandPuff(ball.pos);
+        else if (ev.impact > 6) Fx.turfPuff(ball.pos);
+        if (!ball.blasted && pl.lastShot && !pl.lastShot.club.putter && ball.carry !== null && ball.bounces <= 1) UI.flying(pl.pid, "キャリー " + U.yards(ball.carry) + "y", 900);
+        if (s.rules.onLand) s.rules.onLand(s, pl, ev);
+      } else if (ev.type === "wall") {
+        Fx.sound(null, CFG.SFX.land, 0.5, 0.8, ball.pos, 30);
+      } else if (ev.type === "leaf") {
+        UI.flying(pl.pid, "木に当たった！");
+      } else if (ev.type === "lip") {
+        for (const id of s.order) UI.flying(id, "カップに蹴られた！");
+      } else if (ev.type === "stop" || ev.type === "water" || ev.type === "ob" || ev.type === "cup") {
+        if (ball.blasted && ev.type !== "cup") resolveBlast(s, pl, ev);
+        else resolveShot(s, pl, ev);
+        return;
+      }
+    }
+  }
+
+  // アイテムで飛ばされたボール：池・OB なら罰なしで元の位置へ
+  function resolveBlast(s, pl, ev) {
+    pl.ball.blasted = false;
+    if (ev.type === "water" || ev.type === "ob") {
+      if (ev.type === "water") Fx.splash(pl.ball.pos);
+      const back = pl.ball.preBlastPos || pl.lastShotPos;
+      pl.ball = BallPhysics.create(back);
+      syncBallMesh(s, pl);
+      UI.flying(pl.pid, "ボールが吹き飛ばされたので元の位置へ戻しました");
+    } else {
+      UI.flying(pl.pid, "ボールが吹き飛ばされた！");
+    }
+    if (s.rules.onBallMoved) s.rules.onBallMoved(s, pl);
+  }
+
+  function scoreLabel(strokes, par) {
+    if (strokes === 1) return { t: "ホールインワン!!", c: "#ff66ff", coin: CFG.COINS.HIO };
+    const d = strokes - par;
+    if (d <= -3) return { t: "アルバトロス!!", c: "#ff66ff", coin: CFG.COINS.ALBATROSS };
+    if (d === -2) return { t: "イーグル！", c: "#ffaa00", coin: CFG.COINS.EAGLE };
+    if (d === -1) return { t: "バーディー！", c: "#55ddff", coin: CFG.COINS.BIRDIE };
+    if (d === 0) return { t: "パー", c: "#88ff88", coin: CFG.COINS.PAR };
+    if (d === 1) return { t: "ボギー", c: "#dddddd", coin: CFG.COINS.BOGEY };
+    if (d === 2) return { t: "ダブルボギー", c: "#bbbbbb", coin: 0 };
+    if (d === 3) return { t: "トリプルボギー", c: "#999999", coin: 0 };
+    return { t: "+" + d, c: "#999999", coin: 0 };
+  }
+
+  function resolveShot(s, pl, ev) {
+    const pid = pl.pid;
+    const sid = s.id;
+    const alive = () => sessions[s.mode] === s && s.id === sid;
+    Timers.after(900, () => { if (alive() && pl.shot.state === "idle") A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 450 }); }, tag(s, "turn"));
+    const par = s.holes[s.holeIdx].par;
+    if (ev.type === "water" || ev.type === "ob") {
+      if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
+      pl.strokes++;
+      const label = ev.type === "water" ? s.course.hazardName() + "ポチャ！" : "OB！";
+      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, "#66aaff");
+      UI.msg(pid, label + " 1 打罰。直前の位置から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
+      const back = pl.lastShotPos;
+      s.rules.onShotEnd(s, pl, "penalty-pending");
+      Timers.after(700, () => {
+        if (!alive()) return;
+        pl.ball = BallPhysics.create(back);
+        syncBallMesh(s, pl);
+        if (!checkGiveUp(s, pl)) s.rules.onShotEnd(s, pl, "penalty");
+      }, tag(s, "turn"));
+      return;
+    }
+    if (ev.type === "cup") {
+      syncBallMesh(s, pl);
+      holeOut(s, pl, pl.strokes, ev.dunk);
+      return;
+    }
+    syncBallMesh(s, pl);
+    if (checkGiveUp(s, pl)) return;
+    const lie = lieOf(s, pl);
+    const left = U.yards(distToCup(s, pl));
+    const moved = pl.lastShot ? U.yards(U.hyp2(pl.ball.pos[0] - pl.lastShot.start[0], pl.ball.pos[2] - pl.lastShot.start[2])) : 0;
+    UI.msg(pid, "● " + moved + "y 飛んで " + CFG.SURFACES[lie].name + " へ。残り " + left + "y", "#dddddd");
+    if (lie === SURF.BUNKER) UI.flying(pid, "バンカー… ウェッジで脱出！");
+    s.rules.onShotEnd(s, pl, "stop");
+  }
+
+  function holeOut(s, pl, strokes, dunk) {
+    const pid = pl.pid;
+    const par = s.holes[s.holeIdx].par;
+    pl.holed = true;
+    pl.lastScore = strokes;
+    pl.scores[s.holeIdx] = strokes;
+    const lab = scoreLabel(strokes, par);
+    const cup = s.course.cupPos();
+    Fx.fireworks(cup, strokes <= par - 1 ? 9 : 6);
+    Fx.sound(null, CFG.SFX.fanfare, 1, strokes < par ? 1.2 : 1, cup, 80);
+    for (const id of s.order) UI.big(id, (id === pid ? "カップイン！ " : pl.name + " ") + lab.t, 2200, lab.c);
+    UI.broadcastIn(s.order, "🏆 " + pl.name + " が " + strokes + " 打でカップイン（" + lab.t + "）" + (dunk ? " ダイレクトイン！" : ""), lab.c);
+    const coin = CFG.COINS.PER_HOLE + lab.coin;
+    Coins.add(pid, coin); pl.coinsEarned += coin;
+    UI.flying(pid, "+" + coin + " コイン", 1500);
+    cancelShot(s, pl);
+    A.quiet("clearDirectionArrow", pid, null);
+    const sid = s.id;
+    Timers.after(1400, () => { if (s.id === sid && sessions[s.mode] === s) { MeshMgr.destroyTag(tag(s, "ball:" + pid)); pl.meshId = null; } }, tag(s, "turn"));
+    s.rules.onShotEnd(s, pl, "cup", { dunk });
+  }
+
+  // 打数上限（パー + MAX_OVER_PAR）に達したらホールアウト扱い
+  function checkGiveUp(s, pl) {
+    const par = s.holes[s.holeIdx].par;
+    const cap = par + CFG.MAX_OVER_PAR;
+    if (pl.holed || pl.strokes < cap) return false;
+    pl.holed = true;
+    pl.gaveUp = true;
+    pl.lastScore = cap;
+    pl.scores[s.holeIdx] = cap;
+    UI.broadcastIn(s.order, "😵 " + pl.name + " はギブアップ（" + cap + " 打扱い）", "#bbbbbb");
+    Coins.add(pl.pid, CFG.COINS.PER_HOLE); pl.coinsEarned += CFG.COINS.PER_HOLE;
+    MeshMgr.destroyTag(tag(s, "ball:" + pl.pid)); pl.meshId = null;
+    cancelShot(s, pl);
+    s.rules.onShotEnd(s, pl, "giveup");
+    return true;
+  }
+
+  function totalStrokes(pl) { let t = 0; for (let i = 0; i < pl.scores.length; i++) t += pl.scores[i] || 0; return t; }
+  function totalToPar(s, pl) {
+    let t = 0;
+    for (let i = 0; i < pl.scores.length; i++) if (pl.scores[i]) t += pl.scores[i] - s.holes[i].par;
+    return t;
+  }
+
+  // 次のホール or リザルト
+  function nextHoleOrFinish(s) {
+    const sid = s.id;
+    Timers.after(CFG.HOLE_END_DELAY_MS, () => {
+      if (sessions[s.mode] !== s || s.id !== sid) return;
+      if (s.holeIdx + 1 < s.holes.length) startHole(s, s.holeIdx + 1);
+      else s.rules.finish(s);
+    }, tag(s, "hole"));
+  }
+
+  // ---------------- 入力 ----------------
+  const lastAlt = {};
+  function onAltAction(pid) {
+    const now = U.nowMs();
+    const prev = lastAlt[pid] || 0;
+    lastAlt[pid] = now;
+    if (now - prev < CFG.GAUGE.PRESS_GAP_MS) return; // 長押しリピートは無視
+    const s = byPlayer[pid];
+    if (s) press(s, pid);
+  }
+  function onButton(pid, id, down) {
+    const s = byPlayer[pid];
+    if (!s) return;
+    const pl = s.P[pid];
+    if (!pl) return;
+    if (id === "aim_left" || id === "aim_right") {
+      const sgn = id === "aim_left" ? -1 : 1;
+      if (down) {
+        if (pl.shot.state === "aim") { pl.shot.dir = rotate(pl.shot.dir, sgn * CFG.AIM.TAP_DEG); pl.shot.rot = sgn; pl.shot.dirty = true; }
+      } else if (pl.shot.state === "aim" && pl.shot.rot === sgn) pl.shot.rot = 0;
+      return;
+    }
+    if (!down) return;
+    if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
+    if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
+  }
+  function onSelectSlot(pid, slot) {
+    const s = byPlayer[pid];
+    if (!s || !s.P[pid]) return;
+    s.P[pid].selectedSlot = slot;
+    if (s.rules.onSelectSlot) s.rules.onSelectSlot(s, s.P[pid], slot);
+  }
+
+  function leave(pid) {
+    delete lastAlt[pid];
+    const s = byPlayer[pid];
+    if (!s) return;
+    delete byPlayer[pid];
+    MeshMgr.destroyTag(tag(s, "ball:" + pid));
+    MeshMgr.destroyTag(tag(s, "aim:" + pid));
+    if (s.rules.onLeave) guard("rules.onLeave", () => s.rules.onLeave(s, pid));
+    delete s.P[pid];
+    s.order = s.order.filter((p) => p !== pid);
+    if (!s.order.length) { end(s, true); return; }
+    if (s.rules.afterLeave) s.rules.afterLeave(s, pid);
+  }
+
+  // 島から落ちた時の救出位置
+  function rescuePos(pid) {
+    const s = byPlayer[pid];
+    if (!s) return null;
+    if (s.phase === "build" && s.viewer) return [s.viewer.x + 0.5, s.viewer.y + 1.1, s.viewer.z + 0.5];
+    if (!s.course) return null;
+    const pl = s.P[pid];
+    const b = pl.holed ? s.course.cupPos() : pl.ball.pos;
+    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2]) + 0.1, b[2]];
+  }
+
+  // ---------------- tick ----------------
+  function tick(ms) {
+    for (const s of all()) {
+      guard("session " + s.mode, () => {
+        if (s.phase === "build") buildTick(s);
+        else if (s.phase === "play") {
+          for (const pid of s.order) {
+            const pl = s.P[pid];
+            if (!pl) continue;
+            if (pl.ball.moving) ballTick(s, pl, ms);
+            if (sessions[s.mode] !== s) return;
+            if (pl.shot.state === "aim") aimTick(s, pl, ms);
+            else if (pl.shot.state === "power") powerTick(s, pl);
+          }
+        }
+        if (sessions[s.mode] === s && s.rules.onTick) s.rules.onTick(s, ms);
+      });
+    }
+  }
+
+  return {
+    start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
+    sessionOf, get, all, tag, pname, giveClubs, clearExtraSlots,
+    startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
+    teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
+    distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
+    scoreLabel, totalStrokes, totalToPar,
+  };
+})();
