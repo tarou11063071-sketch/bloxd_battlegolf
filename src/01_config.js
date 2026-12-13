@@ -4,7 +4,7 @@
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.2.0-step2",
+  VERSION: "0.2.1",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -23,12 +23,16 @@ const CFG = {
   MAX_HOLE_L: 230,
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
-  HUB: { center: [1200, 70, 860], radius: 11 },
+  HUB: { center: [1200, 70, 856], radius: 13 },
   ROOMS: {
-    normal: { center: [1160, 70, 905], radius: 7, title: "ゴルフ（ノーマル）", floor: "roomNormal", color: "#7cff6b" },
-    score:  { center: [1200, 70, 915], radius: 7, title: "スコアアタック",       floor: "roomScore",  color: "#66ccff" },
-    battle: { center: [1240, 70, 905], radius: 7, title: "バトルゴルフ",         floor: "roomBattle", color: "#ff7766" },
+    normal: { center: [1160, 70, 908], radius: 9, title: "ゴルフ（ノーマル）", floor: "roomNormal", trim: "trimNormal", color: "#7cff6b", rgb: [124, 255, 107] },
+    score:  { center: [1200, 70, 918], radius: 9, title: "スコアアタック",       floor: "roomScore",  trim: "trimScore",  color: "#66ccff", rgb: [102, 204, 255] },
+    battle: { center: [1240, 70, 908], radius: 9, title: "バトルゴルフ",         floor: "roomBattle", trim: "trimBattle", color: "#ff7766", rgb: [255, 119, 102] },
   },
+  WALL_HEIGHT: 7,          // ホーム・待機部屋を囲む見えない壁の高さ
+  // 旧バージョン（ステップ1）のロビー。見つけたら一度だけ片付ける
+  LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
+  ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
   // ---- 生成エンジン -------------------------------------------------
   BUILD_BUDGET_PER_TICK: 6000,   // 1tick あたりに設置する最大ブロック数（目安）
@@ -119,7 +123,7 @@ const CFG = {
   // ---- スコアアタック（1 人用） ----
   SCORE: {
     RETRY_SLOT: 8,         // ホットバー 9 番 = 即リトライ
-    RETRY_ITEMS: ["Clock", "Compass", "Iron Bar", "Stick"],
+    RETRY_ITEMS: ["Compass", "Iron Bar", "Stick"],
     DB: "sa_",             // setPlayerDbValue のキー接頭辞
   },
 
@@ -140,21 +144,21 @@ const CFG = {
   // tier: weak / mid / strong（後ろの順位ほど strong が出やすい重み付け抽選）
   // items: インベントリに表示する実在アイテム名の候補（無効なら次。最後は確実に存在する名前）
   ITEMS: [
-    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Firework Rocket", "Fireworks", "TNT", "Iron Bar"], desc: "向いた方向へ発射。着弾で爆発＆吹き飛ばし" },
-    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Note Block", "Bell", "Iron Bar"], desc: "周囲の敵のショットを妨害＆弾き飛ばす" },
-    { id: "mine",     name: "地雷",               tier: "mid",    items: ["Stone Pressure Plate", "Pressure Plate", "TNT", "Iron Bar"], desc: "足元に設置。踏んだ敵を空へ吹き飛ばす" },
-    { id: "cart",     name: "ゴルフカート",       tier: "mid",    items: ["Minecart", "Boat", "Iron Bar"], desc: "8 秒間超高速移動＋体当たりで吹き飛ばし" },
-    { id: "laser",    name: "軌道レーザー",       tier: "strong", items: ["Beacon", "End Rod", "Diamond", "Iron Bar"], desc: "狙った敵（いなければ 1 位）の頭上から極太レーザー" },
-    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Iron Boots", "Leather Boots", "Iron Bar"], desc: "10 秒間超ハイジャンプ" },
-    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Pistol", "Gun", "Bow", "Iron Bar"], desc: "遠距離の敵をスタン＆ノックバック" },
-    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coffee", "Cocoa Beans", "Bread", "Iron Bar"], desc: "12 秒間 移動速度＆パワー溜め速度 UP" },
-    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Snowball", "Ice", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬け" },
-    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Golden Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾爆発" },
-    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Feather", "String", "Iron Bar"], desc: "竜巻で敵とボールを吹き飛ばす" },
-    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Magnet", "Iron Ingot", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内のボールを自動吸引" },
-    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Glass", "Stone Bricks", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して足止め" },
-    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Ender Pearl", "Diamond", "Iron Bar"], desc: "1 位のプレイヤーと位置（ボールごと）を入れ替える" },
-    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Cobweb", "White Wool", "Iron Bar"], desc: "6 秒間 透明化＋全妨害無効" },
+    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Siege Core", "Iron Bar"], desc: "向いた方向へ発射。着弾で爆発＆吹き飛ばし" },
+    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Choir Bell", "Iron Bar"], desc: "周囲の敵のショットを妨害＆弾き飛ばす" },
+    { id: "mine",     name: "地雷",               tier: "mid",    items: ["Molten Cog", "Iron Bar"], desc: "足元に設置。踏んだ敵を空へ吹き飛ばす" },
+    { id: "cart",     name: "ゴルフカート",       tier: "mid",    items: ["Flywheel", "Iron Bar"], desc: "8 秒間超高速移動＋体当たりで吹き飛ばし" },
+    { id: "laser",    name: "軌道レーザー",       tier: "strong", items: ["Radiant Spark", "Iron Bar"], desc: "狙った敵（いなければ 1 位）の頭上から極太レーザー" },
+    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Leather", "Iron Bar"], desc: "10 秒間超ハイジャンプ" },
+    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Ammo", "Iron Bar"], desc: "遠距離の敵をスタン＆ノックバック" },
+    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coal", "Iron Bar"], desc: "12 秒間 移動速度＆パワー溜め速度 UP" },
+    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Frost Shard", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬け" },
+    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾爆発" },
+    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Cotton", "Iron Bar"], desc: "竜巻で敵とボールを吹き飛ばす" },
+    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Iron Fragment", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内のボールを自動吸引" },
+    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Moonstone", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して足止め" },
+    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Lunite", "Iron Bar"], desc: "1 位のプレイヤーと位置（ボールごと）を入れ替える" },
+    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Golem Eye", "Iron Bar"], desc: "6 秒間 透明化＋全妨害無効" },
   ],
   // 順位重み：r = 0（1 位）〜 1（最下位）
   ITEM_TIER_WEIGHT: {
@@ -183,11 +187,11 @@ const CFG = {
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
         leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Red Sand", "Sand"] } },
     ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
-      blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Snow Block", "White Concrete", "White Wool"],
-        ob: ["White Concrete", "White Wool"], tee: ["Packed Ice", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
-        bunker: ["Ice", "Packed Ice", "Light Blue Wool", "Sand"], trunk: ["Spruce Log", "Oak Log"], leaves: ["Spruce Leaves", "Oak Leaves", "White Wool"] } },
+      blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
+        ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
+        bunker: ["Ice", "Light Blue Wool", "Sand"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"] } },
     lava: { name: "溶岩", hazardName: "溶岩",
-      blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Netherrack", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
+      blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
         trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Obsidian", "Stone Bricks"] } },
     sky: { name: "空中島",
@@ -228,23 +232,40 @@ const CFG = {
     ob:      ["Green Wool", "Green Concrete", "Grass Block"],
     soil:    ["Dirt"],
     sandSoil:["Sand", "Dirt"],
-    trunk:   ["Oak Log", "Log", "Spruce Log", "Birch Log", "Stone Bricks", "Dirt"],
-    leaves:  ["Oak Leaves", "Leaves", "Spruce Leaves", "Green Wool", "Dirt"],
+    trunk:   ["Maple Log", "Pine Log", "Stone Bricks", "Dirt"],
+    leaves:  ["Maple Leaves", "Pine Leaves", "Green Wool", "Dirt"],
     wall:    ["Stone Bricks", "Stone", "Dirt"],
     stake:   ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
     teeMark: ["Red Concrete", "Red Wool", "Stone Bricks", "Dirt"],
     flagBlk: ["Red Concrete", "Red Wool", "Dirt"],
     poleBlk: ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
-    lobby:   ["Stone Bricks", "Stone", "Dirt"],
-    lobbyEdge:["White Concrete", "Stone Bricks", "Dirt"],
+    lobby:   ["Block of Quartz", "White Concrete", "Stone Bricks"],
+    lobbyEdge:["Block of Gold", "Yellow Concrete", "Stone Bricks"],
     startPad:["Block of Gold", "Yellow Concrete", "Red Concrete", "Dirt"],
     homePad: ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
     roomNormal:["Lime Concrete", "Lime Wool", "Stone Bricks"],
     roomScore: ["Light Blue Concrete", "Blue Concrete", "Stone Bricks"],
     roomBattle:["Red Concrete", "Red Wool", "Stone Bricks"],
-    termNormal:["Emerald Block", "Lime Concrete", "Block of Gold"],
-    termScore: ["Diamond Block", "Block of Diamond", "Light Blue Concrete", "Block of Gold"],
-    termBattle:["Redstone Block", "Block of Redstone", "Red Concrete", "Block of Gold"],
+    termNormal:["Block of Emerald", "Lime Concrete", "Block of Gold"],
+    termScore: ["Block of Diamond", "Light Blue Concrete", "Block of Gold"],
+    termBattle:["Dark Red Brick", "Red Concrete", "Block of Gold"],
+    trimNormal:["Green Concrete", "Lime Wool", "Stone Bricks"],
+    trimScore: ["Blue Concrete", "Light Blue Concrete", "Stone Bricks"],
+    trimBattle:["Dark Red Brick", "Red Wool", "Stone Bricks"],
+    // ---- ホーム・待機部屋の装飾 ----
+    invisWall: ["Invisible Solid", "Glass"],            // 見えない壁（無ければガラス）
+    label:     ["Invisible Solid", "Glass"],            // 名札用メッシュの見た目
+    hubFloorA: ["Block of Quartz", "White Concrete", "Stone Bricks"],
+    hubFloorB: ["Smooth Stone", "Light Gray Concrete", "Stone"],
+    hubBase:   ["Stone Bricks", "Stone", "Dirt"],
+    goldTrim:  ["Block of Gold", "Golden Decoration", "Yellow Concrete"],
+    pillar:    ["Chiseled Block of Quartz", "Block of Quartz", "White Concrete"],
+    lamp:      ["Dim Lamp On", "Block of Gold"],
+    path:      ["Red Concrete", "Red Wool"],
+    planter:   ["Grass Block", "Green Wool", "Dirt"],
+    flowerA:   ["Red Tulip", "Daisy"],
+    flowerB:   ["Daisy", "White Tulip", "Red Tulip"],
+    putting:   ["Lime Concrete", "Lime Wool", "Grass Block"],
     barrier: ["Glass", "Ice", "Stone Bricks", "Dirt"],
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
   },

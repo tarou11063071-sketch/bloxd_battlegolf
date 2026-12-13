@@ -266,7 +266,9 @@ const BuilderStatic = {
 // アリーナごとに 1 つ作る
 function makeBuilder(arena) {
   let job = null;
-  let lastExtent = null; // 前回生成した範囲 [W, L]（次の生成時に残骸を消すため）
+  // 前回生成した範囲 [W, L]（次の生成時に残骸を消すため）。
+  // 起動直後は「前回の実行（再起動前）が何を残したか分からない」ので最大サイズ全体を掃除対象にする
+  let lastExtent = [CFG.MAX_HOLE_W, CFG.MAX_HOLE_L];
 
   function floorY() { return CFG.BASE_Y - CFG.FLOOR_DEPTH - 1; }
   function clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; }
@@ -379,7 +381,11 @@ function makeBuilder(arena) {
     }
     const remaining = (job.total - job.next) + job.deferred.length;
     const progress = 1 - remaining / job.total;
-    if (remaining === 0) { job.done = true; return { done: true, progress: 1 }; }
+    if (remaining === 0) {
+      job.done = true;
+      if (job.clearing) lastExtent = [0, 0];
+      return { done: true, progress: 1 };
+    }
     const res = { done: false, progress };
     // 未ロード列が残り続けている → 視点（プレイヤー）をその付近へ移す提案
     if (job.deferred.length && job.next >= job.total && now - job.deferredSince > CFG.BUILD_RETRY_MS / 3) {
@@ -391,7 +397,13 @@ function makeBuilder(arena) {
     return res;
   }
 
+  // ラウンド終了後の片付け：前回の範囲をすべて Air に戻す（旗・ブロック・木の残骸を残さない）
+  function clear() {
+    start({ W: 0, L: 0, s: [], theme: "meadow" });
+    job.clearing = true;
+  }
   function busy() { return !!job && !job.done; }
+  function clearing() { return !!job && !!job.clearing && !job.done; }
   function cancel() { job = null; }
-  return { start, step, busy, cancel, floorY, clearTop };
+  return { start, step, busy, clear, clearing, cancel, floorY, clearTop };
 }

@@ -40,6 +40,8 @@ const MODES = {}; // 07_mode_normal / 08_mode_score / 09_mode_battle が登録�
 const Core = (() => {
   const sessions = {};   // mode -> session
   const byPlayer = {};   // pid -> session
+  const builders = {};   // mode -> アリーナ専用 Builder（セッションをまたいで使い回す：片付けの続きと前回範囲を覚えておく）
+  function builderOf(mode) { if (!builders[mode]) builders[mode] = makeBuilder(CFG.ARENAS[mode]); return builders[mode]; }
   let seq = 0;
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
@@ -69,7 +71,7 @@ const Core = (() => {
     if (sessions[mode]) return null;
     const rules = MODES[mode];
     const s = {
-      id: ++seq, mode, rules, arena: CFG.ARENAS[mode], builder: makeBuilder(CFG.ARENAS[mode]),
+      id: ++seq, mode, rules, arena: CFG.ARENAS[mode], builder: builderOf(mode),
       holes: rules.holes(opts || {}), holeIdx: 0, grid: null, course: null,
       phase: "idle", phaseAt: 0, P: {}, order: pids.slice(), turn: null,
       wind: [0, 0], windSpeed: 0, viewer: null, flagBlocks: [], buildMinEnd: 0, buildProgress: 0,
@@ -97,9 +99,9 @@ const Core = (() => {
     if (sessions[s.mode] !== s) return;
     Timers.cancelGroup(tag(s, "turn"));
     Timers.cancelGroup(tag(s, "hole"));
-    s.builder.cancel();
     removeViewer(s);
     clearHoleObjects(s);
+    s.builder.clear(); // コース（旗・木・地面）を片付けて、マップに何も残さない
     MeshMgr.destroyPrefix("s" + s.id + ":");
     if (s.rules.onEnd) guard("rules.onEnd", () => s.rules.onEnd(s));
     delete sessions[s.mode];
@@ -744,6 +746,11 @@ const Core = (() => {
 
   // ---------------- tick ----------------
   function tick(ms) {
+    // 片付け中のアリーナ（セッションなし）を少しずつ進める
+    for (const mode in builders) {
+      const b = builders[mode];
+      if (b.clearing() && !(sessions[mode] && sessions[mode].phase === "build")) guard("arenaClear " + mode, () => b.step(CFG.BUILD_BUDGET_PER_TICK));
+    }
     for (const s of all()) {
       guard("session " + s.mode, () => {
         if (s.phase === "build") buildTick(s);
@@ -764,7 +771,7 @@ const Core = (() => {
 
   return {
     start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
-    sessionOf, get, all, tag, pname, giveClubs, clearExtraSlots,
+    sessionOf, get, all, tag, builderOf, arenaBusy: (mode) => !!builders[mode] && builders[mode].busy(), pname, giveClubs, clearExtraSlots,
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
     teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
     distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,

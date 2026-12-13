@@ -23,51 +23,167 @@ const Hub = (() => {
 
   const HC = () => CFG.HUB.center;
   const RC = (mode) => CFG.ROOMS[mode].center;
-  function hubSpawn() { const c = HC(); return [c[0] + 0.5, c[1] + 1.1, c[2] - 5.5]; }
-  function roomSpawn(mode) { const c = RC(mode); return [c[0] + 0.5, c[1] + 1.1, c[2] - 1.5]; }
-  function startPad(mode) { const c = RC(mode); return [c[0], c[1], c[2] + 3]; }
-  function homePad(mode) { const c = RC(mode); return [c[0], c[1], c[2] - 5]; }
+  const TERM_DX = 6, TERM_DZ = 9;        // ホームの端末位置（中心からの相対）
+  function termPos(k) { const c = HC(); return [c[0] + (k - 1) * TERM_DX, c[1], c[2] + TERM_DZ]; }
+  function hubSpawn() { const c = HC(); return [c[0] + 0.5, c[1] + 1.1, c[2] - 9.5]; }
+  function roomSpawn(mode) { const c = RC(mode); return [c[0] + 0.5, c[1] + 1.1, c[2] - 2.5]; }
+  function startPad(mode) { const c = RC(mode); return [c[0], c[1], c[2] + 4]; }
+  function homePad(mode) { const c = RC(mode); return [c[0], c[1], c[2] - 6]; }
+  // バトル待機部屋のステージ選択パッド（左右 3 つずつ）
+  const STAGE_PAD_BLOCK = {
+    meadow: ["Lime Concrete", "Grass Block"], desert: ["Sandstone", "Sand"], ice: ["Light Blue Concrete", "Ice"],
+    lava: ["Magma", "Orange Concrete", "Red Concrete"], sky: ["White Concrete", "White Wool"], neon: ["Magenta Concrete", "Pink Concrete"],
+  };
+  function stagePadPos(k) { const c = RC("battle"); return [c[0] + (k < 3 ? -6 : 6), c[1], c[2] - 3 + (k % 3) * 3]; }
 
   // ---------------- 建設（チャンクがロードされてから） ----------------
   function loaded(c) {
     const b = A.quiet("getBlock", c[0], c[1], c[2]);
     return !(b === "Unloaded" || b === undefined || b === null);
   }
-  function disc(c, r, floor, edge) {
-    for (let dx = -r - 1; dx <= r + 1; dx++) for (let dz = -r - 1; dz <= r + 1; dz++) {
-      const d2 = dx * dx + dz * dz;
-      if (d2 > (r + 0.5) * (r + 0.5)) continue;
+  const B = (k) => Blocks.get(k);
+  function pickValid(list) { for (const n of list) if (Blocks.isValidName(n)) return n; return B("hubFloorA"); }
+  function set(x, y, z, blk) { api.setBlock(x, y, z, blk); }
+  function column(x, y1, z, y2, blk) { if (y2 >= y1) api.setBlockRect([x, y1, z], [x, y2, z], blk); }
+
+  // 浮島の土台 + 床（floorFn(dx,dz,d) がブロック名を返す） + 金の縁 + 見えない壁
+  function island(c, r, floorFn) {
+    const y = c[1], H = CFG.WALL_HEIGHT;
+    const base = B("hubBase"), edge = B("goldTrim"), wall = B("invisWall");
+    for (let dx = -r - 2; dx <= r + 2; dx++) for (let dz = -r - 2; dz <= r + 2; dz++) {
+      const d = Math.sqrt(dx * dx + dz * dz);
       const x = c[0] + dx, z = c[2] + dz;
-      api.setBlock(x, c[1] - 1, z, Blocks.get("soil"));
-      api.setBlock(x, c[1], z, d2 > (r - 0.7) * (r - 0.7) ? edge : floor);
-      api.setBlockRect([x, c[1] + 1, z], [x, c[1] + 6, z], "Air");
+      if (d <= r + 0.5) {
+        // 下に行くほど細くなる浮島の土台
+        const depth = d < r * 0.45 ? 4 : d < r * 0.75 ? 3 : 2;
+        column(x, y - depth, z, y - 1, base);
+        set(x, y, z, d > r - 0.7 ? edge : floorFn(dx, dz, d));
+        column(x, y + 1, z, y + H + 2, "Air");
+      } else if (d <= r + 1.6) {
+        // 見えない壁：床の外周を囲んで落ちないようにする
+        set(x, y, z, base);
+        column(x, y + 1, z, y + H, wall);
+      }
     }
   }
-  function pad(p, blk) { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) api.setBlock(p[0] + dx, p[1], p[2] + dz, blk); }
+  function pad(p, blk) { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) set(p[0] + dx, p[1], p[2] + dz, blk); }
+  // 柱 + てっぺんのランプ
+  function pillar(x, y, z, h, blk) { column(x, y + 1, z, y + h, blk || B("pillar")); set(x, y + h + 1, z, B("lamp")); }
+  // アーチ（2 本の柱 + まぐさ）
+  function arch(cx, y, z, half, h, pillarBlk, topBlk) {
+    column(cx - half, y + 1, z, y + h, pillarBlk);
+    column(cx + half, y + 1, z, y + h, pillarBlk);
+    for (let x = cx - half; x <= cx + half; x++) set(x, y + h + 1, z, topBlk);
+    set(cx, y + h + 2, z, B("lamp"));
+  }
+  // 花壇（外周に沿って）
+  function planters(c, r, step, offset, skip) {
+    for (let a = offset; a < 360 + offset; a += step) {
+      const rad = a * Math.PI / 180;
+      const dx = Math.round(Math.sin(rad) * (r - 1.6)), dz = Math.round(Math.cos(rad) * (r - 1.6));
+      if (skip && skip(dx, dz)) continue;
+      set(c[0] + dx, c[1], c[2] + dz, B("planter"));
+      set(c[0] + dx, c[1] + 1, c[2] + dz, (a / step) % 2 ? B("flowerA") : B("flowerB"));
+    }
+  }
+  function perimeterPillars(c, r, step, offset, skip) {
+    for (let a = offset; a < 360 + offset; a += step) {
+      const rad = a * Math.PI / 180;
+      const dx = Math.round(Math.sin(rad) * (r - 1.6)), dz = Math.round(Math.cos(rad) * (r - 1.6));
+      if (skip && skip(dx, dz)) continue;
+      pillar(c[0] + dx, c[1], c[2] + dz, 4);
+    }
+  }
+  // 浮かぶ名札（見えないブロックのメッシュ + 名前）
+  function label(pos, text) {
+    return MeshMgr.create("hub", "BloxdBlock", { blockName: B("label"), size: 0.2 }, pos, text);
+  }
+
+  const sparkles = []; // [pos, rgb] 定期的にキラキラさせる場所
 
   function buildHub() {
-    const c = HC();
-    disc(c, CFG.HUB.radius, Blocks.get("lobby"), Blocks.get("lobbyEdge"));
+    const c = HC(), r = CFG.HUB.radius, y = c[1];
+    const fa = B("hubFloorA"), fb = B("hubFloorB"), path = B("path"), green = B("putting");
+    island(c, r, (dx, dz, d) => {
+      if (d <= 3.6) return green;                                  // 中央のパッティンググリーン
+      if (Math.abs(dx) <= 1 && dz < -3) return path;               // 入口 → 中央のレッドカーペット
+      if (dz === 4 && Math.abs(dx) <= TERM_DX + 1) return path;     // 端末前の通路
+      return (dx + dz) % 2 === 0 ? fa : fb;                        // 市松模様
+    });
+    // 中央のモニュメント：巨大な旗とゴルフボール
+    column(c[0], y + 1, c[2], y + 7, B("pillar"));
+    for (let k = 1; k <= 3; k++) for (let h = 5; h <= 7; h++) set(c[0] + k, y + h, c[2], B("flagBlk"));
+    set(c[0], y + 8, c[2], B("goldTrim"));
+    MeshMgr.create("hub", "Box", { width: 1.2, height: 1.2, depth: 1.2, diffuseColor: [1, 1, 1], emissiveColor: [0.55, 0.55, 0.55] },
+      [c[0] - 1.5, y + (CFG.MESH_ORIGIN_CENTER ? 1.6 : 1), c[2] + 1.5], "");
+    label([c[0] + 0.5, y + 10, c[2] + 0.5], "⛳ " + CFG.TITLE + " ⛳");
+    label([c[0] + 0.5, y + 2.5, c[2] - 6.5], "↓ 奥の 3 つの端末を右クリック（E / タップ）でモード選択 ↓");
+    sparkles.push([[c[0] + 0.5, y + 9, c[2] + 0.5], [255, 216, 74]]);
+    // 端末：アーチ + 台座 + 回転ブロック + パッド
     MODE_ORDER.forEach((mode, k) => {
-      const x = c[0] + (k - 1) * 6, z = c[2] + 4;
-      const blk = Blocks.get(TERM_BLOCK[mode]);
-      api.setBlock(x, c[1] + 1, z, blk);           // 台座
-      pad([x, c[1], z - 2], blk);                   // 乗っても移動できるパッド
-      termPads[mode] = [x, c[1], z - 2];
-      const id = MeshMgr.create("hub", "BloxdBlock", { blockName: blk, size: 1.1, autoRotate: true },
-        [x + 0.5, c[1] + 3, z + 0.5], CFG.ROOMS[mode].title);
+      const t = termPos(k);
+      const blk = B(TERM_BLOCK[mode]);
+      arch(t[0], y, t[2], 2, 4, B(CFG.ROOMS[mode].trim), B("goldTrim"));
+      set(t[0], y + 1, t[2], blk);                         // 台座
+      pad([t[0], y, t[2] - 3], blk);                       // 乗っても移動できるパッド
+      termPads[mode] = [t[0], y, t[2] - 3];
+      const id = MeshMgr.create("hub", "BloxdBlock", { blockName: blk, size: 1.3, autoRotate: true },
+        [t[0] + 0.5, y + 3, t[2] + 0.5], CFG.ROOMS[mode].title);
       if (id !== null) {
         terminals[id] = mode;
         A.quiet("setTargetedPlayerSettingForEveryone", id, "interactable", true, true);
         A.quiet("setTargetedPlayerSettingForEveryone", id, "interactionPrompt", CFG.ROOMS[mode].title + " の待機部屋へ", true);
       }
+      sparkles.push([[t[0] + 0.5, y + 3, t[2] + 0.5], CFG.ROOMS[mode].rgb]);
     });
+    // 外周：柱（ランプ付き）と花壇。入口と端末の前は空ける
+    const skip = (dx, dz) => (dz > 2 && Math.abs(dx) <= TERM_DX + 3) || (dz < -3 && Math.abs(dx) <= 2);
+    perimeterPillars(c, r, 30, 15, skip);
+    planters(c, r, 30, 0, skip);
   }
+
   function buildRoom(mode) {
-    const R = CFG.ROOMS[mode];
-    disc(R.center, R.radius, Blocks.get(R.floor), Blocks.get("lobbyEdge"));
-    pad(startPad(mode), Blocks.get("startPad"));
-    pad(homePad(mode), Blocks.get("homePad"));
+    const R = CFG.ROOMS[mode], c = R.center, r = R.radius, y = c[1];
+    const floor = B(R.floor), fb = B("hubFloorB"), trim = B(R.trim);
+    island(c, r, (dx, dz, d) => {
+      if (d > r - 1.7) return trim;
+      if (Math.abs(dx) <= 1 && dz < 3 && dz > -5) return B("hubFloorA"); // 白い大理石の通路
+      return (dx + dz) % 2 === 0 ? floor : fb;
+    });
+    // スタート（金）とホーム（白）のパッド + アーチ
+    pad(startPad(mode), B("startPad"));
+    arch(c[0], y, c[2] + 6, 2, 3, B("goldTrim"), B("goldTrim"));
+    pad(homePad(mode), B("homePad"));
+    label([c[0] + 0.5, y + 2.2, c[2] + 4.5], mode === "score" ? "▶ START（乗るとすぐ開始）" : "▶ ENTRY（乗るとエントリー）");
+    label([c[0] + 0.5, y + 2.2, c[2] - 5.5], "🏠 HOME（ホームへ戻る）");
+    label([c[0] + 0.5, y + 7, c[2] + 0.5], "⛳ " + R.title + " 待機部屋");
+    sparkles.push([[startPad(mode)[0] + 0.5, y + 1.5, startPad(mode)[2] + 0.5], [255, 216, 74]]);
+    // ステージ選択（バトルのみ）
+    let skip = (dx, dz) => Math.abs(dx) <= 3 && (dz > 2 || dz < -4);
+    if (mode === "battle") {
+      BattleCourses.all().forEach((st, k) => {
+        const p = stagePadPos(k);
+        set(p[0], y, p[2], pickValid(STAGE_PAD_BLOCK[st.themeId] || ["White Concrete"]));
+        label([p[0] + 0.5, y + 1.8, p[2] + 0.5], "STAGE " + st.no + " " + st.theme + "（" + st.holes.length + "H）");
+      });
+      const sk0 = skip;
+      skip = (dx, dz) => sk0(dx, dz) || (Math.abs(Math.abs(dx) - 6) <= 1 && dz >= -4 && dz <= 4);
+    }
+    perimeterPillars(c, r, 90, 45, skip);   // 四隅（斜め）にランプ付きの柱
+    planters(c, r, 45, 22.5, skip);
+  }
+
+  // ステップ 1 の旧ロビー（[1036,70,960]）が残っていたら片付ける
+  let legacyDone = false;
+  function cleanLegacy() {
+    const L = CFG.LEGACY_LOBBY;
+    if (legacyDone || !L || !loaded(L.center)) return;
+    legacyDone = true;
+    const padBlk = A.quiet("getBlock", L.pad[0], L.pad[1], L.pad[2]);
+    if (padBlk !== B("startPad") && padBlk !== "Block of Gold") return; // 旧ロビーではない
+    const c = L.center, r = L.radius + 1;
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) column(c[0] + dx, c[1] - 1, c[2] + dz, c[1] + 7, "Air");
+    Log.info("legacy lobby removed");
   }
 
   function tryBuild() {
@@ -75,11 +191,35 @@ const Hub = (() => {
     for (const mode of MODE_ORDER) {
       if (!built[mode] && loaded(RC(mode))) guard("buildRoom " + mode, () => { buildRoom(mode); built[mode] = true; });
     }
+    guard("cleanLegacy", cleanLegacy);
     // 建設待ちだったプレイヤーを床の上へ置き直す
     for (const pid of Object.keys(pending)) {
       const dest = pending[pid];
       if (built[dest]) { delete pending[pid]; teleport(pid, dest); }
     }
+  }
+
+  let sparkAcc = 0;
+  function sparkleTick(ms) {
+    sparkAcc += ms;
+    if (sparkAcc < 900) return;
+    sparkAcc = 0;
+    for (const sp of sparkles) {
+      const p = sp[0], c = sp[1];
+      Fx.particles({ texture: "glint", pos1: [p[0] - 0.8, p[1] - 0.5, p[2] - 0.8], pos2: [p[0] + 0.8, p[1] + 0.8, p[2] + 0.8],
+        life0: 0.6, life1: 1.2, pow0: 0.2, pow1: 0.6, size0: 0.15, size1: 0.3, gravity: [0, 0.6, 0], count: 6, blend: 0, hideDist: 60,
+        colors: [{ timeFraction: 0, minColor: [c[0], c[1], c[2], 1], maxColor: [255, 255, 255, 1] }, { timeFraction: 1, minColor: [c[0], c[1], c[2], 0], maxColor: [255, 255, 255, 0] }] });
+    }
+  }
+
+  // 管理外メッシュの掃除範囲（ホーム・待機部屋・旧ロビー）
+  function regions() {
+    const out = [];
+    const box = (c, r) => [[c[0] - r - 3, c[1] - 8, c[2] - r - 3], [c[0] + r + 3, c[1] + 16, c[2] + r + 3]];
+    out.push(box(HC(), CFG.HUB.radius));
+    for (const m in CFG.ROOMS) out.push(box(RC(m), CFG.ROOMS[m].radius));
+    if (CFG.LEGACY_LOBBY) out.push(box(CFG.LEGACY_LOBBY.center, CFG.LEGACY_LOBBY.radius));
+    return out;
   }
 
   // ---------------- 移動 ----------------
@@ -200,6 +340,15 @@ const Hub = (() => {
       if (built[mode] && near(startPad(mode), x, y, z)) { entry(pid, mode, false); return; }
       if (built[mode] && near(homePad(mode), x, y, z)) { sendHome(pid); UI.msg(pid, "ホームに戻りました", "#aaddff"); return; }
     }
+    if (built.battle) {
+      for (let k = 0; k < BattleCourses.count(); k++) {
+        const p = stagePadPos(k);
+        if (Math.floor(x) === p[0] && Math.floor(z) === p[2] && Math.abs(y - p[1]) <= 1) {
+          if (rooms.battle.stage !== k + 1) { setStage(pid, k + 1); Fx.sound(pid, CFG.SFX.turn, 0.7, 1.4); }
+          return;
+        }
+      }
+    }
   }
 
   function setStage(pid, n) {
@@ -211,6 +360,7 @@ const Hub = (() => {
       "⚔ ステージ変更：STAGE " + k + "「" + st.name + "」（" + st.theme + "・" + st.holes.length + " ホール）", "#ffaa88");
   }
 
+  function known(pid) { return where[pid] !== undefined; }
   function onJoin(pid) {
     where[pid] = "hub";
     teleport(pid, "hub");
@@ -236,9 +386,10 @@ const Hub = (() => {
     }
   }
 
-  function tick() {
+  function tick(ms) {
     tryBuild();
     roomTick();
+    sparkleTick(ms || 50);
   }
 
   // コース・ホーム・待機部屋のブロックを保護
@@ -248,7 +399,7 @@ const Hub = (() => {
       if (x >= a.x - 2 && x <= a.x + CFG.MAX_HOLE_W + 2 && z >= a.z - 2 && z <= a.z + CFG.MAX_HOLE_L + 2 &&
           y >= BuilderStatic.floorY() - 1 && y <= BuilderStatic.clearTop() + 6) return true;
     }
-    const inDisc = (c, r) => Math.abs(x - c[0]) <= r + 1 && Math.abs(z - c[2]) <= r + 1 && y >= c[1] - 2 && y <= c[1] + 7;
+    const inDisc = (c, r) => Math.abs(x - c[0]) <= r + 2 && Math.abs(z - c[2]) <= r + 2 && y >= c[1] - 5 && y <= c[1] + CFG.WALL_HEIGHT + 3;
     if (inDisc(HC(), CFG.HUB.radius)) return true;
     for (const m in CFG.ROOMS) if (inDisc(RC(m), CFG.ROOMS[m].radius)) return true;
     return false;
@@ -262,6 +413,6 @@ const Hub = (() => {
 
   return {
     tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage,
-    isProtected, info, hubSpawn, roomSpawn, where, rooms, MODE_ORDER,
+    isProtected, info, known, hubSpawn, roomSpawn, regions, where, rooms, MODE_ORDER,
   };
 })();

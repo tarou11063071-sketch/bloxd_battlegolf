@@ -5,18 +5,16 @@
 // =====================================================================
 "use strict";
 
-const KNOWN_BLOCKS = new Set([
-  "Air", "Dirt", "Grass Block", "Stone", "Stone Bricks", "Sand", "Water", "Glass",
-  "Red Concrete", "Blue Concrete", "White Concrete", "Lime Concrete", "Green Concrete", "Yellow Concrete",
-  "Lime Wool", "Green Wool", "White Wool", "Red Wool", "Block of Gold", "Oak Log", "Oak Leaves",
-  // テーマ用（砂漠・氷雪・溶岩・ネオン）
-  "Sandstone", "Snow", "Ice", "Lava", "Obsidian", "Gray Concrete", "Black Concrete", "Cyan Concrete",
-  "Magenta Concrete", "Purple Concrete", "Light Blue Concrete", "Spruce Log", "Gravel", "Cactus",
-]);
-const KNOWN_ITEMS = new Set([
-  "Diamond Sword", "Iron Sword", "Stone Sword", "Wood Sword", "Iron Pickaxe", "Stone Pickaxe", "Wood Pickaxe", "Stick",
-  "Iron Bar", "Snowball", "Bread",
-]);
+// 公式リスト（https://github.com/Bloxdy/code-api の BLOCK_NAMES.txt / ITEM_NAMES.txt）をそのまま使う
+// → ここに無い名前を使うと本物と同じく例外になる
+const fs = require("fs");
+const path = require("path");
+function loadNames(file) {
+  return fs.readFileSync(path.join(__dirname, "data", file), "utf8").split("\n")
+    .filter((l) => l && !l.startsWith("#")).map((l) => l.replace(/\s*\[.*\]\s*$/, "").trim()).filter(Boolean);
+}
+const KNOWN_BLOCKS = new Set(["Air"].concat(loadNames("BLOCK_NAMES.txt")));
+const KNOWN_ITEMS = new Set(loadNames("ITEM_NAMES.txt"));
 
 function createMockApi(opts) {
   opts = opts || {};
@@ -124,6 +122,14 @@ function createMockApi(opts) {
       state.maxMeshes = Math.max(state.maxMeshes, Object.keys(state.meshes).length);
       return id;
     },
+    getEntitiesInRect: (a, b) => {
+      const out = [];
+      const inside = (p) => p[0] >= a[0] && p[0] <= b[0] && p[1] >= a[1] && p[1] <= b[1] && p[2] >= a[2] && p[2] <= b[2];
+      for (const id in state.players) if (inside(state.players[id].pos)) out.push(id);
+      for (const id in state.meshes) if (inside(state.meshes[id].pos)) out.push(+id);
+      return out;
+    },
+    getEntityType: (id) => (state.players[id] ? "Player" : state.meshes[id] ? "MeshEntity" : null),
     deleteEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     deleteMeshEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     updateMeshEntity: () => undefined,

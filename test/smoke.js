@@ -15,13 +15,27 @@ const { createMockApi } = require("./mock_api.js");
 
 function scenario(code, cfg) {
   const mock = createMockApi({ quiet: true, loadRadius: cfg.loadRadius, db: cfg.db });
-  const ctx = mock.context;
+  const st = mock.state;
+  let ctx = mock.context;
   vm.createContext(ctx);
   vm.runInContext(code, ctx, { filename: "dist_world_code.js" });
   const G = (expr) => vm.runInContext(expr, ctx);
-  const st = mock.state;
+  // ワールドコードの再起動：api（ワールドの状態）はそのまま、スクリプトだけ新しく読み直す
+  function restartScript() {
+    const fresh = Object.assign({}, mock.context);
+    for (const k of Object.keys(fresh)) if (!["api", "console", "Math", "Date", "JSON", "Object", "Array", "String", "Number", "Boolean", "Error", "Map", "Set", "Infinity", "NaN", "isNaN", "parseInt", "parseFloat"].includes(k)) delete fresh[k];
+    ctx = fresh;
+    vm.createContext(ctx);
+    vm.runInContext(code, ctx, { filename: "dist_world_code.js" });
+  }
+  // 旧バージョン（ステップ1）のロビーが残っている状態を再現
+  if (cfg.legacy) {
+    for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++) st.blocks.set((1036 + dx) + ",70," + (960 + dz), "Stone Bricks");
+    st.blocks.set("1036,70,963", "Block of Gold");
+  }
   const names = ["Alice", "Bob", "Chika", "Dan", "Emi", "Fumi"];
   const step = (n) => { for (let i = 0; i < (n || 1); i++) { st.time += 50; ctx.tick(50); } };
+  const checks = {};
 
   // ---- 参加 → ホーム ----
   const pids = [];
@@ -33,11 +47,19 @@ function scenario(code, cfg) {
   }
   step(10);
   if (!G("Hub.info('p1').built")) throw new Error("hub not built");
+  // ホームの見えない壁・装飾
+  {
+    const c = G("CFG.HUB.center"), r = G("CFG.HUB.radius");
+    const wallAt = st.blocks.get((c[0] + r + 1) + "," + (c[1] + 2) + "," + c[2]);
+    if (wallAt !== "Invisible Solid") throw new Error("hub invisible wall missing: " + wallAt);
+    const names = new Set(st.blocks.values());
+    for (const n of ["Block of Quartz", "Block of Gold", "Dim Lamp On", "Red Tulip", "Chiseled Block of Quartz"]) if (!names.has(n)) throw new Error("hub decoration missing: " + n);
+  }
 
   // ---- 端末（interactable な BloxdBlock メッシュ）を右クリック → 待機部屋 ----
   const termOf = (mode) => {
     const title = G("CFG.ROOMS['" + mode + "'].title");
-    for (const id in st.meshes) if (st.meshes[id].type === "BloxdBlock" && st.meshes[id].name === title) return +id;
+    for (const id in st.meshes) if (st.meshes[id].type === "BloxdBlock" && st.meshes[id].name === title && st.entitySettings[id] && st.entitySettings[id].interactable) return +id;
     throw new Error("terminal not found: " + mode);
   };
   for (const mode of ["normal", "score", "battle"]) {
@@ -45,9 +67,12 @@ function scenario(code, cfg) {
     if (!st.entitySettings[t] || st.entitySettings[t].interactable !== true) throw new Error("terminal not interactable: " + mode);
   }
   const groups = cfg.groups; // [{mode, pids:[...], stage?}]
+  function enterAll() {
   for (const g of groups) for (const pid of g.pids) ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", termOf(g.mode));
   step(20); // 部屋の建設待ち
   for (const g of groups) {
+    const rc = G("CFG.ROOMS['" + g.mode + "']");
+    if (st.blocks.get((rc.center[0] - rc.radius - 1) + "," + (rc.center[1] + 1) + "," + rc.center[2]) !== "Invisible Solid") throw new Error("room wall missing: " + g.mode);
     for (const pid of g.pids) if (G("Hub.info('" + pid + "').where") !== g.mode) throw new Error(pid + " not in room " + g.mode);
     if (g.stage) ctx.onPlayerChat(g.pids[0], "!stage " + g.stage);
     // スタートパッドに乗る（先頭はパッド、残りは !join、最後に !start）
@@ -58,6 +83,8 @@ function scenario(code, cfg) {
   }
   step(2);
   for (const g of groups) if (!G("!!Core.get('" + g.mode + "')")) throw new Error("session not started: " + g.mode);
+  }
+  enterAll();
 
   // ---- ボット ----
   const bots = {};
@@ -65,7 +92,7 @@ function scenario(code, cfg) {
   const SG = (mode, expr) => G("(() => { const s = Core.get('" + mode + "'); return " + expr + "; })()");
   const stats = { shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0 };
   const itemOrder = G("CFG.ITEMS.map(d => d.id)");
-  let itemK = 0, lastItemAt = 0, leftDone = false, retryDone = 0;
+  let itemK = 0, lastItemAt = 0, leftDone = false, retryDone = 0, restarted = false;
   let ticks = 0;
   const maxTicks = 20 * 60 * 60;
 
@@ -189,6 +216,21 @@ function scenario(code, cfg) {
       anyActive = true;
       const hole = SG(g.mode, "s.holeIdx");
       (stats.holes[g.mode] = stats.holes[g.mode] || new Set()).add(hole);
+      // 途中でワールドコードを再起動（旗・ボールが残る状況を再現）→ 古いメッシュが消えるか
+      if (cfg.restartAt && !restarted && g.mode === cfg.restartAt.mode && hole === cfg.restartAt.hole && SG(g.mode, "s.phase") === "play") {
+        restarted = true;
+        const before = Object.keys(st.meshes).length;
+        restartScript();
+        step(40);
+        const tracked = G("MeshMgr.count()"), now = Object.keys(st.meshes).length;
+        if (now !== tracked) throw new Error("orphan meshes left after restart: world=" + now + " tracked=" + tracked);
+        checks.restart = { before, after: now };
+        for (const p of pids) if (st.players[p] && G("Hub.info('" + p + "').where") !== "hub") throw new Error("not back at hub after restart: " + p);
+        stats.holes = {};
+        enterAll();
+        anyActive = true;
+        break;
+      }
       // 途中退出
       if (cfg.leaveAt && !leftDone && g.mode === cfg.leaveAt.mode && hole === cfg.leaveAt.hole && SG(g.mode, "s.phase") === "play") {
         leftDone = true;
@@ -218,13 +260,23 @@ function scenario(code, cfg) {
     if (!anyActive) break;
   }
   step(60);
-  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|hub built|Bloxd Golf)/.test(l));
+  // ラウンド後のコース片付け（最大 60 秒）→ アリーナにブロックが残っていないか
+  for (let i = 0; i < 1200 && G("['normal','score','battle'].some(m => Core.arenaBusy(m))"); i++) step(1);
+  let arenaBlocksLeft = 0;
+  const arenas = G("CFG.ARENAS"), MW = G("CFG.MAX_HOLE_W"), ML = G("CFG.MAX_HOLE_L");
+  for (const k of st.blocks.keys()) {
+    const [x, , z] = k.split(",").map(Number);
+    for (const m in arenas) if (x >= arenas[m].x && x < arenas[m].x + MW && z >= arenas[m].z && z < arenas[m].z + ML) arenaBlocksLeft++;
+  }
+  checks.arenaBlocksLeft = arenaBlocksLeft;
+  if (cfg.legacy) checks.legacyLeft = st.blocks.get("1036,70,963") || null;
+  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|hub built|Bloxd Golf|legacy lobby removed|build: forcing|removed \d+ orphan)/.test(l));
   const activeLeft = groups.filter((g) => G("!!Core.get('" + g.mode + "')")).map((g) => g.mode);
   const holes = {};
   for (const k in stats.holes) holes[k] = stats.holes[k].size;
   return {
-    name: cfg.name, ticks, stats, holes, activeLeft,
-    meshesLeft: Object.keys(st.meshes).filter((id) => st.meshes[id].type !== "BloxdBlock").length,
+    name: cfg.name, ticks, stats, holes, activeLeft, checks,
+    meshesLeft: Object.keys(st.meshes).length - G("MeshMgr.countTag('hub')"), // ホームの常設メッシュ以外が残っていないか
     maxMeshes: st.maxMeshes, errors, setBlocks: st.setBlockCount, impulses: st.impulses, db: st.db,
     results: st.messages.filter((m) => /最終|結果（PAR/.test(m[1])).map((m) => m[1]).slice(0, 3),
     unknownCalls: Object.keys(st.calls).filter((k) => !(k in mock.impl)),
@@ -236,7 +288,10 @@ function runSmoke(code, opts) {
   opts = opts || {};
   const sharedDb = {};
   const scenarios = [
-    { name: "normal solo", players: 1, groups: [{ mode: "normal", pids: ["p1"] }], expect: { normal: 5 } },
+    { name: "normal solo + legacy lobby", players: 1, legacy: true, groups: [{ mode: "normal", pids: ["p1"] }], expect: { normal: 5 },
+      check: (r) => r.checks.legacyLeft === null },
+    { name: "restart mid-round (orphan flags)", players: 2, groups: [{ mode: "normal", pids: ["p1", "p2"] }], restartAt: { mode: "normal", hole: 1 }, expect: { normal: 5 },
+      check: (r) => !!r.checks.restart },
     { name: "normal 3p + leave", players: 3, groups: [{ mode: "normal", pids: ["p1", "p2", "p3"] }], leaveAt: { mode: "normal", hole: 1, pid: "p2" }, expect: { normal: 5 } },
     { name: "score attack + retry", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
       check: (r) => r.stats.retries === 2 && r.db.p1 && typeof r.db.p1.sa_best_total === "number" && typeof r.db.p1["sa_best_N1"] === "number" },
@@ -254,11 +309,12 @@ function runSmoke(code, opts) {
     let r;
     try { r = scenario(code, sc); }
     catch (e) { console.error("✘ smoke[" + sc.name + "] crashed: " + e.stack); ok = false; continue; }
-    let pass = !r.activeLeft.length && r.meshesLeft === 0 && r.errors.length === 0 && r.unknownCalls.length === 0;
+    let pass = !r.activeLeft.length && r.checks.arenaBlocksLeft === 0 && r.meshesLeft === 0 && r.errors.length === 0 && r.unknownCalls.length === 0;
     for (const m in sc.expect) if (r.holes[m] !== sc.expect[m]) pass = false;
     if (sc.check && !sc.check(r)) pass = false;
     console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] holes=" + JSON.stringify(r.holes) + " shots=" + r.stats.shots +
-      " gameTime=" + Math.round(r.ticks / 20) + "s meshesLeft=" + r.meshesLeft + " maxMeshes=" + r.maxMeshes +
+      " gameTime=" + Math.round(r.ticks / 20) + "s arenaBlocksLeft=" + r.checks.arenaBlocksLeft + " meshesLeft=" + r.meshesLeft +
+      (r.checks.restart ? " restart(meshes " + r.checks.restart.before + "→" + r.checks.restart.after + ")" : "") + " maxMeshes=" + r.maxMeshes +
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/15" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +

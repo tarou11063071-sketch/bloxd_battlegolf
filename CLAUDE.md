@@ -14,7 +14,7 @@ Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的�
 
 ```bash
 node build.js            # src/*.js を連結 → dist_world_code.js、構文チェック・起動チェック・全ホールのコンパイル確認
-node build.js --smoke    # さらにモック api 上でボットが全モードを完走する統合テスト（8 シナリオ）
+node build.js --smoke    # さらにモック api 上でボットが全モードを完走する統合テスト（9 シナリオ。再起動・片付け・見えない壁も検査）
 node build.js --smoke --verbose
 ```
 
@@ -60,12 +60,16 @@ node build.js --smoke --verbose
 - **例外を callback の外に漏らさない**：全コールバックを `guard()` で包む。任意の api は `A.call` / `A.quiet`（存在チェック + try/catch）。
 - `onPlayerAltAction` は右クリック / E / モバイルタップで発火し、**押しっぱなしだと 50〜150ms ごとに連続発火**する → `CFG.GAUGE.PRESS_GAP_MS` 以内の連続は 1 回の押下として扱う。`onPlayerClick(wasAltClick)` も予備で受ける（同じ判定で重複は 1 回にまとまる）。
 - `onPlayerAttemptAltAction` で `"preventAction"` を返すと `onPlayerAltAction` まで止まる恐れがあるので使わない。
+- **名前の公式リスト**：`test/data/BLOCK_NAMES.txt` / `ITEM_NAMES.txt`（code-api リポジトリから取得）。モックはこのリストで検証するので、リストに無い名前は smoke で例外になる。新しい名前は必ずここで確認。
 - ブロック名は `api.blockNameToBlockId(name, true)`（無効なら null）で起動時に検証し、`CFG.BLOCKS` の候補から先頭の有効なものを使う（`Blocks.get(key)`）。直接ブロック名を書かない。
 - アイテム名は `api.getInitialItemMetadata` で検証して候補から選ぶ（`Items.pick`）。
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
   - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`Core.tag(s,"ball:<pid>")`、`Core.tag(s,"hole")`（旗）、`Core.tag(s,"aim:<pid>")`（落下予測マーカー）、`Core.tag(s,"fx…")`（爆発・レーザー・氷・竜巻・弾・カート・アイテムボックス）、`"hub"`（ホーム端末・常駐）。ホール切替・退出・終了で `destroyTag/destroyPrefix`。
+  - **再起動対策**：ワールドコードを保存し直すと MeshMgr の記録は消えるがメッシュはワールドに残る（＝旗やボールが残るバグの原因）。
+    `Main.tick` が `CFG.ORPHAN_SWEEP_MS` ごとに `MeshMgr.sweepOrphans(範囲)`（`getEntitiesInRect` で 3 アリーナ＋ホーム＋待機部屋＋旧ロビーを走査）し、
+    プレイヤー以外で記録に無いエンティティを deleteEntity する。**ゲーム範囲内に手動で置いたメッシュ・Mob も消える**点に注意。
   - 演出メッシュは **`MeshMgr.createTemp(tag, …, ttlMs)`**（寿命付き）。`Main.tick` が毎 tick `MeshMgr.sweep()` で期限切れを deleteEntity する。
   - 軌跡・花火・水しぶきは `api.playParticleEffect`（エンティティを作らないので上限を消費しない）。テクスチャ名は PARTICLES.md の一覧から（`glint`, `square_particle`, `bubble`, `pixel_puff_6` など）。色は 0–255 + alpha 0–1。
 - カメラ：`setClientOption(pid, "gameCamera", {mode:"follow", target: ballMeshId, offset, …})` でボール追従、`{mode:"path", keyframes}` でホール紹介、`{mode:"default"}` で戻す。
@@ -76,6 +80,8 @@ node build.js --smoke --verbose
 - 方向調整：`customButtons`（ArrowLeft / ArrowRight / KeyX / KeyR / KeyF）＋ `onPlayerPressedButton` / `onPlayerReleasedButton`。
 - バトルの妨害：`applyImpulse`（ノックバック）、`setVelocity`（地雷・凍結）、`setClientOptions {speedMultiplier, jumpAmount}`（カート・コーヒー・ブーツ・スタン・凍結）、`setPlayerOpacity`（ゴースト）。
 - スコアアタック記録：`getPlayerDbValue` / `setPlayerDbValue`（キー `sa_best_<holeId>` / `sa_best_total` / `sa_hio_<holeId>` / `sa_hio_total` / `sa_plays`）。
+- アイテムの見た目は**右クリックしても何も起きない素材アイテム**（`Siege Core` `Choir Bell` `Frost Shard` …）を使う。食べ物（食べて消える）・乗り物（設置される）・投擲物・武器・ブロックは使わない。
+- 見えない壁：`Invisible Solid`（公式リストで確認済み）。ホーム・各待機部屋の外周に高さ `CFG.WALL_HEIGHT`。
 - その他使用中：`setDirectionArrow`（カップ方向・バトルでは自分のボール方向も）、`groundArrowPath`（グリーン上の狙い線）、`customButtons`（F キーでショット）、`setSelectedInventorySlotI`（おすすめクラブ自動選択）、`shakePlayerCamera`。
 
 ### 実機で要確認（ドキュメントに明記がなく推測しているもの）
@@ -109,6 +115,9 @@ node build.js --smoke --verbose
 ## 進行
 
 - ホーム（端末 or パッド）→ 待機部屋 → 金色パッド（`!join` / `!start`）→ ラウンド → 終了後は待機部屋へ戻る。
+- ラウンド終了でアリーナのコースは `builder.clear()` で全部 Air に戻す（旗・木・地面を残さない）。起動直後の最初の生成は最大サイズ全体を掃除する（再起動前の残骸対策）。
+- 起動時に `onPlayerJoin` が来ないまま居るプレイヤーも 1 秒以内に迎え入れる（ホームへ移動）。ステップ 1 の旧ロビー（[1036,70,960]）は見つけたら片付ける。
+- ホーム／待機部屋の見た目は `11_hub.js` の `buildHub` / `buildRoom`（大理石と金の床・レッドカーペット・中央の巨大な旗・ランプ付きの柱・花壇・端末のアーチ・浮かぶ名札・キラキラ）。バトル待機部屋にはステージ選択パッド（乗ると選択）。
 - **ノーマル**：各ホール 生成（見学台で待機）→ フライオーバー紹介 → ターン制（ティーはオナー順、以降はカップから遠い人から）→ 全員ホールアウト（上限 パー+`MAX_OVER_PAR`）→ 5 ホール後に最終リザルト・コイン。池・OB は 1 打罰で直前の位置へ。複数人時は `TURN_TIMEOUT_MS` で空振り扱い。
 - **スコアアタック**：1 人。カップイン/ギブアップ後 3.8 秒で次のホール（その間もリトライ可）。アリーナ使用中は待ち行列。
 - **バトル**：全員同時。`BATTLE.REACH` 以内でないと打てない。1 着が出たら `AFTER_FIRST_MS` で締め切り、`HOLE_TIME_MS` で強制終了。着順ポイント `POINTS`。アイテムで吹き飛ばされたボールが池・OB に入っても罰なしで元の位置へ。

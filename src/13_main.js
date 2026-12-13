@@ -14,16 +14,35 @@ function golfBoot() {
 }
 
 const Main = (() => {
-  let hudAcc = 0, slowAcc = 0;
+  let hudAcc = 0, slowAcc = 0, orphanAcc = CFG.ORPHAN_SWEEP_MS; // 起動直後に 1 回掃除する
+  const joined = {};
+
+  // 管理外メッシュの掃除範囲：3 つのアリーナ全体（レーザー等の高さ込み）+ ホーム・待機部屋
+  function sweepRects() {
+    const out = Hub.regions();
+    for (const k in CFG.ARENAS) {
+      const a = CFG.ARENAS[k];
+      out.push([[a.x - 4, BuilderStatic.floorY() - 4, a.z - 4], [a.x + CFG.MAX_HOLE_W + 4, BuilderStatic.clearTop() + 45, a.z + CFG.MAX_HOLE_L + 4]]);
+    }
+    return out;
+  }
+
   function tick(ms) {
     golfBoot();
     Timers.run();
     MeshMgr.sweep();          // 寿命切れの演出メッシュを必ず削除
-    Hub.tick();
+    Hub.tick(ms);
     Core.tick(ms);
-    hudAcc += ms; slowAcc += ms;
+    hudAcc += ms; slowAcc += ms; orphanAcc += ms;
     if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
-    if (slowAcc >= 1000) { slowAcc = 0; guard("rescue", () => Hub.rescue()); }
+    if (slowAcc >= 1000) {
+      slowAcc = 0;
+      // ワールドコードの再起動直後など、onPlayerJoin が来ないまま居るプレイヤーも迎え入れる
+      for (const pid of A.quiet("getPlayerIds") || []) if (!joined[pid]) guard("lateJoin", () => onJoin(pid));
+      guard("rescue", () => Hub.rescue());
+    }
+    // 再起動前に作られた旗・ボール・端末など、記録に無いメッシュを消す
+    if (orphanAcc >= CFG.ORPHAN_SWEEP_MS) { orphanAcc = 0; guard("orphans", () => MeshMgr.sweepOrphans(sweepRects())); }
   }
 
   const BUTTONS = [
@@ -35,6 +54,8 @@ const Main = (() => {
   ];
 
   function onJoin(pid) {
+    if (joined[pid]) return;
+    joined[pid] = true;
     golfBoot();
     A.quiet("setClientOptions", pid, { invincible: true, fallDamage: false, customButtons: BUTTONS });
     Core.giveClubs(pid);
@@ -45,6 +66,7 @@ const Main = (() => {
   }
 
   function onLeave(pid) {
+    delete joined[pid];
     Core.leave(pid);
     Hub.onLeave(pid);
     UI.forget(pid);

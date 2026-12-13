@@ -54,6 +54,7 @@ const MeshMgr = (() => {
     for (const id of Object.keys(ents)) destroy(isNaN(+id) ? id : +id);
   }
   function count() { return Object.keys(ents).length; }
+  function countTag(tag) { let n = 0; for (const id in ents) if (ents[id].tag === tag) n++; return n; }
 
   // 寿命付きメッシュ（爆発・レーザー・氷など）：ttlMs 後に必ず deleteEntity される
   function createTemp(tag, type, opts, pos, ttlMs, name) {
@@ -72,7 +73,31 @@ const MeshMgr = (() => {
     }
   }
 
-  return { create, createTemp, setTtl, exists, sweep, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count };
+  // 管理外の残骸を掃除：ワールドコードの再保存・再起動で MeshMgr の記録が消えても、
+  // 前回作った旗・ボール・端末などのメッシュはワールドに残る。ゲーム用の範囲（rects）にある
+  // 「プレイヤー以外 & この MeshMgr が知らない」エンティティを deleteEntity する。
+  // rects: [[minX,minY,minZ],[maxX,maxY,maxZ]] の配列。戻り値 = 削除数
+  function sweepOrphans(rects) {
+    if (!A.has("getEntitiesInRect")) return 0;
+    const players = {};
+    for (const p of A.quiet("getPlayerIds") || []) players[p] = true;
+    let n = 0;
+    for (const r of rects) {
+      const list = A.quiet("getEntitiesInRect", r[0], r[1]) || [];
+      for (const id of list) {
+        if (players[id] || ents[id]) continue;
+        if (A.quiet("getEntityType", id) === "Player") continue;
+        let ok = false;
+        if (A.has("deleteEntity")) { try { ok = api.deleteEntity(id); } catch (e) { ok = false; } }
+        if (!ok && A.has("deleteMeshEntity")) { try { api.deleteMeshEntity(id); } catch (e) { /* 既に消えている */ } }
+        n++;
+      }
+    }
+    if (n) Log.info("removed " + n + " orphan entities");
+    return n;
+  }
+
+  return { create, createTemp, setTtl, exists, sweep, sweepOrphans, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count, countTag };
 })();
 
 // ---------------------------------------------------------------------
