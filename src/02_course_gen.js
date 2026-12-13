@@ -498,11 +498,16 @@ const BuilderStatic = {
 };
 
 // アリーナごとに 1 つ作る
+//  高速化：前回このアリーナに「どの列のどの高さまで何を置いたか」を覚えておき、次のホールでは差分だけ書き換える
+//   ・上空の Air 掃除は「前回置いた一番上」まで（毎回 CLEAR_HEIGHT まで掃除しない）
+//   ・土は地表の下 SOIL_SKIN 段＋隣の低い列の地表の下まで（崖の側面に穴が開かない最小限）。同じ土で前回より高い/低い部分だけ書く
+//   ・再起動直後（前回の状態が不明）の最初の 1 回だけ全範囲を掃除する
 function makeBuilder(arena) {
   let job = null;
-  // 前回生成した範囲 [W, L]（次の生成時に残骸を消すため）。
-  // 起動直後は「前回の実行（再起動前）が何を残したか分からない」ので最大サイズ全体を掃除対象にする
-  let lastExtent = [CFG.MAX_HOLE_W, CFG.MAX_HOLE_L];
+  const MW = CFG.MAX_HOLE_W, ML = CFG.MAX_HOLE_L;
+  // 列ごとの記録（ワールドに残っている非 Air の範囲）。known=false の列は中身不明（全掃除が必要）
+  const rec = { known: new Uint8Array(MW * ML), lo: new Int16Array(MW * ML), hi: new Int16Array(MW * ML), top: new Int16Array(MW * ML), soil: new Array(MW * ML).fill(null) };
+  let lastExtent = [MW, ML]; // 起動直後は最大範囲が不明
 
   function floorY() { return BuilderStatic.floorY(); }
   function clearTop() { return BuilderStatic.clearTop(); }
@@ -535,7 +540,7 @@ function makeBuilder(arena) {
         stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"), bumper: T("bumper"), deck: T("deck"), bridge: T("bridge"),
       },
     };
-    lastExtent = [EW, EL];
+    lastExtent = [EW, EL]; // 途中で中断されても次回は広い方を見る
   }
 
   function chunkLoaded(wx, wz) {
@@ -556,42 +561,77 @@ function makeBuilder(arena) {
     return y2 - y1 + 1;
   }
 
+  // 地表の y（void は null）
+  function topAt(g, x, z) {
+    if (x < 0 || z < 0 || x >= g.W || z >= g.L) return null;
+    const j = z * g.W + x;
+    return g.s[j] === SURF.VOID ? null : CFG.BASE_Y + g.h[j];
+  }
+
   // 1 列 (x,z) を設置。戻り値 = 設置したブロック数（予算計算用）
   function buildColumn(ci) {
     const g = job.grid;
     const x = ci % job.EW, z = Math.floor(ci / job.EW);
     const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
+    const ri = x < MW && z < ML ? z * MW + x : -1;
+    const known = ri >= 0 && rec.known[ri] === 1;
+    const pLo = known ? rec.lo[ri] : fy, pHi = known ? rec.hi[ri] : cy; // 前回の非 Air 範囲（不明なら全部）
+    const pTop = known ? rec.top[ri] : null, pSoil = known ? rec.soil[ri] : null;
     const out = x >= g.W || z >= g.L;
     const i = out ? -1 : z * g.W + x;
     const hasDeck = i >= 0 && g.deckH[i] !== NO_DECK;
-    if (out || (g.s[i] === SURF.VOID && !hasDeck)) {
-      return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す / 空中島の隙間
-    }
     let n = 0;
+    const save = (lo, hi, top, soil) => { if (ri < 0) return; rec.known[ri] = 1; rec.lo[ri] = lo; rec.hi[ri] = hi; rec.top[ri] = top; rec.soil[ri] = soil; };
+    if (out || g.s[i] === SURF.VOID) {
+      // 空っぽの列（範囲外・空中島の隙間・橋だけの奈落）：前回の残骸を消す
+      if (pHi >= pLo) n += rect(wx, pLo, wz, pHi, "Air");
+      if (!hasDeck) { save(0, -1, 0, null); return n; }
+      const dTop = CFG.BASE_Y + g.deckH[i], dBot = Math.max(fy, dTop - g.deckT[i] + 1);
+      n += rect(wx, dBot, wz, Math.min(cy, dTop - 1), job.blocks.deck);
+      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      save(dBot, Math.min(cy, dTop), 0, null);
+      return n;
+    }
     const sc = g.s[i];
     const top = CFG.BASE_Y + g.h[i];
-    if (sc === SURF.VOID) {
-      n += rect(wx, fy, wz, cy, "Air"); // 橋だけがある奈落
+    const soil = sc === SURF.BUNKER || isHazard(sc) ? job.blocks.sandSoil : job.blocks.soil;
+    // 土の下端：地表の SOIL_SKIN 段下と、4 近傍の低い地表の 1 段下の低い方（崖の側面を埋める）
+    let lo = top - CFG.SOIL_SKIN;
+    for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const t2 = topAt(g, x + d[0], z + d[1]);
+      if (t2 !== null && t2 - 1 < lo) lo = t2 - 1;
+    }
+    lo = Math.max(fy, lo);
+    // 前回の非 Air のうち、今回の土より下に残る部分は消す
+    if (pHi >= pLo && pLo < lo) n += rect(wx, pLo, wz, Math.min(pHi, lo - 1), "Air");
+    // 土：前回と同じ土で範囲が重なっていれば、足りない所だけ
+    if (known && pSoil === soil && pTop !== null && pLo <= lo) {
+      // 前回の土は [pLo, pTop-1]。今回必要 [lo, top-1]。前回の地表ブロック pTop は土で上書きが必要（top > pTop の時）
+      n += rect(wx, Math.max(lo, pTop), wz, top - 1, soil);
     } else {
-      const soil = sc === SURF.BUNKER || isHazard(sc) ? job.blocks.sandSoil : job.blocks.soil;
-      n += rect(wx, fy, wz, top - 1, soil);
-      const isCup = x === g.cup[0] && z === g.cup[1];
-      api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
-      n += rect(wx, top + 1, wz, cy, "Air");
-      // 障害物
-      const ot = g.obstTop[i];
-      if (ot > -9999) {
-        const kind = g.obstKind[i];
-        const name = kind === OBST.TRUNK ? job.blocks.trunk : kind === OBST.WALL ? job.blocks.wall : kind === OBST.BUMPER ? job.blocks.bumper
-          : (g.teeMarks.indexOf(i) >= 0 ? job.blocks.teeMark : job.blocks.stake);
-        n += rect(wx, top + 1, wz, Math.min(cy, ot - 1), name);
-      }
-      if (g.leafHi[i] >= g.leafLo[i]) {
-        for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
-          if (ot > -9999 && y < ot) continue;
-          api.setBlock(wx, y, wz, job.blocks.leaves); n++;
-        }
+      n += rect(wx, lo, wz, top - 1, soil);
+    }
+    const isCup = x === g.cup[0] && z === g.cup[1];
+    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
+    // 上空：前回置いた一番上まで掃除
+    if (pHi > top) n += rect(wx, top + 1, wz, Math.min(cy, pHi), "Air");
+    let hi = top;
+    // 障害物
+    const ot = g.obstTop[i];
+    if (ot > -9999) {
+      const kind = g.obstKind[i];
+      const name = kind === OBST.TRUNK ? job.blocks.trunk : kind === OBST.WALL ? job.blocks.wall : kind === OBST.BUMPER ? job.blocks.bumper
+        : (g.teeMarks.indexOf(i) >= 0 ? job.blocks.teeMark : job.blocks.stake);
+      const oy = Math.min(cy, ot - 1);
+      n += rect(wx, top + 1, wz, oy, name);
+      if (oy > hi) hi = oy;
+    }
+    if (g.leafHi[i] >= g.leafLo[i]) {
+      for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
+        if (ot > -9999 && y < ot) continue;
+        api.setBlock(wx, y, wz, job.blocks.leaves); n++;
+        if (y > hi) hi = y;
       }
     }
     // 浮いた床（橋・天井・上層）
@@ -599,11 +639,11 @@ function makeBuilder(arena) {
       const dTop = CFG.BASE_Y + g.deckH[i];
       const dBot = dTop - g.deckT[i] + 1;
       n += rect(wx, Math.max(fy, dBot), wz, Math.min(cy, dTop - 1), job.blocks.deck);
-      if (dTop <= cy) {
-        const ds = g.deckS[i];
-        api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(ds)); n++;
-      }
+      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      hi = Math.max(hi, Math.min(cy, dTop));
+      lo = Math.min(lo, Math.max(fy, dBot));
     }
+    save(lo, hi, top, soil);
     return n;
   }
 
@@ -637,12 +677,12 @@ function makeBuilder(arena) {
     const progress = 1 - remaining / job.total;
     if (remaining === 0) {
       job.done = true;
-      if (job.clearing) lastExtent = [0, 0];
+      lastExtent = [job.grid.W, job.grid.L]; // 外側は Air になった
       return { done: true, progress: 1 };
     }
     const res = { done: false, progress };
     // 未ロード列が残り続けている → 視点（プレイヤー）をその付近へ移す提案
-    if (job.deferred.length && job.next >= job.total && now - job.deferredSince > CFG.BUILD_RETRY_MS / 3) {
+    if (job.deferred.length && job.next >= job.total) {
       let sx = 0, sz = 0;
       const k = Math.min(job.deferred.length, 200);
       for (let j = 0; j < k; j++) { const ci = job.deferred[j]; sx += ci % job.EW; sz += Math.floor(ci / job.EW); }

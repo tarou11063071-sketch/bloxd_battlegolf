@@ -67,6 +67,7 @@ node build.js --smoke --verbose
 - アイテム名は `api.getInitialItemMetadata` で検証して候補から選ぶ（`Items.pick`）。
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
+- **生成は差分方式**（`makeBuilder`）：列ごとに前回置いた非 Air の範囲・地表・土を記録し、次のホールでは変わった所だけ書く（上空の Air 掃除は前回の一番上まで、土は地表の下 `SOIL_SKIN` 段＋崖の側面だけ）。記録が無い（再起動直後の）最初の 1 回だけ全範囲を掃除する。1 ホールの書き込み量は従来の 1/5〜1/40。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
   - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`Core.tag(s,"ball:<pid>")`、`Core.tag(s,"hole")`（旗）、`Core.tag(s,"aim:<pid>")`（落下予測マーカー）、`Core.tag(s,"fx…")`（爆発・レーザー・氷・竜巻・弾・カート・アイテムボックス）、`"hub"`（ホーム端末・常駐）。ホール切替・退出・終了で `destroyTag/destroyPrefix`。
   - **再起動対策**：ワールドコードを保存し直すと MeshMgr の記録は消えるがメッシュはワールドに残る（＝旗やボールが残るバグの原因）。
