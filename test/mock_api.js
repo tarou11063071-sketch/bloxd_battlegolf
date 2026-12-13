@@ -26,6 +26,7 @@ function createMockApi(opts) {
     db: opts.db || {},  // pid -> { key: value }（シナリオ間で共有すると永続化のテストになる）
     impulses: 0,
     entitySettings: {},
+    otherSettings: {},
     meshSeq: 1000,
     maxMeshes: 0,
     logs: [],
@@ -134,6 +135,18 @@ function createMockApi(opts) {
     deleteMeshEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     updateMeshEntity: () => undefined,
     setTargetedPlayerSettingForEveryone: (eId, k, v) => { (state.entitySettings[eId] = state.entitySettings[eId] || {})[k] = v; },
+    setOtherEntitySetting: (pid, eId, k, v) => {
+      if (!state.players[pid]) throw new Error("no player " + pid);
+      if (!ent(eId)) throw new Error("no entity " + eId);
+      ((state.otherSettings[pid] = state.otherSettings[pid] || {})[eId] = state.otherSettings[pid][eId] || {})[k] = v;
+    },
+    setOtherEntitySettingToDefault: (pid, eId, k) => { const o = state.otherSettings[pid]; if (o && o[eId]) delete o[eId][k]; },
+    isPlayerCrouching: (pid) => { if (!state.players[pid]) throw new Error("no player"); return !!state.players[pid].crouch; },
+    getPlayerTargetInfo: (pid) => {
+      const p = state.players[pid]; if (!p) throw new Error("no player");
+      if (!p.target) return { position: undefined, normal: undefined, adjacent: undefined };
+      return { position: p.target.slice(), normal: [0, 1, 0], adjacent: [p.target[0], p.target[1] + 1, p.target[2]] };
+    },
     applyImpulse: (eId, x, y, z) => {
       if (![x, y, z].every(Number.isFinite)) throw new Error("bad impulse");
       if (!ent(eId)) throw new Error("no entity " + eId);

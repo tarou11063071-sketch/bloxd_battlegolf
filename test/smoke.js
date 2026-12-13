@@ -90,7 +90,7 @@ function scenario(code, cfg) {
   const bots = {};
   for (const p of pids) bots[p] = { at: 0, target: null };
   const SG = (mode, expr) => G("(() => { const s = Core.get('" + mode + "'); return " + expr + "; })()");
-  const stats = { shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0 };
+  const stats = { shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0, planned: 0 };
   const itemOrder = G("CFG.ITEMS.map(d => d.id)");
   let itemK = 0, lastItemAt = 0, leftDone = false, retryDone = 0, restarted = false;
   let ticks = 0;
@@ -118,10 +118,22 @@ function scenario(code, cfg) {
     }
     if (info.shot === "idle") {
       if (st.time - b.at < 400) return;
-      const club = SG(mode, "Core.suggestClub(s, s.P['" + pid + "']).slot");
-      me.slot = club;
-      const a = Math.atan2(info.cup[2] - info.ball[2], info.cup[0] - info.ball[0]) + (Math.random() - 0.5) * 0.05;
-      me.facing = [Math.cos(a), -0.3, Math.sin(a)];
+      b.plan = null;
+      if (mode === "battle") {
+        // バトルはギミックだらけなので CPU と同じショット計画 AI で方向・クラブ・パワー・弾道を決める
+        b.plan = SG(mode, "(() => { const pl = s.P['" + pid + "']; const p = CpuPlanner.plan(s.course, pl.ball.pos, s.wind); if (!p) return null; pl.traj = p.traj || 0; " +
+          "return { slot: p.club.slot, dir: p.dir, gauge: Math.pow(p.power, 1 / (p.club.gaugeCurve || 1)) }; })()");
+        stats.planned++;
+      }
+      if (b.plan) {
+        me.slot = b.plan.slot;
+        me.facing = [b.plan.dir[0], -0.3, b.plan.dir[1]];
+      } else {
+        const club = SG(mode, "Core.suggestClub(s, s.P['" + pid + "']).slot");
+        me.slot = club;
+        const a = Math.atan2(info.cup[2] - info.ball[2], info.cup[0] - info.ball[0]) + (Math.random() - 0.5) * 0.05;
+        me.facing = [Math.cos(a), -0.3, Math.sin(a)];
+      }
       ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
       b.at = st.time;
       return;
@@ -143,6 +155,7 @@ function scenario(code, cfg) {
     }
     if (info.shot === "power") {
       if (st.time - b.at < 250) return;
+      if (b.target === null && b.plan) b.target = b.plan.gauge;
       if (b.target === null) {
         const club = SG(mode, "s.P['" + pid + "'].shot.club");
         const d = SG(mode, "Core.distToCup(s, s.P['" + pid + "'])");
@@ -191,16 +204,21 @@ function scenario(code, cfg) {
       st.players[user].facing = [(o[0] - a[0]) / d, (o[1] - a[1]) / d * 0.5, (o[2] - a[2]) / d];
     }
     const had = SG("battle", "s.P['" + user + "'].items.filter(Boolean).length");
-    if (had >= 4) SG("battle", "(s.P['" + user + "'].items = [null,null,null,null], 0)");
+    if (had >= G("BItems.NSLOT")) SG("battle", "(s.P['" + user + "'].items = [null,null,null], 0)");
     G("BItems.give(Core.get('battle'), Core.get('battle').P['" + user + "'], '" + id + "')");
     const k = SG("battle", "s.P['" + user + "'].items.indexOf('" + id + "')");
     const slot = G("CFG.BATTLE.ITEM_SLOTS")[k];
     st.players[user].slot = slot;
     ctx.onPlayerSelectInventorySlot(user, slot);
     st.time += 200; // AltAction の連打判定を避ける
+    const usesBefore = SG("battle", "s.P['" + user + "'].itemUses[" + k + "]");
+    // 軌道レーザーは「見ている地点」に落とす：相手の足元のブロックを見ていることにする
+    if (other && id === "laser") { const o = st.players[other].pos; st.players[user].target = [Math.floor(o[0]), Math.floor(o[1]) - 1, Math.floor(o[2])]; }
     ctx.onPlayerAltAction(user, 0, 0, 0, "Air", null);
-    const left = SG("battle", "s.P['" + user + "'].items.indexOf('" + id + "')");
-    if (left < 0) stats.itemsUsed[id] = (stats.itemsUsed[id] || 0) + 1;
+    st.players[user].target = null;
+    const left = SG("battle", "s.P['" + user + "'].items[" + k + "]");
+    const usesAfter = SG("battle", "s.P['" + user + "'].itemUses[" + k + "]");
+    if (left !== id || usesAfter < usesBefore) stats.itemsUsed[id] = (stats.itemsUsed[id] || 0) + 1;
     st.players[user].slot = 0;
     ctx.onPlayerSelectInventorySlot(user, 0);
     lastItemAt = st.time;
@@ -297,12 +315,16 @@ function runSmoke(code, opts) {
       check: (r) => r.stats.retries === 2 && r.db.p1 && typeof r.db.p1.sa_best_total === "number" && typeof r.db.p1["sa_best_N1"] === "number" },
     { name: "score attack (records persist)", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
       check: (r) => r.db.p1.sa_plays === 2 },
-    { name: "battle 3p stage1 + all 15 items", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], items: true, expect: { battle: 5 },
-      check: (r) => Object.keys(r.stats.itemsUsed).length === 15 && r.stats.ran > 0 && r.impulses > 0 },
+    { name: "battle 3p stage1 + all 17 items", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], items: true, expect: { battle: 5 },
+      check: (r) => Object.keys(r.stats.itemsUsed).length === 17 && r.stats.ran > 0 && r.impulses > 0 },
     { name: "all 3 modes at once (5p)", players: 5, groups: [{ mode: "normal", pids: ["p1", "p2"] }, { mode: "battle", pids: ["p3", "p4"] }, { mode: "score", pids: ["p5"] }],
       items: true, expect: { normal: 5, battle: 5, score: 5 } },
-    { name: "battle stage5 sky (void)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 5 }], expect: { battle: 1 } },
-    { name: "battle stage6 neon + small load radius", players: 2, loadRadius: 70, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 6 }], items: true, expect: { battle: 1 } },
+    { name: "battle stage2 desert canyon", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 2 }], expect: { battle: 5 } },
+    { name: "battle stage3 frost valley (ice/bumpers)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 3 }], items: true, expect: { battle: 5 } },
+    { name: "battle solo vs CPU stage4 magma", players: 1, groups: [{ mode: "battle", pids: ["p1"], stage: 4 }], expect: { battle: 5 },
+      check: (r) => r.results.join("\n").indexOf("CPU") >= 0 },
+    { name: "battle stage5 sky (void)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 5 }], expect: { battle: 5 } },
+    { name: "battle stage6 neon + small load radius", players: 2, loadRadius: 70, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 6 }], items: true, expect: { battle: 5 } },
   ];
   let ok = true;
   for (const sc of scenarios) {
@@ -315,7 +337,7 @@ function runSmoke(code, opts) {
     console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] holes=" + JSON.stringify(r.holes) + " shots=" + r.stats.shots +
       " gameTime=" + Math.round(r.ticks / 20) + "s arenaBlocksLeft=" + r.checks.arenaBlocksLeft + " meshesLeft=" + r.meshesLeft +
       (r.checks.restart ? " restart(meshes " + r.checks.restart.before + "→" + r.checks.restart.after + ")" : "") + " maxMeshes=" + r.maxMeshes +
-      (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/15" : "") +
+      (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
       (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
@@ -329,4 +351,4 @@ function runSmoke(code, opts) {
   return ok;
 }
 
-module.exports = { runSmoke };
+module.exports = { runSmoke, scenario };

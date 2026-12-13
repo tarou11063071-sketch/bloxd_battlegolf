@@ -22,7 +22,7 @@ const Coins = (() => {
     }
   }
   function add(pid, n) {
-    if (!n) return;
+    if (!n || Virt.has(pid)) return;
     local[pid] = (local[pid] || 0) + n;
     let ok = false;
     if (A.has("giveCurrencyAmount")) { try { api.giveCurrencyAmount(pid, CFG.COIN_ID, n); ok = true; } catch (e) { ok = false; } }
@@ -43,6 +43,9 @@ const Core = (() => {
   const builders = {};   // mode -> アリーナ専用 Builder（セッションをまたいで使い回す：片付けの続きと前回範囲を覚えておく）
   function builderOf(mode) { if (!builders[mode]) builders[mode] = makeBuilder(CFG.ARENAS[mode]); return builders[mode]; }
   let seq = 0;
+  const friction = {};   // pid -> 現在の groundFrictionScale（氷床）
+  const padCd = {};      // pid -> ジャンプ台の再発動時刻
+  const bumpCd = {};     // pid -> バンパーの再発動時刻
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
   const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
@@ -79,12 +82,13 @@ const Core = (() => {
     };
     if (!s.holes.length) return null;
     sessions[mode] = s;
+    if (rules.extraPlayers) { const ex = rules.extraPlayers(s, pids); if (ex && ex.length) { pids = pids.concat(ex); s.order = pids.slice(); } }
     for (const pid of pids) {
       byPlayer[pid] = s;
       s.P[pid] = {
         pid, name: pname(pid), strokes: 0, scores: [], holed: false, ball: BallPhysics.create([0, 0, 0]),
         meshId: null, lastShotPos: null, shot: { state: "idle" }, coinsEarned: 0, lastScore: 0,
-        selectedSlot: 0, fx: {}, items: [], points: 0,
+        selectedSlot: 0, fx: {}, items: [], points: 0, traj: 0, isCpu: Virt.has(pid),
       };
       giveClubs(pid);
       clearExtraSlots(pid);
@@ -119,6 +123,7 @@ const Core = (() => {
   }
 
   function resetPlayerView(pid) {
+    if (friction[pid] !== undefined) { delete friction[pid]; A.quiet("setClientOption", pid, "groundFrictionScale", 1); }
     A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
     A.quiet("clearDirectionArrow", pid, null);
     A.quiet("setClientOption", pid, "groundArrowPath", null);
@@ -152,7 +157,7 @@ const Core = (() => {
     s.grid = grid;
     s.course = Course(grid, s.arena);
     const ws = U.round1(U.rand(grid.wind[0], grid.wind[1]));
-    const wa = Math.random() * Math.PI * 2;
+    const wa = grid.windDir !== undefined ? grid.windDir * Math.PI / 180 : Math.random() * Math.PI * 2;
     s.windSpeed = ws;
     s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
     const tee = s.course.teePos();
@@ -228,6 +233,7 @@ const Core = (() => {
       s.flagBlocks = [[fx, fy, fz], [fx, fy + 1, fz], [fx, fy + 2, fz]];
     }
     for (const pid of s.order) spawnBallMesh(s, pid);
+    spawnMoverMeshes(s);
     const tee = course.teePos();
     const dir = dirTo(tee, cup);
     const d = s.holes[s.holeIdx];
@@ -249,6 +255,7 @@ const Core = (() => {
       });
       UI.big(pid, "HOLE " + (s.holeIdx + 1) + "  PAR " + d.par, CFG.HOLE_INTRO_MS, "#ffffff");
       UI.msg(pid, "⛳ " + themeName + "HOLE " + (s.holeIdx + 1) + "「" + d.name + "」 PAR " + d.par + " / " + distY + "y / 風 " + s.windSpeed + "m/s ― " + (d.desc || ""), "#ffffff");
+      if (d.route) UI.msg(pid, "🧭 " + d.route, "#ffdd88");
     });
     if (s.rules.onHoleBuilt) s.rules.onHoleBuilt(s);
     s.phase = "intro"; s.phaseAt = U.nowMs();
@@ -298,7 +305,7 @@ const Core = (() => {
     const cup = s.course.cupPos();
     const dir = dirTo(pl.ball.pos, cup);
     const px = pl.ball.pos[0] - dir[0] * 1.6, pz = pl.ball.pos[2] - dir[1] * 1.6;
-    const py = Math.max(s.course.standY(px, pz), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
+    const py = Math.max(s.course.standY(px, pz, pl.ball.pos[1]), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
     A.call("setPosition", pid, px, py, pz);
     A.quiet("setCameraDirection", pid, [dir[0], -0.32, dir[1]]);
     const club = suggestClub(s, pl);
@@ -414,9 +421,12 @@ const Core = (() => {
     return club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
   }
 
+  // 弾道（標準 / 高弾道 / 低弾道）を打ち出しパラメータに反映
+  function trajOf(pl) { return CFG.TRAJ[pl.traj || 0] || CFG.TRAJ[0]; }
+  function applyTraj(pl, opts) { return BallPhysics.withTraj(opts, trajOf(pl)); }
   function shotOptsFor(s, pl, club, gaugeVal) {
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
-    let opts = BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0);
+    let opts = applyTraj(pl, BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0));
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, true) || opts;
     return opts;
   }
@@ -495,12 +505,14 @@ const Core = (() => {
     pl.shot = { state: "idle" };
     UI.clearGauge(pid);
     gaugeVal = U.clamp(gaugeVal, 0, 1);
+    const over = sh.overshoot || 0; // エアホーンで暴走：最大パワー以上で打ってしまう
+    if (over) { gaugeVal = 1; rising = false; }
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
     const lie = lieOf(s, pl);
     const lieDef = s.course.surfDef(lie).lie;
-    let powerMul = lieMul(s, pl, club);
+    let powerMul = lieMul(s, pl, club) * (over || 1);
     const G = CFG.GAUGE;
-    const just = !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
+    const just = !over && !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
     if (just) powerMul *= G.JUST_BONUS;
     let dir = dir0, angleErr = 0, curve = 0;
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
@@ -512,11 +524,12 @@ const Core = (() => {
     if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
     pl.lastShotPos = pl.ball.pos.slice();
     pl.strokes++;
-    let opts = BallPhysics.shotOpts(club, power, powerMul, curve);
+    let opts = applyTraj(pl, BallPhysics.shotOpts(club, power, powerMul, curve));
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
     BallPhysics.launch(pl.ball, dir, opts);
     pl.ball.blasted = false;
-    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null };
+    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null, over: !!over };
+    if (over) { for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + "📯 パワー暴走！ 打ちすぎた！", 1500, "#ffaa55"); }
     const p = pl.lastShotPos;
     if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
     Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
@@ -538,6 +551,24 @@ const Core = (() => {
     if (s.rules.onShot) s.rules.onShot(s, pl);
   }
 
+  // エアホーン：構えている（方向指定・パワー中の）相手を最大パワー以上で暴発させる
+  function forceFire(s, pl, overshoot) {
+    if (pl.shot.state !== "aim" && pl.shot.state !== "power") return false;
+    if (!pl.shot.club) pl.shot.club = shotClub(pl.pid, pl, s);
+    pl.shot.overshoot = overshoot;
+    pl.shot.dir = rotate(pl.shot.dir, U.randn() * 12);
+    fire(s, pl, 1, false);
+    return true;
+  }
+  // CPU のショット（UI 操作なしで直接打つ）
+  function cpuShoot(s, pl, club, dir, gaugeVal, traj) {
+    if (pl.ball.moving || pl.holed || s.phase !== "play") return false;
+    pl.traj = traj || 0;
+    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs };
+    fire(s, pl, gaugeVal, true);
+    return true;
+  }
+
   // ---------------- ボール進行 ----------------
   function ballTick(s, pl, ms) {
     const ball = pl.ball;
@@ -553,6 +584,13 @@ const Core = (() => {
         if (s.rules.onLand) s.rules.onLand(s, pl, ev);
       } else if (ev.type === "wall") {
         Fx.sound(null, CFG.SFX.land, 0.5, 0.8, ball.pos, 30);
+      } else if (ev.type === "bumper") {
+        Fx.burst(ball.pos, [255, 120, 220], 14, 4);
+        Fx.sound(null, CFG.SFX.bumper, 0.7, 1.5, ball.pos, 40);
+      } else if (ev.type === "pad") {
+        Fx.burst(ball.pos, [255, 170, 40], 20, 5);
+        Fx.sound(null, CFG.SFX.pad, 0.8, 1.2, ball.pos, 40);
+        UI.flyingThrottled(pl.pid, "ジャンプ台！");
       } else if (ev.type === "leaf") {
         UI.flying(pl.pid, "木に当たった！");
       } else if (ev.type === "lip") {
@@ -601,11 +639,13 @@ const Core = (() => {
     const par = s.holes[s.holeIdx].par;
     if (ev.type === "water" || ev.type === "ob") {
       if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
+      if (ev.lava) Fx.burst(pl.ball.pos, [255, 120, 30], 30, 5);
       pl.strokes++;
-      const label = ev.type === "water" ? s.course.hazardName() + "ポチャ！" : "OB！";
-      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, "#66aaff");
-      UI.msg(pid, label + " 1 打罰。直前の位置から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
-      const back = pl.lastShotPos;
+      const label = ev.type === "water" ? (ev.lava ? "溶岩に落ちた！" : s.course.hazardName() + "ポチャ！") : "OB！";
+      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, ev.lava ? "#ff8844" : "#66aaff");
+      const alt = s.rules.penaltyPos ? s.rules.penaltyPos(s, pl) : null;
+      const back = alt ? alt.pos : pl.lastShotPos;
+      UI.msg(pid, label + " 1 打罰。" + (alt ? alt.label : "直前の位置") + "から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
       s.rules.onShotEnd(s, pl, "penalty-pending");
       Timers.after(700, () => {
         if (!alive()) return;
@@ -625,8 +665,9 @@ const Core = (() => {
     const lie = lieOf(s, pl);
     const left = U.yards(distToCup(s, pl));
     const moved = pl.lastShot ? U.yards(U.hyp2(pl.ball.pos[0] - pl.lastShot.start[0], pl.ball.pos[2] - pl.lastShot.start[2])) : 0;
-    UI.msg(pid, "● " + moved + "y 飛んで " + CFG.SURFACES[lie].name + " へ。残り " + left + "y", "#dddddd");
+    UI.msg(pid, "● " + moved + "y 飛んで " + (CFG.SURFACES[lie] || CFG.SURFACES[1]).name + " へ。残り " + left + "y", "#dddddd");
     if (lie === SURF.BUNKER) UI.flying(pid, "バンカー… ウェッジで脱出！");
+    else if (lie === SURF.ICE) UI.flying(pid, "氷の上… よく滑るぞ！");
     s.rules.onShotEnd(s, pl, "stop");
   }
 
@@ -711,6 +752,14 @@ const Core = (() => {
     if (!down) return;
     if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
     if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
+    if (id === "traj") { cycleTraj(s, pl); return; }
+    if (s.rules.onButton) s.rules.onButton(s, pl, id);
+  }
+  function cycleTraj(s, pl) {
+    pl.traj = ((pl.traj || 0) + 1) % CFG.TRAJ.length;
+    const t = trajOf(pl);
+    UI.flying(pl.pid, "弾道：" + t.name + (t.id === "high" ? "（障害物越え・止まりやすい）" : t.id === "low" ? "（低く転がす・風に強い）" : ""), 1300);
+    if (pl.shot.state === "aim") pl.shot.dirty = true;
   }
   function onSelectSlot(pid, slot) {
     const s = byPlayer[pid];
@@ -740,8 +789,114 @@ const Core = (() => {
     if (s.phase === "build" && s.viewer) return [s.viewer.x + 0.5, s.viewer.y + 1.1, s.viewer.z + 0.5];
     if (!s.course) return null;
     const pl = s.P[pid];
+    if (s.rules.respawnPos) { const r = s.rules.respawnPos(s, pl); if (r) return r; }
     const b = pl.holed ? s.course.cupPos() : pl.ball.pos;
-    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2]) + 0.1, b[2]];
+    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2], b[1]) + 0.1, b[2]];
+  }
+
+  // ---------------- 動くバンパー（回転バー・往復ブロック） ----------------
+  function spawnMoverMeshes(s) {
+    s.moverMeshes = [];
+    s.moverT0 = U.nowMs();
+    if (!s.course.movers.length) return;
+    const cubes = s.course.updateMovers(0);
+    let k = 0;
+    s.course.movers.forEach((mv, mi) => {
+      const h = s.course.moverHeight(mi);
+      for (let j = 0; j < mv.cubes.length; j++) {
+        const c = cubes[k++];
+        s.moverMeshes.push(MeshMgr.create(tag(s, "hole"), "Box", { width: 0.9, height: h, depth: 0.9, diffuseColor: [1, 0.3, 0.75], emissiveColor: [0.8, 0.15, 0.55] },
+          [c[0], meshY(c[1], h), c[2]]));
+      }
+    });
+  }
+  function moverTick(s) {
+    if (!s.course || !s.course.movers.length) return;
+    const cubes = s.course.updateMovers(U.nowMs() - (s.moverT0 || 0));
+    const ms = s.moverMeshes || [];
+    for (let k = 0; k < cubes.length && k < ms.length; k++) {
+      const c = cubes[k];
+      MeshMgr.move(ms[k], [c[0], c[1], c[2]]);
+    }
+    if (s.phase !== "play") return;
+    // 止まっているボールにバーが当たったら弾き飛ばす（罰なし扱い）
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      if (!pl || pl.holed || pl.ball.moving) continue;
+      const i = s.course.idx(pl.ball.pos[0], pl.ball.pos[2]);
+      if (i < 0) continue;
+      const mv = s.course.moverVel(i);
+      if (!mv || s.course.obstTop(i) <= pl.ball.pos[1] - CFG.PHYS.BALL_R) continue;
+      const sp = Math.max(6, Math.hypot(mv[0], mv[1]) * 1.3);
+      const l = Math.hypot(mv[0], mv[1]) || 1;
+      pl.ball.preBlastPos = pl.ball.pos.slice();
+      pl.ball.blasted = true;
+      BallPhysics.push(pl.ball, [mv[0] / l * sp, 3, mv[1] / l * sp]);
+      if (pl.shot.state !== "idle") cancelShot(s, pl, "バンパーに弾かれた！");
+      UI.flyingThrottled(pid, "ボールがバンパーに弾かれた！");
+    }
+  }
+
+  // ---------------- プレイヤーと地形ギミック（ジャンプ台・氷床・バンパー・溶岩・奈落） ----------------
+  function playerTerrainTick(s) {
+    const G = CFG.GIMMICK, now = U.nowMs(), course = s.course;
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      if (!pl || pl.isCpu) continue;
+      const p = A.quiet("getPosition", pid);
+      if (!p) continue;
+      const i = course.idx(p[0], p[2]);
+      const respawn = (msg) => {
+        const r = rescuePos(pid);
+        if (!r) return;
+        A.call("setPosition", pid, r[0], r[1], r[2]);
+        A.quiet("setVelocity", pid, 0, 0, 0);
+        UI.big(pid, msg, 1300, "#ffaa66");
+      };
+      if (i < 0) {
+        if (p[1] < CFG.BASE_Y + CFG.BATTLE.VOID_Y && s.mode === "battle") respawn("落下！ チェックポイントから復帰");
+        setFriction(pid, 1);
+        continue;
+      }
+      const lv = course.level(i, p[1]);
+      const feet = p[1] - lv.floor;
+      if (lv.floor < -9000) { if (p[1] < CFG.BASE_Y + CFG.BATTLE.VOID_Y && s.mode === "battle") respawn("落下！ チェックポイントから復帰"); continue; }
+      if (lv.surf === SURF.LAVA && feet < 0.6 && !lv.deck) { respawn("🔥 溶岩に落ちた！"); continue; }
+      if (feet < 0.45 && lv.surf === SURF.JUMP && !lv.deck && now >= (padCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd) {
+          padCd[pid] = now + G.PLAYER_PAD_CD_MS;
+          const v = pd.keep ? [0, pd.v[1], 0] : pd.v;
+          A.quiet("setVelocity", pid, v[0] * G.PLAYER_PAD_H, v[1] * G.PLAYER_PAD_V, v[2] * G.PLAYER_PAD_H);
+          Fx.burst([p[0], p[1] + 0.3, p[2]], [255, 170, 40], 16, 4);
+          Fx.sound(null, CFG.SFX.pad, 0.8, 1, p, 30);
+        }
+      }
+      setFriction(pid, feet < 0.6 && (lv.surf === SURF.ICE) ? G.ICE_FRICTION : 1);
+      // バンパー：周囲のセルに触れたら弾く
+      if (now >= (bumpCd[pid] || 0)) {
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          const j = course.idx(p[0] + dx * 0.75, p[2] + dz * 0.75);
+          if (j < 0 || course.obstKind(j) !== OBST.BUMPER || course.obstTop(j) <= p[1] + 0.2) continue;
+          const cx = Math.floor(p[0] + dx * 0.75) + 0.5, cz = Math.floor(p[2] + dz * 0.75) + 0.5;
+          let ux = p[0] - cx, uz = p[2] - cz;
+          const mv = course.moverVel(j);
+          if (mv) { ux += mv[0] * 0.15; uz += mv[1] * 0.15; }
+          const l = Math.hypot(ux, uz) || 1;
+          A.quiet("applyImpulse", pid, ux / l * G.BUMPER_KNOCK, 4, uz / l * G.BUMPER_KNOCK);
+          bumpCd[pid] = now + G.BUMPER_CD_MS;
+          Fx.sound(null, CFG.SFX.bumper, 0.6, 1.4, p, 30);
+          if (pl.shot.state !== "idle") cancelShot(s, pl, "バンパーに弾かれた！");
+          dz = 2; break;
+        }
+      }
+    }
+  }
+  function setFriction(pid, v) {
+    const cur = friction[pid] === undefined ? 1 : friction[pid];
+    if (cur === v) return;
+    friction[pid] = v;
+    A.quiet("setClientOption", pid, "groundFrictionScale", v);
   }
 
   // ---------------- tick ----------------
@@ -754,7 +909,10 @@ const Core = (() => {
     for (const s of all()) {
       guard("session " + s.mode, () => {
         if (s.phase === "build") buildTick(s);
-        else if (s.phase === "play") {
+        if (s.phase === "intro" || s.phase === "play" || s.phase === "holeEnd") moverTick(s);
+        if (s.phase === "play") {
+          s.terrainAcc = (s.terrainAcc || 0) + ms;
+          if (s.terrainAcc >= CFG.GIMMICK.TICK_MS) { s.terrainAcc = 0; playerTerrainTick(s); }
           for (const pid of s.order) {
             const pl = s.P[pid];
             if (!pl) continue;
@@ -775,6 +933,6 @@ const Core = (() => {
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
     teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
     distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
-    scoreLabel, totalStrokes, totalToPar,
+    scoreLabel, totalStrokes, totalToPar, fire, forceFire, cpuShoot, trajOf, applyTraj, shotOptsFor, lieMul,
   };
 })();

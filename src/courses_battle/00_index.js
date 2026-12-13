@@ -4,9 +4,12 @@
 //  各ステージファイル（01_meadow.js 〜 06_neon.js）は純粋なデータ（設計図）だけを持つ。
 //  形式は 03_courses_normal.js と同じ + 以下：
 //    theme : CFG.THEMES のキー（ブロック・地面挙動の上書き）
-//    items : [[x, z], ...]  アイテムボックスの位置（void / 水の上は自動で除外）
-//  ステージ定義： { no, id, name, theme(表示名), themeId, planned(予定ホール数), holes:[設計図...] }
-//  まだ 5 ホール揃っていないステージは planned との差を「予定」として表示する（遊べるのは収録分だけ）。
+//    items : [[x, z], ...]  アイテムボックスの位置（3〜6 個。void / 水の上は自動で除外。橋の上は OK）
+//    cps   : [[x, z], ...]  チェックポイント（ティー側から順番に）
+//    route : "安全：… ／ 近道：…"  ホール開始時に表示する攻略ルート
+//    地形ギミック（heights / ice / jump / lava / void / bumpers / decks / movers）は 02_course_gen.js 先頭を参照
+//  ステージ定義： { no, id, name, theme(表示名), themeId, planned(ホール数), holes:[設計図...] }
+//  build.js が全ホールを CPU に回らせてクリアできるか検査する。
 // =====================================================================
 
 const BattleCourses = (() => {

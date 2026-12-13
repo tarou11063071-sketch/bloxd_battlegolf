@@ -51,6 +51,8 @@ const Main = (() => {
     { id: "aim_right", icon: "arrow-right", keycode: "ArrowRight", description: "方向を右へ" },
     { id: "aim_cancel", icon: "xmark", keycode: "KeyX", description: "ショットをキャンセル" },
     { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
+    { id: "traj", icon: "arrows-up-down", keycode: "KeyT", description: "弾道切替（標準 / 高弾道 / 低弾道）" },
+    { id: "dive", icon: "person-running", keycode: "KeyV", description: "バトル：ダイブ（回避・アイテム奪取）" },
   ];
 
   function onJoin(pid) {
@@ -160,8 +162,34 @@ onPlayerAttemptChangeBlock = (playerId, x, y, z) => {
   return r;
 };
 
-// クラブ・アイテムは捨てられない
-onPlayerDropItem = (playerId) => "preventDrop";
+// クラブは捨てられない。バトルのアイテム（6〜8 番）は Q で「捨てる」（地面には落とさない）
+onPlayerDropItem = (playerId, x, y, z, itemName, itemAmount, fromIdx) => {
+  let r = "preventDrop";
+  guard("onPlayerDropItem", () => {
+    const s = Core.sessionOf(playerId);
+    if (s && s.rules.onDrop && s.P[playerId] && s.rules.onDrop(s, s.P[playerId], fromIdx)) r = "allowButNoDroppedItemCreated";
+  });
+  return r;
+};
+
+// バトル中のクラブ殴り：ダメージの代わりにスタン＋スピードブースト。それ以外の PvP ダメージは無効
+onPlayerDamagingOtherPlayer = (attackingPlayer, damagedPlayer) => {
+  guard("onPlayerDamagingOtherPlayer", () => {
+    const s = Core.sessionOf(attackingPlayer);
+    if (s && s.mode === "battle" && Core.sessionOf(damagedPlayer) === s && s.rules.clubHit) s.rules.clubHit(s, attackingPlayer, damagedPlayer);
+  });
+  return "preventDamage";
+};
+// CPU ライバル（メッシュ）を殴った
+onPlayerDamagingMeshEntity = (playerId, damagedId) => {
+  guard("onPlayerDamagingMeshEntity", () => { Cpu.onMeshHit(playerId, damagedId); });
+};
+// ゲーム中は倒れない
+onAttemptKillPlayer = (killedPlayer) => {
+  let r;
+  guard("onAttemptKillPlayer", () => { if (Core.sessionOf(killedPlayer) || Hub.known(killedPlayer)) r = "preventDeath"; });
+  return r;
+};
 
 onRespawnRequest = (playerId) => {
   let pos;

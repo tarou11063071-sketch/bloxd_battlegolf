@@ -71,28 +71,57 @@ const missing = required.filter((n) => typeof ctx[n] !== "function");
 if (missing.length) { console.error("✘ callbacks not defined: " + missing.join(", ")); process.exit(1); }
 console.log("✔ callbacks defined: " + required.join(", "));
 
-// ---- 3) 設計図チェック（全ホールがコンパイルできるか：通常 5 + バトル全ステージ） ----
+// ---- 3) 設計図チェック（全ホールがコンパイルできるか：通常 5 + バトル 6 ステージ × 5 ホール） ----
+//   バトル：アイテムボックス 3〜6 個・チェックポイントあり・動くバンパーのメッシュ数、
+//           さらに CPU のショット計画 AI（CpuPlanner）で実際に 1 ホール回ってみて「クリアできる」ことを確認する
 const check = vm.runInContext(`(() => {
   const r = [];
   const one = (d, arena) => {
     const g = CourseGen.compile(d);
     const c = Course(g, arena);
     const t = c.teePos(), p = c.cupPos();
-    let items = 0;
-    if (g.items) items = g.items.length;
-    return d.id + " PAR" + d.par + " " + g.W + "x" + g.L + " " + Math.round(Math.hypot(p[0]-t[0], p[2]-t[2]) * CFG.YARDS_PER_BLOCK) + "y" + (items ? " box" + items : "");
+    return { g, c, line: d.id + " PAR" + d.par + " " + g.W + "x" + g.L + " " + Math.round(Math.hypot(p[0]-t[0], p[2]-t[2]) * CFG.YARDS_PER_BLOCK) + "y" };
   };
-  for (const d of COURSES_NORMAL) r.push(one(d, CFG.ARENAS.normal));
-  const stages = [];
+  for (const d of COURSES_NORMAL) r.push(one(d, CFG.ARENAS.normal).line);
+  const stages = [], errors = [];
   for (const st of BattleCourses.all()) {
     if (!CFG.THEMES[st.themeId]) throw new Error("unknown theme " + st.themeId);
-    const hs = st.holes.map((d) => one(d, CFG.ARENAS.battle));
-    stages.push("STAGE" + st.no + " " + st.theme + " (" + st.holes.length + "/" + st.planned + "): " + hs.join(", "));
+    if (st.holes.length !== st.planned) errors.push("STAGE" + st.no + " has " + st.holes.length + "/" + st.planned + " holes");
+    const hs = [];
+    for (const d of st.holes) {
+      const o = one(d, CFG.ARENAS.battle);
+      const g = o.g;
+      if (g.items.length < 3 || g.items.length > 6) errors.push(d.id + ": item boxes " + g.items.length + " (3-6)");
+      if (!g.cps.length) errors.push(d.id + ": no checkpoints");
+      if (!d.route) errors.push(d.id + ": route (safe / risky) missing");
+      const cubes = o.c.updateMovers(0).length;
+      if (cubes > 40) errors.push(d.id + ": too many mover cubes " + cubes);
+      const sol = CpuPlanner.solve(o.c, d.par + 6);
+      if (!sol.holed) errors.push(d.id + ": CPU could not hole out [" + sol.log.join(" ") + "]");
+      const gim = [];
+      if (g.pads.length) gim.push("jump" + g.pads.length);
+      if (g.s.some((v) => v === SURF.ICE)) gim.push("ice");
+      if (g.obstKind.some((v) => v === OBST.BUMPER)) gim.push("bumper");
+      if (g.deckH.some((v) => v !== NO_DECK)) gim.push("deck");
+      if (g.s.some((v) => v === SURF.LAVA)) gim.push("lava");
+      if (g.s.some((v) => v === SURF.WATER)) gim.push("water");
+      if (g.s.some((v) => v === SURF.VOID)) gim.push("void");
+      if (g.movers.length) gim.push("mover" + g.movers.length);
+      let hmin = 99, hmax = -99;
+      for (let i = 0; i < g.N; i++) if (g.s[i] !== SURF.VOID) { hmin = Math.min(hmin, g.h[i]); hmax = Math.max(hmax, g.h[i]); }
+      if (hmax - hmin >= 5) gim.push("h" + hmin + ".." + hmax);
+      hs.push(o.line + " box" + g.items.length + " cp" + g.cps.length + " [" + gim.join(",") + "] CPU " + sol.strokes + "打 「" + d.name + "」");
+    }
+    stages.push({ head: "STAGE" + st.no + " " + st.name + " (" + st.holes.length + "/" + st.planned + ")", hs });
   }
-  return { normal: r, stages };
+  return { normal: r, stages, errors };
 })()`, ctx);
 console.log("✔ courses(normal): " + check.normal.join(" | "));
-for (const l of check.stages) console.log("✔ courses(battle) " + l);
+for (const st of check.stages) {
+  console.log("✔ courses(battle) " + st.head);
+  for (const l of st.hs) console.log("    " + l);
+}
+if (check.errors.length) { console.error("✘ course check:\n  " + check.errors.join("\n  ")); process.exit(1); }
 
 if (process.argv.includes("--smoke")) {
   const { runSmoke } = require("./test/smoke.js");

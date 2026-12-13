@@ -25,6 +25,7 @@ const BallPhysics = (() => {
       curve: [0, 0],     // サイドスピンによる横加速度（ブロック/秒²）
       club: null,
       lipCd: 0,
+      padCd: 0,
       maxY: pos[1],
       carry: null,       // 最初の着地点までの水平距離
       startPos: [pos[0], pos[1], pos[2]],
@@ -51,8 +52,10 @@ const BallPhysics = (() => {
     if (!opts.putter) ball.pos[1] += 0.05;
   }
 
-  // dt 秒だけ進める。戻り値 = null | {type:'stop'|'water'|'ob'|'cup'|'land'|'wall', ...}
-  // 'land' と 'wall' は演出用の通知（続行）
+  // dt 秒だけ進める。戻り値 = null | {type:'stop'|'water'|'ob'|'cup'|'land'|'wall'|'bumper'|'pad'|'leaf'|'lip', ...}
+  // 'land' 'wall' 'bumper' 'pad' は演出用の通知（続行）
+  const lvC = { floor: 0, ceil: 0, surf: 0, deck: false, kind: 0, solid: false, obst: false };
+  const lvN = { floor: 0, ceil: 0, surf: 0, deck: false, kind: 0, solid: false, obst: false };
   function step(ball, course, wind, dt) {
     if (!ball.moving) return null;
     const g = P.GRAVITY;
@@ -61,6 +64,7 @@ const BallPhysics = (() => {
     let note = null;
     ball.t += dt;
     if (ball.lipCd > 0) ball.lipCd -= dt;
+    if (ball.padCd > 0) ball.padCd -= dt;
 
     if (!ball.onGround) {
       vel[1] -= g * dt;
@@ -74,11 +78,11 @@ const BallPhysics = (() => {
     const ci = course.idx(pos[0], pos[2]);
     const ni = course.idx(nx, nz);
 
-    // ---- 範囲外（島の外） → 地表高さより下へ落ちたら OB ----
+    // ---- 範囲外（島の外・奈落） → 地表高さより下へ落ちたら OB ----
     if (ni < 0) {
       pos[0] = nx; pos[1] = ny; pos[2] = nz;
       if (ball.onGround) ball.onGround = false;
-      if (ny < CFG.BASE_Y + 0.5 || ball.t > P.MAX_SIM_SEC) return { type: "ob" };
+      if (ny < CFG.BASE_Y + CFG.H_MIN - 1 || ball.t > P.MAX_SIM_SEC) { ball.moving = false; return { type: "ob" }; }
       return null;
     }
 
@@ -91,18 +95,37 @@ const BallPhysics = (() => {
       if (!ball.inLeaves) { ball.inLeaves = true; note = { type: "leaf" }; }
     } else ball.inLeaves = false;
 
-    // 幹・壁・杭は「高くなった地面」として扱う（横からは壁、上からは着地面）
-    const hasObst = course.obstTop(ni) > -9999;
-    const sNew = hasObst ? SURF.ROUGH : course.surf(ni);
-    const topNew = effTop(course, ni);
+    // 今いる層（橋の上 / 下）を基準に、移動先セルの床・天井を求める
+    course.level(ni, pos[1] - R, lvN);
+    if (ci >= 0) course.level(ci, pos[1] - R, lvC); else { lvC.floor = lvN.floor; lvC.ceil = 1e9; lvC.deck = false; }
+
+    // 橋の側面・上層の縁に横から当たった
+    if (lvN.solid && ni !== ci) {
+      reflectXZ(ball, nx, nz, P.WALL_E);
+      return note || { type: "wall" };
+    }
+    // 天井（トンネル・橋の下）
+    if (ny + R > lvN.ceil) {
+      ny = lvN.ceil - R - 0.01;
+      if (vel[1] > 0) vel[1] = -vel[1] * 0.3;
+    }
+
+    const sNew = lvN.surf;
+    const topNew = lvN.floor;
     const groundNew = topNew + R;
+    if (topNew < -9000) { // 奈落（橋の下の void）を落下中
+      pos[0] = nx; pos[1] = ny; pos[2] = nz;
+      if (ball.onGround) ball.onGround = false;
+      if (ny < CFG.BASE_Y + CFG.H_MIN - 1 || ball.t > P.MAX_SIM_SEC) { ball.moving = false; return { type: "ob" }; }
+      return null;
+    }
 
     // ---- カップマグネット（アイテム）：カップ周辺の転がるボールを強く引き寄せる ----
-    if (ball.magnet && ball.onGround && ni >= 0) {
+    if (ball.magnet && ball.onGround && !lvN.deck) {
       const cp = course.cupPos();
       const dx = nx - cp[0], dz = nz - cp[2];
       const d = Math.sqrt(dx * dx + dz * dz);
-      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05) {
+      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05 && Math.abs(ny - cp[1]) < 1.5) {
         vel[0] -= dx / d * 9 * dt; vel[2] -= dz / d * 9 * dt;
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 4) { vel[0] *= 4 / hs; vel[2] *= 4 / hs; }
@@ -110,7 +133,7 @@ const BallPhysics = (() => {
     }
 
     // ---- カップ判定 ----
-    if (ni === course.cupIdx()) {
+    if (ni === course.cupIdx() && !lvN.deck) {
       const cp = course.cupPos();
       const dx = nx - cp[0], dz = nz - cp[2];
       const d = Math.sqrt(dx * dx + dz * dz);
@@ -123,7 +146,7 @@ const BallPhysics = (() => {
       if (d < P.CUP_R && ny < groundNew + 0.6) {
         const sp = Math.sqrt(hs * hs + vel[1] * vel[1]);
         const descending = vel[1] <= 0.5;
-        if ((ball.onGround && hs <= P.CUP_ROLL_MAX) || (!ball.onGround && descending && sp <= P.CUP_DUNK_MAX)) {
+        if ((ball.onGround && hs <= P.CUP_ROLL_MAX) || (!ball.onGround && descending && sp <= P.CUP_DUNK_MAX) || (ball.magnet && hs <= P.CUP_ROLL_MAX * 1.6)) {
           pos[0] = cp[0]; pos[1] = cp[1] - 0.45; pos[2] = cp[2];
           ball.moving = false;
           return { type: "cup", dunk: !ball.onGround && ball.bounces === 0 };
@@ -142,13 +165,22 @@ const BallPhysics = (() => {
 
     // ---- 地面との接触 ----
     if (ny < groundNew) {
-      const topCur = ci >= 0 ? effTop(course, ci) : topNew;
-      const stepUp = topNew - topCur;
+      const stepUp = topNew - lvC.floor;
       const cameFromAbove = pos[1] >= groundNew - 0.02;
       if (!cameFromAbove && ni !== ci && stepUp > 0.5) {
-        // 段差（横から当たった）
+        // 段差・壁・バンパー（横から当たった）
         const hs2 = vel[0] * vel[0] + vel[2] * vel[2];
-        if (ball.onGround && !hasObst && stepUp <= 1.01 && hs2 > 2 * g * stepUp * P.STEP_CLIMB_MARGIN) {
+        if (lvN.kind === OBST.BUMPER) {
+          reflectXZ(ball, nx, nz, P.BUMPER_E);
+          const mv = course.moverVel && course.moverVel(ni);
+          if (mv) { vel[0] += mv[0] * 0.8; vel[2] += mv[1] * 0.8; }
+          const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
+          // 加速は反発係数だけ（最低速度は動くバンパーに叩かれた時のみ。止まりかけの球が永久に往復しないように）
+          const want = mv ? U.clamp(hs, P.BUMPER_MIN, P.BUMPER_MAX) : Math.min(hs, P.BUMPER_MAX);
+          if (hs > 0.01) { vel[0] *= want / hs; vel[2] *= want / hs; }
+          return { type: "bumper" };
+        }
+        if (ball.onGround && !lvN.obst && stepUp <= 1.01 && hs2 > 2 * g * stepUp * P.STEP_CLIMB_MARGIN) {
           // 勢いがあれば 1 段乗り上げる（エネルギーを失う）
           const k = Math.sqrt((hs2 - 2 * g * stepUp * P.STEP_CLIMB_MARGIN) / hs2);
           vel[0] *= k; vel[2] *= k;
@@ -157,10 +189,10 @@ const BallPhysics = (() => {
           reflectXZ(ball, nx, nz, P.WALL_E);
           return note || { type: "wall" };
         }
-      } else if (sNew === SURF.WATER) {
+      } else if (isHazard(sNew)) {
         pos[0] = nx; pos[1] = groundNew - 0.3; pos[2] = nz;
         ball.moving = false;
-        return { type: "water" };
+        return { type: "water", lava: sNew === SURF.LAVA };
       } else {
         const sd = surfDef(sNew, course);
         const vy = -vel[1];
@@ -172,6 +204,7 @@ const BallPhysics = (() => {
           if (vy > P.BOUNCE_MIN_VY) {
             let e = sd.e * (first ? (club.bounceMul || 1) : 1);
             let keep = sd.keep * (first ? (club.landKeep || 1) : 1);
+            if (keep > 0.99) keep = 0.99;
             vel[1] = vy * e;
             vel[0] *= keep; vel[2] *= keep;
             ball.bounces++;
@@ -188,6 +221,20 @@ const BallPhysics = (() => {
       }
     }
 
+    // ---- ジャンプ台：触れたら打ち出す ----
+    if (sNew === SURF.JUMP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0) {
+      const pd = course.pad(ni);
+      if (pd) {
+        if (pd.keep) vel[1] = pd.v[1];
+        else { vel[0] = pd.v[0]; vel[1] = pd.v[1]; vel[2] = pd.v[2]; }
+        ball.onGround = false;
+        ball.padCd = P.PAD_CD;
+        ball.curve = [0, 0];
+        pos[0] = nx; pos[1] = groundNew + 0.05; pos[2] = nz;
+        return { type: "pad" };
+      }
+    }
+
     // ---- 転がり ----
     if (ball.onGround) {
       // 足元が無くなった（段差を下りる / 池へ転がり落ちる）
@@ -197,6 +244,16 @@ const BallPhysics = (() => {
         ny = groundNew;
         vel[1] = 0;
         const sd = surfDef(sNew, course);
+        // 斜面：下り方向へ加速（橋の上・障害物の上は平ら）
+        let slopeA = 0;
+        if (!lvN.deck && !lvN.obst && course.slope) {
+          const sl = course.slope(ni);
+          if (sl[0] || sl[1]) {
+            vel[0] -= sl[0] * P.SLOPE_ACCEL * dt;
+            vel[2] -= sl[1] * P.SLOPE_ACCEL * dt;
+            slopeA = Math.sqrt(sl[0] * sl[0] + sl[1] * sl[1]) * P.SLOPE_ACCEL;
+          }
+        }
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;
@@ -206,7 +263,7 @@ const BallPhysics = (() => {
           vel[0] *= k; vel[2] *= k;
         }
         if (sNew === SURF.OB) { pos[0] = nx; pos[1] = ny; pos[2] = nz; ball.moving = false; return { type: "ob" }; }
-        if (Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]) < P.STOP_SPEED) {
+        if (Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]) < P.STOP_SPEED && slopeA < sd.roll * 0.9) {
           pos[0] = nx; pos[1] = ny; pos[2] = nz;
           vel[0] = vel[1] = vel[2] = 0;
           ball.moving = false;
@@ -222,16 +279,13 @@ const BallPhysics = (() => {
       vel[0] = vel[1] = vel[2] = 0;
       const i = course.idx(pos[0], pos[2]);
       if (i < 0) return { type: "ob" };
-      if (course.surf(i) === SURF.WATER) return { type: "water" };
-      pos[1] = effTop(course, i) + R;
+      const lv = course.level(i, pos[1] - R, lvN);
+      if (lv.floor < -9000) return { type: "ob" };
+      if (isHazard(lv.surf)) return { type: "water", lava: lv.surf === SURF.LAVA };
+      pos[1] = lv.floor + R;
       return { type: "stop" };
     }
     return note;
-  }
-
-  function effTop(course, i) {
-    const t = course.top(i), o = course.obstTop(i);
-    return o > t ? o : t;
   }
 
   // 壁反射：どの軸のセル境界をまたいだかで反転する軸を決める
@@ -271,6 +325,8 @@ const BallPhysics = (() => {
     return {
       idx: (x, z) => 0, surf: () => surfCode, top: () => 0, obstTop: () => -9999,
       leafLo: () => 9999, leafHi: () => -9999, cupIdx: () => -1, cupPos: () => [0, 0, 0],
+      level: (i, y, o) => { o.floor = 0; o.ceil = 1e9; o.surf = surfCode; o.deck = false; o.kind = 0; o.solid = false; o.obst = false; return o; },
+      pad: () => null, slope: null,
     };
   }
   function simulateDistance(club, power, surfCode) {
@@ -331,12 +387,21 @@ const BallPhysics = (() => {
       if (!b.onGround && acc >= 150) { acc = 0; path.push(b.pos.slice()); }
       for (const e of evs) {
         if (e.type === "land" && carry === null) carry = b.pos.slice();
-        if (e.type === "water" || e.type === "ob" || e.type === "cup") end = e.type;
+        if (end === "stop" && (e.type === "water" || e.type === "ob" || e.type === "cup")) { end = e.type; b.moving = false; }
       }
     }
     path.push(b.pos.slice());
     return { carry: carry || b.pos.slice(), rest: b.pos.slice(), path, end };
   }
 
-  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict };
+  // 弾道（CFG.TRAJ の 1 つ）をショット設定に反映。パターと標準はそのまま
+  function withTraj(opts, t) {
+    if (!t || opts.putter || t.id === "mid") return opts;
+    return Object.assign({}, opts, {
+      loftDeg: Math.min(70, opts.loftDeg * t.loftMul + t.loftAdd), speed: opts.speed * t.speedMul,
+      landKeep: (opts.landKeep || 1) * t.keepMul, bounceMul: (opts.bounceMul || 1) * t.bounceMul,
+    });
+  }
+
+  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict, withTraj };
 })();

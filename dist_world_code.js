@@ -1,8 +1,8 @@
 // =====================================================================
-// Bloxd Golf  World Code  (version 0.2.1)
+// Bloxd Golf  World Code  (version 0.3.0)
 // 自動生成ファイル：直接編集せず src/ を編集して `node build.js` を実行してください。
 // 使い方：Bloxd.io のワールドで F8 → World Code にこのファイルの中身を全部貼り付けて保存。
-// files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 07_mode_normal.js, 08_mode_score.js, 09_mode_battle.js, 10_items.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
+// files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 07_mode_normal.js, 08_mode_score.js, 09_mode_battle.js, 10_items.js, 10b_cpu.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
 // =====================================================================
 
 // ----- 00_util.js --------------------------------------------------
@@ -54,17 +54,35 @@ const Log = (() => {
   return { err, info };
 })();
 
+// ---------------------------------------------------------------------
+// 仮想プレイヤー（CPU ライバル）。id は "cpu:" で始まる文字列。
+// A.call / A.quiet の第 1 引数が仮想プレイヤーなら api を呼ばずに handler（Cpu モジュール）へ回す
+// → ゲームロジック側はプレイヤーと CPU を区別せずに getPosition / applyImpulse などを呼べる
+// ---------------------------------------------------------------------
+const Virt = (() => {
+  const ents = {};
+  let handler = null;
+  function has(id) { return typeof id === "string" && id.indexOf("cpu:") === 0 && !!ents[id]; }
+  function add(id) { ents[id] = true; }
+  function remove(id) { delete ents[id]; }
+  function setHandler(fn) { handler = fn; }
+  function handle(name, args) { return handler ? handler(name, args) : undefined; }
+  return { has, add, remove, setHandler, handle };
+})();
+
 // api.xxx を「存在すれば・例外を握りつぶして」呼ぶ
 const A = (() => {
   function has(name) {
     try { return typeof api !== "undefined" && typeof api[name] === "function"; } catch (e) { return false; }
   }
   function call(name, ...args) {
+    if (Virt.has(args[0])) { try { return Virt.handle(name, args); } catch (e) { Log.err("virt." + name, e); return undefined; } }
     if (!has(name)) return undefined;
     try { return api[name](...args); } catch (e) { Log.err("api." + name, e); return undefined; }
   }
   // 失敗を静かに無視する版（効果音など、無くても困らないもの）
   function quiet(name, ...args) {
+    if (Virt.has(args[0])) { try { return Virt.handle(name, args); } catch (e) { return undefined; } }
     if (!has(name)) return undefined;
     try { return api[name](...args); } catch (e) { return undefined; }
   }
@@ -173,7 +191,7 @@ const Db = (() => {
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.2.1",
+  VERSION: "0.3.0",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -186,8 +204,10 @@ const CFG = {
     battle: { x: 1400, z: 1000 },
   },
   BASE_Y: 70,
-  FLOOR_DEPTH: 3,        // 地表の下に敷く土の層数
-  CLEAR_HEIGHT: 16,      // 地表から上をこの高さまで Air で掃除する（前ホールの残骸・木を消す）
+  FLOOR_DEPTH: 3,        // 一番低い地面（H_MIN）の下に敷く土の層数
+  H_MIN: -4,             // 設計図の高さの範囲（BASE_Y からの相対・整数）。塔・高台・谷を作れる
+  H_MAX: 18,
+  CLEAR_HEIGHT: 28,      // BASE_Y から上をこの高さまで Air で掃除する（前ホールの残骸・木・橋を消す）
   MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
   MAX_HOLE_L: 230,
 
@@ -204,7 +224,7 @@ const CFG = {
   ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
   // ---- 生成エンジン -------------------------------------------------
-  BUILD_BUDGET_PER_TICK: 6000,   // 1tick あたりに設置する最大ブロック数（目安）
+  BUILD_BUDGET_PER_TICK: 8000,   // 1tick あたりに設置する最大ブロック数（目安）
   BUILD_RETRY_MS: 6000,          // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
   BUILD_GIVEUP_MS: 30000,        // それでも無理なら強制設置
   HOLE_INTRO_MS: 3600,           // ホール紹介フライオーバー時間
@@ -234,7 +254,30 @@ const CFG = {
     CUP_ROLL_MAX: 6.5,    // これより速く転がると蹴られる（リップアウト）
     CUP_DUNK_MAX: 13,     // 直接カップインできる最大速度
     SUBSTEP_MAX_MOVE: 0.25,
+    BUMPER_E: 1.3,       // バンパー壁の反発（1 超 = 当たると加速して跳ね返る）
+    BUMPER_MIN: 7,        // バンパーで跳ね返った後の最低速度
+    BUMPER_MAX: 26,
+    SLOPE_ACCEL: 6.5,     // 斜面を転がる時の加速（傾き 1 = 45°あたり）
+    PAD_CD: 0.35,         // ジャンプ台の再発動までの秒数
   },
+
+  // ---- 地形ギミック（プレイヤー側の効果） ----
+  GIMMICK: {
+    PLAYER_PAD_H: 0.9,    // ジャンプ台の速度 → プレイヤーへ与える速度の倍率（横）
+    PLAYER_PAD_V: 1.35,   //                                          （縦）
+    PLAYER_PAD_CD_MS: 700,
+    ICE_FRICTION: 0.12,   // 氷床の上の groundFrictionScale（1 = 通常）
+    BUMPER_KNOCK: 11,     // バンパー・回転バーに触れたプレイヤーへのノックバック
+    BUMPER_CD_MS: 650,
+    TICK_MS: 100,         // プレイヤーの地形判定の間隔
+  },
+
+  // ---- 弾道（T キーで切替。全モード共通・パター以外） ----
+  TRAJ: [
+    { id: "mid",  name: "標準",   loftAdd: 0,   loftMul: 1,    speedMul: 1,    keepMul: 1,    bounceMul: 1 },
+    { id: "high", name: "高弾道", loftAdd: 16,  loftMul: 1,    speedMul: 0.95, keepMul: 0.55, bounceMul: 0.7 },
+    { id: "low",  name: "低弾道", loftAdd: 0,   loftMul: 0.45, speedMul: 0.97, keepMul: 1.25, bounceMul: 1.15 },
+  ],
 
   // ---- 地面（サーフェス）ごとの挙動 ------------------------------------
   // e: 縦の反発係数 / keep: 着地時に残る横速度 / roll: 転がり減速(ブロック/秒²) / lin: 速度比例の減衰
@@ -247,6 +290,9 @@ const CFG = {
     5: { key: "water",   name: "池",         e: 0,    keep: 0,    roll: 99,   lin: 9,   lie: { power: 1, disp: 1, wedgePower: 1 } },
     6: { key: "ob",      name: "OB",         e: 0.2,  keep: 0.5,  roll: 12,   lin: 1,   lie: { power: 1, disp: 1, wedgePower: 1 } },
     7: { key: "tee",     name: "ティー",     e: 0.33, keep: 0.80, roll: 8,    lin: 0.6, lie: { power: 1.03, disp: 0.9, wedgePower: 1.0 } },
+    8: { key: "ice",     name: "氷床",       e: 0.28, keep: 0.97, roll: 0.45, lin: 0.04, lie: { power: 0.95, disp: 1.25, wedgePower: 0.95 } },
+    9: { key: "jump",    name: "ジャンプ台", e: 0.3,  keep: 0.9,  roll: 4,    lin: 0.3, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
+    10: { key: "lava",   name: "溶岩",       e: 0,    keep: 0,    roll: 99,   lin: 9,   lie: { power: 1, disp: 1, wedgePower: 1 } },
   },
 
   // ---- クラブ ---------------------------------------------------------
@@ -298,52 +344,78 @@ const CFG = {
 
   // ---- バトルゴルフ ----
   BATTLE: {
-    REACH: 3.2,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
-    HOLE_TIME_MS: 180000,       // 1 ホールの制限時間
-    AFTER_FIRST_MS: 30000,      // 誰かがカップインしたら残りはこの時間で締め切り
-    POINTS: [10, 8, 6, 5, 4, 3, 2, 1],
-    ITEM_SLOTS: [5, 6, 7, 8],   // ホットバー 6〜9 番にアイテム（最大 4 個）
+    REACH: 2.5,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
+    HOLE_TIME_MS: 170000,       // 1 ホールの制限時間
+    OVERTIME_MS: 25000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り
+    POINTS: [10, 8, 6, 5, 4, 3, 2, 1], // ゴール順位ポイント
+    STROKE_BONUS_BASE: 3,       // 打数ボーナス = max(0, PAR + この値 - 打数)
+    KO_POINT: 2,                // 相手をスタンさせた 1 回あたり
+    KO_CAP: 6,                  // 1 ホールの KO ポイント上限
+    ITEM_SLOTS: [5, 6, 7],      // ホットバー 6〜8 番にアイテム（最大 3 個）
     BOX_TOUCH_R: 1.5,
-    BOX_RESPAWN_MS: 9000,
+    BOX_RESPAWN_MS: 8000,
     GAUGE_MUL: 0.85,            // バトルはゲージが少し速い
     DEFAULT_STAGE: 1,
+    CP_R: 2.6,                  // チェックポイント通過判定の半径
+    CLUB_STUN_MS: 1300,         // クラブ殴り：相手のスタン時間
+    CLUB_BOOST_MS: 2600,        //            自分のスピードブースト
+    CLUB_BOOST: 1.55,
+    CLUB_CD_MS: 1500,
+    DIVE_CD_MS: 3200,           // ダイブ（V キー）
+    DIVE_IFRAME_MS: 650,        // ダイブ中は飛び道具を避けられる
+    DIVE_SPEED: 15, DIVE_UP: 3.5,
+    VOID_Y: -7,                 // BASE_Y からこれより下に落ちたプレイヤーはチェックポイントへ
+    CPU: true,                  // 1 人で始めたら CPU ライバルを追加
+    CPU_NAME: "🤖 CPU",
+    CPU_SPEED: 5.2,             // CPU の走る速さ（ブロック/秒）
+    CPU_THINK_MS: 1300,
+    CPU_AIM_ERR_DEG: 2.2,
+    CPU_POWER_ERR: 0.05,
   },
 
-  // ---- 全 15 種アイテム（バトルゴルフ） ----
-  // tier: weak / mid / strong（後ろの順位ほど strong が出やすい重み付け抽選）
-  // items: インベントリに表示する実在アイテム名の候補（無効なら次。最後は確実に存在する名前）
+  // ---- 全 17 種アイテム（バトルゴルフ） ----
+  // tier: weak / mid / strong / rare（後ろの順位ほど strong / rare が出やすい重み付け抽選）
+  // items: インベントリに表示する実在アイテム名の候補（右クリックしても何も起きない素材アイテム。最後は確実に存在する名前）
+  // uses: 使用回数（地雷 3 個・エレファントガン 2 発）
   ITEMS: [
-    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Siege Core", "Iron Bar"], desc: "向いた方向へ発射。着弾で爆発＆吹き飛ばし" },
-    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Choir Bell", "Iron Bar"], desc: "周囲の敵のショットを妨害＆弾き飛ばす" },
-    { id: "mine",     name: "地雷",               tier: "mid",    items: ["Molten Cog", "Iron Bar"], desc: "足元に設置。踏んだ敵を空へ吹き飛ばす" },
-    { id: "cart",     name: "ゴルフカート",       tier: "mid",    items: ["Flywheel", "Iron Bar"], desc: "8 秒間超高速移動＋体当たりで吹き飛ばし" },
-    { id: "laser",    name: "軌道レーザー",       tier: "strong", items: ["Radiant Spark", "Iron Bar"], desc: "狙った敵（いなければ 1 位）の頭上から極太レーザー" },
-    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Leather", "Iron Bar"], desc: "10 秒間超ハイジャンプ" },
-    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Ammo", "Iron Bar"], desc: "遠距離の敵をスタン＆ノックバック" },
-    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coal", "Iron Bar"], desc: "12 秒間 移動速度＆パワー溜め速度 UP" },
-    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Frost Shard", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬け" },
-    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾爆発" },
-    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Cotton", "Iron Bar"], desc: "竜巻で敵とボールを吹き飛ばす" },
-    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Iron Fragment", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内のボールを自動吸引" },
-    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Moonstone", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して足止め" },
-    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Lunite", "Iron Bar"], desc: "1 位のプレイヤーと位置（ボールごと）を入れ替える" },
-    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Golem Eye", "Iron Bar"], desc: "6 秒間 透明化＋全妨害無効" },
+    { id: "rocket",   name: "ロケットランチャー", tier: "mid",    items: ["Siege Core", "Iron Bar"], desc: "敵をロックオンして追尾ミサイル。着弾でスタン" },
+    { id: "airhorn",  name: "エアホーン",         tier: "weak",   items: ["Choir Bell", "Iron Bar"], desc: "構えている敵のパワーを暴走させて打ちすぎさせる" },
+    { id: "mine",     name: "地雷×3",             tier: "mid",    items: ["Molten Cog", "Iron Bar"], uses: 3, desc: "足元に設置（最大 3 個）。踏んだ敵を吹き飛ばしてスタン。しゃがみ歩きで解除できる" },
+    { id: "cart",     name: "ゴルフカート",       tier: "strong", items: ["Flywheel", "Iron Bar"], desc: "8 秒間 超高速の突進。体当たりした敵をスタン" },
+    { id: "laser",    name: "軌道レーザー",       tier: "rare",   items: ["Radiant Spark", "Iron Bar"], desc: "見ている地点に上空から極太レーザー爆撃（超レア）" },
+    { id: "boots",    name: "スプリングブーツ",   tier: "weak",   items: ["Leather", "Iron Bar"], desc: "前方へ大ジャンプ。崖や障害物を飛び越える" },
+    { id: "pistol",   name: "決闘ピストル",       tier: "mid",    items: ["Ammo", "Iron Bar"], desc: "単発の高速弾。照準の先の敵をスタン" },
+    { id: "coffee",   name: "コーヒー",           tier: "weak",   items: ["Coal", "Iron Bar"], desc: "10 秒間 移動速度＆パワー溜め速度 UP" },
+    { id: "egun",     name: "エレファントガン×2", tier: "mid",    items: ["Bone", "Iron Bar"], uses: 2, desc: "強烈な一撃＋自分に大反動。下を向いてジャンプ中に撃つと前方へ吹っ飛ぶ移動技" },
+    { id: "shield",   name: "電磁シールド",       tier: "weak",   items: ["Astral Shard", "Iron Bar"], desc: "6 秒間 飛び道具・アイテム攻撃を完全ブロック" },
+    { id: "freeze",   name: "フリーズボム",       tier: "mid",    items: ["Frost Shard", "Iron Bar"], desc: "投げて着弾範囲の敵を氷漬けに" },
+    { id: "rdriver",  name: "ロケットドライバー", tier: "strong", items: ["Gold Sword", "Diamond Sword"], desc: "次の 1 打が超飛距離＋着弾地点の敵を吹き飛ばす" },
+    { id: "tornado",  name: "トルネードボム",     tier: "strong", items: ["Cotton", "Iron Bar"], desc: "着弾点に竜巻。敵とボールをランダムに吹き飛ばす" },
+    { id: "magnet",   name: "カップマグネット",   tier: "strong", items: ["Iron Fragment", "Iron Bar"], desc: "10 秒間、カップ 3 ブロック以内の自分のボールを自動で吸い込む" },
+    { id: "wall",     name: "バリアウォール",     tier: "weak",   items: ["Moonstone", "Iron Bar"], desc: "背後に 3×3 の壁を一時的に出して後続を足止め" },
+    { id: "swap",     name: "スワップオーブ",     tier: "strong", items: ["Lunite", "Iron Bar"], desc: "1 位のプレイヤーと立ち位置を入れ替える（ボールはそのまま）" },
+    { id: "ghost",    name: "ゴーストマント",     tier: "weak",   items: ["Golem Eye", "Iron Bar"], desc: "6 秒間 透明化＋すべての妨害を無効化" },
   ],
   // 順位重み：r = 0（1 位）〜 1（最下位）
   ITEM_TIER_WEIGHT: {
-    weak:   (r) => 1.6 - 1.2 * r,
+    weak:   (r) => 1.7 - 1.3 * r,
     mid:    (r) => 1.0,
-    strong: (r) => 0.15 + 1.7 * r,
+    strong: (r) => 0.1 + 1.8 * r,
+    rare:   (r) => (r < 0.34 ? 0.02 : 0.05 + 0.9 * r),
   },
   ITEM_FX: {
-    ROCKET_SPEED: 34, ROCKET_RANGE: 70, BLAST_R: 4.5,
+    ROCKET_SPEED: 26, ROCKET_RANGE: 80, ROCKET_TURN: 5.5, ROCKET_LOCK_DEG: 30, BLAST_R: 4.5,
     THROW_SPEED: 17, THROW_UP: 0.55, THROW_GRAVITY: 18,
-    FREEZE_MS: 3000, STUN_PISTOL_MS: 1400, STUN_LASER_MS: 2200,
-    JAM_MS: 2500, AIRHORN_R: 8,
-    MINE_ARM_MS: 1200, MINE_R: 1.3, MINE_TTL_MS: 90000,
-    CART_MS: 8000, CART_SPEED: 2.6, BOOTS_MS: 10000, BOOTS_JUMP: 22,
-    COFFEE_MS: 12000, COFFEE_SPEED: 1.6, COFFEE_GAUGE: 0.65,
-    LASER_WARN_MS: 1100, LASER_R: 2.5, PISTOL_RANGE: 50,
+    FREEZE_MS: 3000, STUN_ROCKET_MS: 1800, STUN_PISTOL_MS: 1500, STUN_LASER_MS: 2400, STUN_MINE_MS: 1600, STUN_CART_MS: 1500,
+    STUN_EGUN_MS: 1700, STUN_RDRIVER_MS: 1500,
+    JAM_MS: 2200, AIRHORN_R: 9, AIRHORN_OVERSHOOT: 1.32,
+    MINE_ARM_MS: 1000, MINE_R: 1.3, MINE_TTL_MS: 90000, MINE_MAX: 3, MINE_DISARM_R: 2.2,
+    CART_MS: 8000, CART_SPEED: 2.7,
+    BOOTS_H: 17, BOOTS_V: 15,
+    COFFEE_MS: 10000, COFFEE_SPEED: 1.65, COFFEE_GAUGE: 0.65,
+    LASER_WARN_MS: 1300, LASER_R: 3.5, LASER_RANGE: 140, PISTOL_RANGE: 60,
+    EGUN_RANGE: 45, EGUN_RECOIL: 17, EGUN_LEAP_H: 24, EGUN_LEAP_V: 13,
+    SHIELD_MS: 6000,
     TORNADO_MS: 3500, TORNADO_R: 5.5, MAGNET_MS: 10000, MAGNET_R: 3,
     WALL_MS: 8000, GHOST_MS: 6000, RDRIVER_SPEED: 1.32,
   },
@@ -354,22 +426,27 @@ const CFG = {
     desert: { name: "砂漠",
       blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
-        leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Red Sand", "Sand"] } },
+        leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Sand", "Red Sand"], wall: ["Sandstone Bricks", "Sandstone"],
+        deck: ["Sandstone Bricks", "Smooth Sandstone"], bridge: ["Palm Wood Planks", "Maple Wood Planks"] } },
     ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
       blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
         ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
-        bunker: ["Ice", "Light Blue Wool", "Sand"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"] } },
+        bunker: ["Sand", "Light Blue Wool"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"],
+        wall: ["Ice Bricks", "Packed Snow"], deck: ["Ice Bricks", "Packed Snow"], bumper: ["Light Blue Concrete", "Cyan Concrete"] } },
     lava: { name: "溶岩", hazardName: "溶岩",
       blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
-        trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Obsidian", "Stone Bricks"] } },
+        trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Dark Red Brick", "Obsidian", "Stone Bricks"],
+        deck: ["Dark Red Brick", "Stone Bricks"], bridge: ["Cedar Wood Planks", "Maple Wood Planks"] } },
     sky: { name: "空中島",
-      blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"] } },
+      blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"],
+        deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"] } },
     neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
       blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
         ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
         bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
-        trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"] } },
+        trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"],
+        deck: ["Gray Concrete", "Black Concrete"], bumper: ["Yellow Concrete", "Pink Concrete"] } },
   },
 
   // ---- 進行 ---------------------------------------------------------
@@ -436,6 +513,13 @@ const CFG = {
     flowerB:   ["Daisy", "White Tulip", "Red Tulip"],
     putting:   ["Lime Concrete", "Lime Wool", "Grass Block"],
     barrier: ["Glass", "Ice", "Stone Bricks", "Dirt"],
+    // ---- 地形ギミック ----
+    ice:     ["Ice", "Ice Bricks", "Light Blue Concrete"],
+    jump:    ["Orange Concrete", "Yellow Concrete"],
+    bumper:  ["Pink Concrete", "Magenta Concrete"],
+    lava:    ["Lava", "Water"],
+    deck:    ["Smooth Stone", "Stone Bricks"],     // 橋・トンネルの天井・上層の本体
+    bridge:  ["Maple Wood Planks", "Pine Wood Planks", "Smooth Stone"], // s:"bridge" の床
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
   },
 
@@ -455,6 +539,9 @@ const CFG = {
     item: "pickup",
     freeze: "glass",
     horn: "horn",
+    pad: "jump",
+    bumper: "hit",
+    cp: "levelUp",
   },
 };
 
@@ -462,21 +549,29 @@ const CFG = {
 // =====================================================================
 // 02_course_gen.js  ―  コース「設計図データ → 都度生成」エンジン
 //
-//  1) CourseGen.compile(design)  : 軽量な設計図を「セル格子」(地面種別・高さ・障害物) に展開
+//  1) CourseGen.compile(design)  : 軽量な設計図を「セル格子」(地面種別・高さ・障害物・橋・ギミック) に展開
 //  2) Course (runtime)           : 物理エンジンが参照する地形クエリ（ブロックを読まずに設計図から判定）
 //  3) Builder                    : 格子を専用エリアへ 1 ホールずつブロック設置（tick ごとに予算分だけ）
 //
 // 物理はワールドのブロックを読まず、ここで作った格子を参照する。
 // → チャンク未ロードやプレイヤーのいたずらでボール挙動が壊れない & 高速。
+//
+// 地形ギミック（設計図のキー。詳しい書式は 03_courses_normal.js 先頭と courses_battle/00_index.js）
+//   heights : 高さの加工（set / add / ramp / pipe / cone / pyramid）→ 急斜面・段差・高台・螺旋・ハーフパイプ
+//   paint s : ice（氷床）/ jump（ジャンプ台。v:[vx,vy,vz] で打ち出し速度）/ lava（溶岩）/ void（奈落）
+//   bumpers : 跳ね返りブロック（ボールを加速して反射・プレイヤーを弾く）
+//   decks   : 宙に浮いた床（橋・アーチ・トンネルの天井・2 階建ての上層）。下をくぐれる
+//   movers  : 動くバンパー（回転バー spin / 往復ブロック slide）
+//   cps     : チェックポイント（バトル）
 // =====================================================================
 
-const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7 };
-const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7 };
-const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3 };
+const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7, ICE: 8, JUMP: 9, LAVA: 10 };
+const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7, ice: 8, jump: 9, lava: 10 };
+const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3, BUMPER: 4 };
+const NO_DECK = -9999;
+const isHazard = (code) => code === SURF.WATER || code === SURF.LAVA;
 
 const CourseGen = (() => {
-  const H_MIN = -2, H_MAX = 9;
-
   function distToSegment(px, pz, ax, az, bx, bz) {
     const vx = bx - ax, vz = bz - az;
     const wx = px - ax, wz = pz - az;
@@ -498,6 +593,10 @@ const CourseGen = (() => {
       const c = sh.circle; const dx = px - c[0], dz = pz - c[1];
       return dx * dx + dz * dz <= c[2] * c[2];
     }
+    if (sh.ring) { // ドーナツ [x, z, 内半径, 外半径]
+      const c = sh.ring; const dx = px - c[0], dz = pz - c[1]; const d2 = dx * dx + dz * dz;
+      return d2 >= c[2] * c[2] && d2 <= c[3] * c[3];
+    }
     if (sh.ellipse) {
       const e = sh.ellipse; const dx = (px - e[0]) / e[2], dz = (pz - e[1]) / e[3];
       return dx * dx + dz * dz <= 1;
@@ -513,6 +612,24 @@ const CourseGen = (() => {
     return false;
   }
 
+  // path 上の位置パラメータ（0..1）。最も近い線分上の位置を全長で正規化
+  function pathT(p, px, pz) {
+    let total = 0;
+    const lens = [];
+    for (let i = 0; i < p.length - 1; i++) { const l = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]); lens.push(l); total += l; }
+    let best = 1e9, bestT = 0, acc = 0;
+    for (let i = 0; i < p.length - 1; i++) {
+      const ax = p[i][0], az = p[i][1], bx = p[i + 1][0], bz = p[i + 1][1];
+      const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz;
+      let t = l2 > 0 ? ((px - ax) * vx + (pz - az) * vz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const d = Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+      if (d < best) { best = d; bestT = (acc + t * lens[i]) / (total || 1); }
+      acc += lens[i];
+    }
+    return bestT;
+  }
+
   function hillHeight(d, px, pz) {
     let h = d.baseH || 0;
     if (d.tilt) h += px * d.tilt[0] + pz * d.tilt[1];
@@ -525,9 +642,56 @@ const CourseGen = (() => {
     return h;
   }
 
+  // 高さの加工（順番に適用）
+  //   {set:h, 図形} 平らな台地 / {add:h, 図形} 盛り土・掘り下げ
+  //   {ramp:[h0,h1], path, w} path に沿って h0→h1 の坂（螺旋・滑り台・打ち上げ）
+  //   {pipe:深さ, axis:"x"|"z", c:中心, c1?:終点側の中心, half:半幅, rect, rel?} ハーフパイプ（中央が低い。rel:true で既存の高さに上乗せ＝下り坂の溝）
+  //   {cone:[中心h, 外周h], circle} 円錐（火山・山）  {pyramid:h, rect, step:段の幅} 階段ピラミッド
+  function applyHeights(d, hf, W, L) {
+    for (const op of d.heights || []) {
+      for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
+        const px = x + 0.5, pz = z + 0.5;
+        if (op.pyramid !== undefined) {
+          const r = op.rect;
+          const x1 = Math.min(r[0], r[2]), x2 = Math.max(r[0], r[2]) + 1, z1 = Math.min(r[1], r[3]), z2 = Math.max(r[1], r[3]) + 1;
+          if (px < x1 || px > x2 || pz < z1 || pz > z2) continue;
+          const edge = Math.min(px - x1, x2 - px, pz - z1, z2 - pz);
+          hf[z * W + x] += Math.min(op.pyramid, Math.floor(edge / (op.step || 2)) + 1);
+          continue;
+        }
+        if (op.cone) {
+          const c = op.circle; const dd = Math.hypot(px - c[0], pz - c[1]);
+          if (dd > c[2]) continue;
+          hf[z * W + x] = op.cone[0] + (op.cone[1] - op.cone[0]) * (dd / c[2]);
+          continue;
+        }
+        if (!inShape(op, px, pz)) continue;
+        const i = z * W + x;
+        if (op.set !== undefined) hf[i] = op.set;
+        else if (op.add !== undefined) hf[i] += op.add;
+        else if (op.ramp) hf[i] = op.ramp[0] + (op.ramp[1] - op.ramp[0]) * pathT(op.path, px, pz);
+        else if (op.pipe !== undefined) {
+          const v = op.axis === "z" ? pz : px;
+          // c1 があれば中心が図形の範囲で c → c1 へずれる（曲がる溝）
+          let cc = op.c;
+          if (op.c1 !== undefined && op.rect) {
+            const w = op.axis === "z" ? px : pz;
+            const lo = Math.min(op.rect[op.axis === "z" ? 0 : 1], op.rect[op.axis === "z" ? 2 : 3]);
+            const hi = Math.max(op.rect[op.axis === "z" ? 0 : 1], op.rect[op.axis === "z" ? 2 : 3]) + 1;
+            const t = U.clamp((w - lo) / (hi - lo || 1), 0, 1);
+            cc = op.c + (op.c1 - op.c) * (0.5 - 0.5 * Math.cos(Math.PI * t));
+          }
+          const u = (v - cc) / (op.half || 10);
+          hf[i] = (op.rel ? hf[i] : (op.base || 0)) + op.pipe * Math.min(1, u * u);
+        }
+      }
+    }
+  }
+
   function compile(d) {
     const W = d.size[0], L = d.size[1];
     if (W > CFG.MAX_HOLE_W || L > CFG.MAX_HOLE_L) throw new Error("hole too large: " + d.id);
+    const H_MIN = CFG.H_MIN, H_MAX = CFG.H_MAX;
     const N = W * L;
     const s = new Array(N).fill(SURF.ROUGH);
     const hf = new Array(N);
@@ -536,15 +700,27 @@ const CourseGen = (() => {
     const obstKind = new Array(N).fill(OBST.NONE);
     const leafLo = new Array(N).fill(9999);   // 葉ブロックの範囲（絶対 y, 両端含む）
     const leafHi = new Array(N).fill(-9999);
+    const padIdx = new Array(N).fill(-1);     // ジャンプ台（pads の index）
+    const pads = [];
+    const deckH = new Array(N).fill(NO_DECK); // 浮いた床の上面ブロックの高さ（相対）
+    const deckT = new Array(N).fill(1);       // 厚さ
+    const deckS = new Array(N).fill(SURF.FAIRWAY);
+    const deckB = new Array(N).fill(null);    // 床のブロックキー（"bridge" など。null = 地面種別から）
 
     for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) hf[z * W + x] = hillHeight(d, x + 0.5, z + 0.5);
+    applyHeights(d, hf, W, L);
 
     // 塗り（順番に上書き）
     for (const p of d.paint || []) {
       const code = SURF_BY_KEY[p.s];
       if (code === undefined) continue;
+      let pi = -1;
+      if (code === SURF.JUMP) { pi = pads.length; pads.push({ v: p.v || [0, 14, 9], keep: !!p.keep }); }
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
-        if (inShape(p, x + 0.5, z + 0.5)) s[z * W + x] = code;
+        if (!inShape(p, x + 0.5, z + 0.5)) continue;
+        const i = z * W + x;
+        s[i] = code;
+        padIdx[i] = pi;
       }
     }
     // 外周 OB 帯
@@ -552,13 +728,13 @@ const CourseGen = (() => {
     for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
       if (x < ob || z < ob || x >= W - ob || z >= L - ob) {
         const i = z * W + x;
-        if (s[i] !== SURF.WATER && s[i] !== SURF.VOID) s[i] = SURF.OB;
+        if (!isHazard(s[i]) && s[i] !== SURF.VOID) { s[i] = SURF.OB; padIdx[i] = -1; }
       }
     }
     // ティーグラウンド（5x4）
     const tx = d.tee[0], tz = d.tee[1];
     for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
-      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) s[z * W + x] = SURF.TEE;
+      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) { s[z * W + x] = SURF.TEE; padIdx[z * W + x] = -1; }
     }
 
     // 整数高さ
@@ -572,17 +748,17 @@ const CourseGen = (() => {
     }
     // バンカーは 1 段沈める
     for (let i = 0; i < N; i++) if (s[i] === SURF.BUNKER) h[i] -= 1;
-    // 池：周囲の陸より 1 段低い水面（水が流れ出さないように）
+    // 池・溶岩：周囲の陸より 1 段低い液面（流れ出さないように）
     const pre = h.slice();
     for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
       const i = z * W + x;
-      if (s[i] !== SURF.WATER) continue;
+      if (!isHazard(s[i])) continue;
       let m = 99;
       for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
         const xx = x + dx, zz = z + dz;
         if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
         const j = zz * W + xx;
-        if (s[j] !== SURF.WATER && s[j] !== SURF.VOID && pre[j] < m) m = pre[j];
+        if (!isHazard(s[j]) && s[j] !== SURF.VOID && pre[j] < m) m = pre[j];
       }
       if (m === 99) m = pre[i];
       h[i] = Math.min(pre[i], m) - 1;
@@ -596,6 +772,7 @@ const CourseGen = (() => {
       const x = t[0], z = t[1], th = t[2] || 4;
       if (x < 0 || z < 0 || x >= W || z >= L) continue;
       const i = z * W + x;
+      if (s[i] === SURF.VOID) continue;
       const base = topBlockY(i);
       obstTop[i] = base + th + 1; obstKind[i] = OBST.TRUNK;
       for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
@@ -609,12 +786,36 @@ const CourseGen = (() => {
         leafHi[j] = Math.max(leafHi[j], hi);
       }
     }
-    // 壁・岩などの固体障害物
-    for (const wl of d.walls || []) {
+    // 壁・岩・柱などの固体障害物 / バンパー
+    const solid = (list, kind) => {
+      for (const wl of list || []) {
+        for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
+          if (!inShape(wl, x + 0.5, z + 0.5)) continue;
+          const i = z * W + x;
+          if (s[i] === SURF.VOID && !wl.anchor) continue;
+          obstTop[i] = topBlockY(i) + (wl.h || 2) + 1; obstKind[i] = kind;
+        }
+      }
+    };
+    solid(d.walls, OBST.WALL);
+    solid(d.bumpers, OBST.BUMPER);
+    // 浮いた床（橋・アーチ・トンネルの天井・上層）
+    for (const dk of d.decks || []) {
+      const code = SURF_BY_KEY[dk.s || "fairway"];
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
-        if (!inShape(wl, x + 0.5, z + 0.5)) continue;
+        if (!inShape(dk, x + 0.5, z + 0.5)) continue;
         const i = z * W + x;
-        obstTop[i] = topBlockY(i) + (wl.h || 2) + 1; obstKind[i] = OBST.WALL;
+        let top = dk.top;
+        if (dk.ramp) top = Math.round(dk.ramp[0] + (dk.ramp[1] - dk.ramp[0]) * pathT(dk.path, x + 0.5, z + 0.5));
+        top = Math.max(H_MIN + 2, Math.min(H_MAX + 4, top));
+        deckH[i] = top; deckT[i] = dk.t || 1;
+        deckS[i] = code === undefined || code === SURF.VOID ? SURF.FAIRWAY : code;
+        deckB[i] = dk.s === "bridge" ? "bridge" : null;
+        if (dk.s === "bridge") deckS[i] = SURF.FAIRWAY;
+        // 床より上に飛び出す障害物・葉は床の下まで（トンネルの側壁はちょうど天井まで）
+        const lo = CFG.BASE_Y + top - deckT[i] + 1;
+        if (obstTop[i] > lo) obstTop[i] = Math.max(topBlockY(i) + 1, lo);
+        if (leafHi[i] >= lo - 1) { leafHi[i] = Math.min(leafHi[i], lo - 2); }
       }
     }
     // OB 杭（内側境界に一定間隔）
@@ -628,33 +829,57 @@ const CourseGen = (() => {
         if (s[i] === SURF.OB && obstKind[i] === OBST.NONE) { obstTop[i] = topBlockY(i) + 2; obstKind[i] = OBST.STAKE; }
       }
     }
-    // カップ・ティーの上は障害物なし
+    // カップ・ティーの上は障害物・橋なし
     for (const c of [[cupX, cupZ], [tx, tz]]) {
       const i = c[1] * W + c[0];
-      obstTop[i] = -9999; obstKind[i] = OBST.NONE; leafLo[i] = 9999; leafHi[i] = -9999;
+      obstTop[i] = -9999; obstKind[i] = OBST.NONE; leafLo[i] = 9999; leafHi[i] = -9999; deckH[i] = NO_DECK;
     }
     // ティーマーカー（左右に 1 個ずつ）
     const marks = [];
     for (const mx of [tx - 3, tx + 3]) {
-      if (mx >= 0 && mx < W) { const i = tz * W + mx; obstTop[i] = topBlockY(i) + 2; obstKind[i] = OBST.STAKE; marks.push(i); }
+      if (mx >= 0 && mx < W) {
+        const i = tz * W + mx;
+        if (s[i] !== SURF.VOID && obstKind[i] === OBST.NONE) { obstTop[i] = topBlockY(i) + 2; obstKind[i] = OBST.STAKE; marks.push(i); }
+      }
     }
 
     if (s[cupZ * W + cupX] !== SURF.GREEN) throw new Error("cup is not on green: " + d.id);
+    if (s[tz * W + tx] !== SURF.TEE) throw new Error("tee is on void: " + d.id);
 
-    // アイテムボックス位置（バトル用）。void / 水の上は除外
-    const items = [];
-    for (const it of d.items || []) {
-      const x = Math.floor(it[0]), z = Math.floor(it[1]);
-      if (x < 0 || z < 0 || x >= W || z >= L) continue;
-      const sc = s[z * W + x];
-      if (sc === SURF.VOID || sc === SURF.WATER) continue;
-      items.push([x, z]);
+    // 斜面の傾き（転がるボールに加える）：周囲 ±2 セルの高さの差
+    const sx = new Array(N).fill(0), sz = new Array(N).fill(0);
+    const H = (x, z, i0) => {
+      if (x < 0 || z < 0 || x >= W || z >= L) return h[i0];
+      const j = z * W + x;
+      if (s[j] === SURF.VOID || isHazard(s[j]) || obstKind[j] !== OBST.NONE) return h[i0];
+      return h[j];
+    };
+    for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
+      const i = z * W + x;
+      if (s[i] === SURF.VOID || s[i] === SURF.GREEN || s[i] === SURF.TEE || isHazard(s[i])) continue;
+      sx[i] = (H(x + 2, z, i) + H(x + 1, z, i) - H(x - 1, z, i) - H(x - 2, z, i)) / 6;
+      sz[i] = (H(x, z + 2, i) + H(x, z + 1, i) - H(x, z - 1, i) - H(x, z - 2, i)) / 6;
     }
 
+    // 置ける場所（アイテムボックス・チェックポイント）：void / 水の上は除外（橋の上は OK）
+    const spots = (list) => {
+      const out = [];
+      for (const it of list || []) {
+        const x = Math.floor(it[0]), z = Math.floor(it[1]);
+        if (x < 0 || z < 0 || x >= W || z >= L) continue;
+        const i = z * W + x;
+        if (deckH[i] === NO_DECK && (s[i] === SURF.VOID || isHazard(s[i]))) continue;
+        out.push([x, z]);
+      }
+      return out;
+    };
+    const items = spots(d.items);
+    const cps = spots(d.cps);
+
     return {
-      id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4],
-      theme: d.theme || "meadow", items,
-      W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks,
+      id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4], windDir: d.windDir,
+      theme: d.theme || "meadow", items, cps, route: d.route || "", movers: (d.movers || []).slice(),
+      W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks, padIdx, pads, deckH, deckT, deckS, deckB, sx, sz,
       tee: [tx, tz], cup: [cupX, cupZ],
     };
   }
@@ -670,15 +895,26 @@ function Course(grid, arena) {
   const W = grid.W, L = grid.L;
   const theme = (CFG.THEMES && CFG.THEMES[grid.theme]) || {};
   const surfCache = {};
-  const dyn = {}; // 動的障害物（バリアウォール等）: idx -> 上面 y
+  const dyn = {};      // 動的障害物（バリアウォール等）: idx -> 上面 y
+  const mdyn = {};     // 動くバンパー: idx -> { top, vx, vz }
+  const tmp = { floor: 0, ceil: 0, surf: 0, deck: false, kind: 0, solid: false, obst: false };
+
+  // ---- 動くバンパー（回転バー・往復ブロック） ----
+  const movers = grid.movers.map((m) => {
+    const piv = m.spin || (m.slide ? m.slide[0] : [0, 0]);
+    const ix = Math.max(0, Math.min(W - 1, Math.floor(piv[0]))), iz = Math.max(0, Math.min(L - 1, Math.floor(piv[1])));
+    const baseTop = by + grid.h[iz * W + ix] + 1 + (m.y || 0);
+    return { def: m, baseTop, cubes: [], cells: [] };
+  });
+
   const self = {
-    grid, ox, oz, W, L, theme, arena,
-    // ワールド座標 → セル index（範囲外・void は -1）
+    grid, ox, oz, W, L, theme, arena, movers,
+    // ワールド座標 → セル index（範囲外・void は -1。ただし橋のある void セルは有効）
     idx(wx, wz) {
       const x = Math.floor(wx - ox), z = Math.floor(wz - oz);
       if (x < 0 || z < 0 || x >= W || z >= L) return -1;
       const i = z * W + x;
-      return grid.s[i] === SURF.VOID ? -1 : i;
+      return grid.s[i] === SURF.VOID && grid.deckH[i] === NO_DECK ? -1 : i;
     },
     surf(i) { return i < 0 ? SURF.VOID : grid.s[i]; },
     // テーマで上書きされたサーフェス定義
@@ -690,28 +926,113 @@ function Course(grid, arena) {
       surfCache[code] = d;
       return d;
     },
-    hazardName() { return theme.hazardName || "池"; },
-    // 地表の上面（ボールが乗る面）の y
-    top(i) { return by + grid.h[i] + 1; },
-    obstTop(i) { const d = dyn[i]; const g = grid.obstTop[i]; return d !== undefined && d > g ? d : g; },
+    hazardName(code) { return code === SURF.LAVA ? "溶岩" : (theme.hazardName || "池"); },
+    // 地表の上面（ボールが乗る面）の y。void セル（橋の下）は奈落
+    top(i) { return grid.s[i] === SURF.VOID ? -9999 : by + grid.h[i] + 1; },
+    obstTop(i) {
+      let t = grid.obstTop[i];
+      const d = dyn[i]; if (d !== undefined && d > t) t = d;
+      const m = mdyn[i]; if (m !== undefined && m.top > t) t = m.top;
+      return t;
+    },
+    obstKind(i) { const m = mdyn[i]; if (m !== undefined && m.top >= grid.obstTop[i]) return OBST.BUMPER; return dyn[i] !== undefined ? OBST.WALL : grid.obstKind[i]; },
+    moverVel(i) { const m = mdyn[i]; return m ? [m.vx, m.vz] : null; },
     setDyn(i, topY) { dyn[i] = topY; },
     clearDyn(i) { delete dyn[i]; },
     leafLo(i) { return grid.leafLo[i]; },
     leafHi(i) { return grid.leafHi[i] + 1; },
+    hasDeck(i) { return i >= 0 && grid.deckH[i] !== NO_DECK; },
+    deckTop(i) { return by + grid.deckH[i] + 1; },
+    deckBottom(i) { return by + grid.deckH[i] - grid.deckT[i] + 1; },
+    // 高さ y（ボール・足元）にいる時の「床・天井」。橋のあるセルでは上下どちらの層にいるかで変わる
+    //   solid = 橋の側面にめり込む高さ（横から当たると壁）
+    level(i, y, out) {
+      const o = out || tmp;
+      const g = self.top(i), ot = self.obstTop(i);
+      const hasObst = ot > -9999 && ot > g;
+      o.solid = false; o.deck = false; o.ceil = 1e9;
+      const dh = grid.deckH[i];
+      if (dh !== NO_DECK) {
+        const dTop = by + dh + 1, dBot = by + dh - grid.deckT[i] + 1;
+        if (y >= dTop - 0.45) { o.floor = dTop; o.surf = grid.deckS[i]; o.deck = true; o.kind = OBST.NONE; o.obst = false; return o; }
+        if (y > dBot - 0.12) { o.solid = true; o.floor = dTop; o.surf = grid.deckS[i]; o.deck = true; o.kind = OBST.NONE; o.obst = false; return o; }
+        o.ceil = dBot;
+      }
+      o.floor = hasObst ? ot : g;
+      o.surf = hasObst ? SURF.ROUGH : grid.s[i];
+      o.obst = hasObst;
+      o.kind = hasObst ? self.obstKind(i) : OBST.NONE;
+      return o;
+    },
+    pad(i) { const k = grid.padIdx[i]; return k >= 0 ? grid.pads[k] : null; },
+    slope(i) { return [grid.sx[i], grid.sz[i]]; },
     cellCenter(x, z) { const i = z * W + x; return [ox + x + 0.5, by + grid.h[i] + 1, oz + z + 0.5]; },
+    // 一番上の床（橋があれば橋の上）
+    cellTopCenter(x, z) {
+      const i = z * W + x;
+      const y = grid.deckH[i] !== NO_DECK ? by + grid.deckH[i] + 1 : by + grid.h[i] + 1;
+      return [ox + x + 0.5, y, oz + z + 0.5];
+    },
     cupPos() { return self.cellCenter(grid.cup[0], grid.cup[1]); },
     cupIdx() { return grid.cup[1] * W + grid.cup[0]; },
     teePos() { return self.cellCenter(grid.tee[0], grid.tee[1]); },
-    // プレイヤーが立てる高さ（障害物は避けない簡易版）
-    standY(wx, wz) {
+    // プレイヤーが立てる高さ。nearY を渡すとその高さに近い層（橋の上 / 下）を選ぶ
+    standY(wx, wz, nearY) {
       const i = self.idx(wx, wz);
       if (i < 0) return by + 2;
-      const t = self.top(i);
-      const o = self.obstTop(i);
-      return Math.max(t, o > -9999 ? o : t);
+      const lv = self.level(i, nearY === undefined ? 1e9 : nearY + 0.5);
+      if (lv.solid) return self.deckTop(i);
+      return Math.max(lv.floor, by + CFG.H_MIN - 1);
     },
     center() { return [ox + W / 2, by, oz + L / 2]; },
     bounds() { return [ox, oz, ox + W, oz + L]; },
+
+    // ---- 動くバンパーの更新（Core が毎 tick 呼ぶ）。戻り値 = 各キューブのワールド座標の配列（メッシュ用） ----
+    updateMovers(tMs) {
+      for (const k in mdyn) delete mdyn[k];
+      const all = [];
+      for (const mv of movers) {
+        const m = mv.def;
+        const pts = []; // [x, z, vx, vz]
+        const per = m.period || 4000;
+        if (m.spin) {
+          const w = (Math.PI * 2) / per * (m.dir === -1 ? -1 : 1);
+          const a0 = (m.phase || 0) + w * tMs;
+          const arms = m.arms || 2, len = m.len || 5;
+          for (let k = 0; k < arms; k++) {
+            const a = a0 + k * Math.PI * 2 / arms;
+            const c = Math.cos(a), sn = Math.sin(a);
+            for (let r = 1; r <= len; r++) pts.push([m.spin[0] + c * r, m.spin[1] + sn * r, -sn * r * w * 1000, c * r * w * 1000]);
+          }
+          pts.push([m.spin[0], m.spin[1], 0, 0]);
+        } else if (m.slide) {
+          const a = m.slide[0], b = m.slide[1];
+          const ph = (tMs / per + (m.phase || 0)) * Math.PI * 2;
+          const u = 0.5 - 0.5 * Math.cos(ph), du = 0.5 * Math.sin(ph) * Math.PI * 2 / per * 1000;
+          const cx = a[0] + (b[0] - a[0]) * u, cz = a[1] + (b[1] - a[1]) * u;
+          const vx = (b[0] - a[0]) * du, vz = (b[1] - a[1]) * du;
+          const wdt = m.w || 3;
+          for (let k = 0; k < wdt; k++) {
+            const o = k - (wdt - 1) / 2;
+            pts.push(m.along === "z" ? [cx, cz + o, vx, vz] : [cx + o, cz, vx, vz]);
+          }
+        }
+        const top = mv.baseTop + (m.h || 2);
+        mv.cubes = [];
+        for (const p of pts) {
+          const x = Math.floor(p[0]), z = Math.floor(p[1]);
+          mv.cubes.push([ox + p[0], mv.baseTop + (m.h || 2) / 2, oz + p[1]]);
+          if (x < 0 || z < 0 || x >= W || z >= L) continue;
+          const i = z * W + x;
+          if (i === self.cupIdx()) continue;
+          const prev = mdyn[i];
+          if (!prev || prev.top < top) mdyn[i] = { top, vx: p[2], vz: p[3] };
+        }
+        for (const c of mv.cubes) all.push(c);
+      }
+      return all;
+    },
+    moverHeight(k) { const m = movers[k].def; return m.h || 2; },
   };
   return self;
 }
@@ -720,7 +1041,7 @@ function Course(grid, arena) {
 // Builder：格子 → ブロック設置（tick 予算制・未ロードチャンクは後回し）
 // ---------------------------------------------------------------------
 const BuilderStatic = {
-  floorY() { return CFG.BASE_Y - CFG.FLOOR_DEPTH - 1; },
+  floorY() { return CFG.BASE_Y + CFG.H_MIN - CFG.FLOOR_DEPTH; },
   clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; },
 };
 
@@ -731,8 +1052,8 @@ function makeBuilder(arena) {
   // 起動直後は「前回の実行（再起動前）が何を残したか分からない」ので最大サイズ全体を掃除対象にする
   let lastExtent = [CFG.MAX_HOLE_W, CFG.MAX_HOLE_L];
 
-  function floorY() { return CFG.BASE_Y - CFG.FLOOR_DEPTH - 1; }
-  function clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; }
+  function floorY() { return BuilderStatic.floorY(); }
+  function clearTop() { return BuilderStatic.clearTop(); }
 
   function surfBlock(code) {
     const B = (k) => Blocks.theme(job.grid.theme, k);
@@ -743,6 +1064,9 @@ function makeBuilder(arena) {
       case SURF.WATER: return B("water");
       case SURF.OB: return B("ob");
       case SURF.TEE: return B("tee");
+      case SURF.ICE: return B("ice");
+      case SURF.JUMP: return B("jump");
+      case SURF.LAVA: return B("lava");
       default: return B("rough");
     }
   }
@@ -750,12 +1074,13 @@ function makeBuilder(arena) {
   function start(grid) {
     const prev = lastExtent || [0, 0];
     const EW = Math.max(grid.W, prev[0]), EL = Math.max(grid.L, prev[1]);
+    const T = (k) => Blocks.theme(grid.theme, k);
     job = {
       grid, EW, EL, total: EW * EL, next: 0, deferred: [], deferredSince: 0,
       loadedChunks: {}, startedAt: U.nowMs(), done: false, forced: false,
       blocks: {
-        soil: Blocks.theme(grid.theme, "soil"), sandSoil: Blocks.theme(grid.theme, "sandSoil"), trunk: Blocks.theme(grid.theme, "trunk"),
-        leaves: Blocks.theme(grid.theme, "leaves"), wall: Blocks.theme(grid.theme, "wall"), stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"),
+        soil: T("soil"), sandSoil: T("sandSoil"), trunk: T("trunk"), leaves: T("leaves"), wall: T("wall"),
+        stake: Blocks.get("stake"), teeMark: Blocks.get("teeMark"), bumper: T("bumper"), deck: T("deck"), bridge: T("bridge"),
       },
     };
     lastExtent = [EW, EL];
@@ -785,30 +1110,46 @@ function makeBuilder(arena) {
     const x = ci % job.EW, z = Math.floor(ci / job.EW);
     const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
-    if (x >= g.W || z >= g.L || g.s[z * g.W + x] === SURF.VOID) {
+    const out = x >= g.W || z >= g.L;
+    const i = out ? -1 : z * g.W + x;
+    const hasDeck = i >= 0 && g.deckH[i] !== NO_DECK;
+    if (out || (g.s[i] === SURF.VOID && !hasDeck)) {
       return rect(wx, fy, wz, cy, "Air"); // 前ホールの残骸を消す / 空中島の隙間
     }
-    const i = z * g.W + x;
-    const top = CFG.BASE_Y + g.h[i];
-    const sc = g.s[i];
     let n = 0;
-    const soil = sc === SURF.BUNKER || sc === SURF.WATER ? job.blocks.sandSoil : job.blocks.soil;
-    n += rect(wx, fy, wz, top - 1, soil);
-    const isCup = x === g.cup[0] && z === g.cup[1];
-    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
-    n += rect(wx, top + 1, wz, cy, "Air");
-    // 障害物
-    const ot = g.obstTop[i];
-    if (ot > -9999) {
-      const kind = g.obstKind[i];
-      const name = kind === OBST.TRUNK ? job.blocks.trunk : kind === OBST.WALL ? job.blocks.wall
-        : (g.teeMarks.indexOf(i) >= 0 ? job.blocks.teeMark : job.blocks.stake);
-      n += rect(wx, top + 1, wz, Math.min(cy, ot - 1), name);
+    const sc = g.s[i];
+    const top = CFG.BASE_Y + g.h[i];
+    if (sc === SURF.VOID) {
+      n += rect(wx, fy, wz, cy, "Air"); // 橋だけがある奈落
+    } else {
+      const soil = sc === SURF.BUNKER || isHazard(sc) ? job.blocks.sandSoil : job.blocks.soil;
+      n += rect(wx, fy, wz, top - 1, soil);
+      const isCup = x === g.cup[0] && z === g.cup[1];
+      api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
+      n += rect(wx, top + 1, wz, cy, "Air");
+      // 障害物
+      const ot = g.obstTop[i];
+      if (ot > -9999) {
+        const kind = g.obstKind[i];
+        const name = kind === OBST.TRUNK ? job.blocks.trunk : kind === OBST.WALL ? job.blocks.wall : kind === OBST.BUMPER ? job.blocks.bumper
+          : (g.teeMarks.indexOf(i) >= 0 ? job.blocks.teeMark : job.blocks.stake);
+        n += rect(wx, top + 1, wz, Math.min(cy, ot - 1), name);
+      }
+      if (g.leafHi[i] >= g.leafLo[i]) {
+        for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
+          if (ot > -9999 && y < ot) continue;
+          api.setBlock(wx, y, wz, job.blocks.leaves); n++;
+        }
+      }
     }
-    if (g.leafHi[i] >= g.leafLo[i]) {
-      for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
-        if (ot > -9999 && y < ot) continue;
-        api.setBlock(wx, y, wz, job.blocks.leaves); n++;
+    // 浮いた床（橋・天井・上層）
+    if (hasDeck) {
+      const dTop = CFG.BASE_Y + g.deckH[i];
+      const dBot = dTop - g.deckT[i] + 1;
+      n += rect(wx, Math.max(fy, dBot), wz, Math.min(cy, dTop - 1), job.blocks.deck);
+      if (dTop <= cy) {
+        const ds = g.deckS[i];
+        api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(ds)); n++;
       }
     }
     return n;
@@ -1001,6 +1342,7 @@ const BallPhysics = (() => {
       curve: [0, 0],     // サイドスピンによる横加速度（ブロック/秒²）
       club: null,
       lipCd: 0,
+      padCd: 0,
       maxY: pos[1],
       carry: null,       // 最初の着地点までの水平距離
       startPos: [pos[0], pos[1], pos[2]],
@@ -1027,8 +1369,10 @@ const BallPhysics = (() => {
     if (!opts.putter) ball.pos[1] += 0.05;
   }
 
-  // dt 秒だけ進める。戻り値 = null | {type:'stop'|'water'|'ob'|'cup'|'land'|'wall', ...}
-  // 'land' と 'wall' は演出用の通知（続行）
+  // dt 秒だけ進める。戻り値 = null | {type:'stop'|'water'|'ob'|'cup'|'land'|'wall'|'bumper'|'pad'|'leaf'|'lip', ...}
+  // 'land' 'wall' 'bumper' 'pad' は演出用の通知（続行）
+  const lvC = { floor: 0, ceil: 0, surf: 0, deck: false, kind: 0, solid: false, obst: false };
+  const lvN = { floor: 0, ceil: 0, surf: 0, deck: false, kind: 0, solid: false, obst: false };
   function step(ball, course, wind, dt) {
     if (!ball.moving) return null;
     const g = P.GRAVITY;
@@ -1037,6 +1381,7 @@ const BallPhysics = (() => {
     let note = null;
     ball.t += dt;
     if (ball.lipCd > 0) ball.lipCd -= dt;
+    if (ball.padCd > 0) ball.padCd -= dt;
 
     if (!ball.onGround) {
       vel[1] -= g * dt;
@@ -1050,11 +1395,11 @@ const BallPhysics = (() => {
     const ci = course.idx(pos[0], pos[2]);
     const ni = course.idx(nx, nz);
 
-    // ---- 範囲外（島の外） → 地表高さより下へ落ちたら OB ----
+    // ---- 範囲外（島の外・奈落） → 地表高さより下へ落ちたら OB ----
     if (ni < 0) {
       pos[0] = nx; pos[1] = ny; pos[2] = nz;
       if (ball.onGround) ball.onGround = false;
-      if (ny < CFG.BASE_Y + 0.5 || ball.t > P.MAX_SIM_SEC) return { type: "ob" };
+      if (ny < CFG.BASE_Y + CFG.H_MIN - 1 || ball.t > P.MAX_SIM_SEC) { ball.moving = false; return { type: "ob" }; }
       return null;
     }
 
@@ -1067,18 +1412,37 @@ const BallPhysics = (() => {
       if (!ball.inLeaves) { ball.inLeaves = true; note = { type: "leaf" }; }
     } else ball.inLeaves = false;
 
-    // 幹・壁・杭は「高くなった地面」として扱う（横からは壁、上からは着地面）
-    const hasObst = course.obstTop(ni) > -9999;
-    const sNew = hasObst ? SURF.ROUGH : course.surf(ni);
-    const topNew = effTop(course, ni);
+    // 今いる層（橋の上 / 下）を基準に、移動先セルの床・天井を求める
+    course.level(ni, pos[1] - R, lvN);
+    if (ci >= 0) course.level(ci, pos[1] - R, lvC); else { lvC.floor = lvN.floor; lvC.ceil = 1e9; lvC.deck = false; }
+
+    // 橋の側面・上層の縁に横から当たった
+    if (lvN.solid && ni !== ci) {
+      reflectXZ(ball, nx, nz, P.WALL_E);
+      return note || { type: "wall" };
+    }
+    // 天井（トンネル・橋の下）
+    if (ny + R > lvN.ceil) {
+      ny = lvN.ceil - R - 0.01;
+      if (vel[1] > 0) vel[1] = -vel[1] * 0.3;
+    }
+
+    const sNew = lvN.surf;
+    const topNew = lvN.floor;
     const groundNew = topNew + R;
+    if (topNew < -9000) { // 奈落（橋の下の void）を落下中
+      pos[0] = nx; pos[1] = ny; pos[2] = nz;
+      if (ball.onGround) ball.onGround = false;
+      if (ny < CFG.BASE_Y + CFG.H_MIN - 1 || ball.t > P.MAX_SIM_SEC) { ball.moving = false; return { type: "ob" }; }
+      return null;
+    }
 
     // ---- カップマグネット（アイテム）：カップ周辺の転がるボールを強く引き寄せる ----
-    if (ball.magnet && ball.onGround && ni >= 0) {
+    if (ball.magnet && ball.onGround && !lvN.deck) {
       const cp = course.cupPos();
       const dx = nx - cp[0], dz = nz - cp[2];
       const d = Math.sqrt(dx * dx + dz * dz);
-      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05) {
+      if (d < CFG.ITEM_FX.MAGNET_R && d > 0.05 && Math.abs(ny - cp[1]) < 1.5) {
         vel[0] -= dx / d * 9 * dt; vel[2] -= dz / d * 9 * dt;
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 4) { vel[0] *= 4 / hs; vel[2] *= 4 / hs; }
@@ -1086,7 +1450,7 @@ const BallPhysics = (() => {
     }
 
     // ---- カップ判定 ----
-    if (ni === course.cupIdx()) {
+    if (ni === course.cupIdx() && !lvN.deck) {
       const cp = course.cupPos();
       const dx = nx - cp[0], dz = nz - cp[2];
       const d = Math.sqrt(dx * dx + dz * dz);
@@ -1099,7 +1463,7 @@ const BallPhysics = (() => {
       if (d < P.CUP_R && ny < groundNew + 0.6) {
         const sp = Math.sqrt(hs * hs + vel[1] * vel[1]);
         const descending = vel[1] <= 0.5;
-        if ((ball.onGround && hs <= P.CUP_ROLL_MAX) || (!ball.onGround && descending && sp <= P.CUP_DUNK_MAX)) {
+        if ((ball.onGround && hs <= P.CUP_ROLL_MAX) || (!ball.onGround && descending && sp <= P.CUP_DUNK_MAX) || (ball.magnet && hs <= P.CUP_ROLL_MAX * 1.6)) {
           pos[0] = cp[0]; pos[1] = cp[1] - 0.45; pos[2] = cp[2];
           ball.moving = false;
           return { type: "cup", dunk: !ball.onGround && ball.bounces === 0 };
@@ -1118,13 +1482,22 @@ const BallPhysics = (() => {
 
     // ---- 地面との接触 ----
     if (ny < groundNew) {
-      const topCur = ci >= 0 ? effTop(course, ci) : topNew;
-      const stepUp = topNew - topCur;
+      const stepUp = topNew - lvC.floor;
       const cameFromAbove = pos[1] >= groundNew - 0.02;
       if (!cameFromAbove && ni !== ci && stepUp > 0.5) {
-        // 段差（横から当たった）
+        // 段差・壁・バンパー（横から当たった）
         const hs2 = vel[0] * vel[0] + vel[2] * vel[2];
-        if (ball.onGround && !hasObst && stepUp <= 1.01 && hs2 > 2 * g * stepUp * P.STEP_CLIMB_MARGIN) {
+        if (lvN.kind === OBST.BUMPER) {
+          reflectXZ(ball, nx, nz, P.BUMPER_E);
+          const mv = course.moverVel && course.moverVel(ni);
+          if (mv) { vel[0] += mv[0] * 0.8; vel[2] += mv[1] * 0.8; }
+          const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
+          // 加速は反発係数だけ（最低速度は動くバンパーに叩かれた時のみ。止まりかけの球が永久に往復しないように）
+          const want = mv ? U.clamp(hs, P.BUMPER_MIN, P.BUMPER_MAX) : Math.min(hs, P.BUMPER_MAX);
+          if (hs > 0.01) { vel[0] *= want / hs; vel[2] *= want / hs; }
+          return { type: "bumper" };
+        }
+        if (ball.onGround && !lvN.obst && stepUp <= 1.01 && hs2 > 2 * g * stepUp * P.STEP_CLIMB_MARGIN) {
           // 勢いがあれば 1 段乗り上げる（エネルギーを失う）
           const k = Math.sqrt((hs2 - 2 * g * stepUp * P.STEP_CLIMB_MARGIN) / hs2);
           vel[0] *= k; vel[2] *= k;
@@ -1133,10 +1506,10 @@ const BallPhysics = (() => {
           reflectXZ(ball, nx, nz, P.WALL_E);
           return note || { type: "wall" };
         }
-      } else if (sNew === SURF.WATER) {
+      } else if (isHazard(sNew)) {
         pos[0] = nx; pos[1] = groundNew - 0.3; pos[2] = nz;
         ball.moving = false;
-        return { type: "water" };
+        return { type: "water", lava: sNew === SURF.LAVA };
       } else {
         const sd = surfDef(sNew, course);
         const vy = -vel[1];
@@ -1148,6 +1521,7 @@ const BallPhysics = (() => {
           if (vy > P.BOUNCE_MIN_VY) {
             let e = sd.e * (first ? (club.bounceMul || 1) : 1);
             let keep = sd.keep * (first ? (club.landKeep || 1) : 1);
+            if (keep > 0.99) keep = 0.99;
             vel[1] = vy * e;
             vel[0] *= keep; vel[2] *= keep;
             ball.bounces++;
@@ -1164,6 +1538,20 @@ const BallPhysics = (() => {
       }
     }
 
+    // ---- ジャンプ台：触れたら打ち出す ----
+    if (sNew === SURF.JUMP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0) {
+      const pd = course.pad(ni);
+      if (pd) {
+        if (pd.keep) vel[1] = pd.v[1];
+        else { vel[0] = pd.v[0]; vel[1] = pd.v[1]; vel[2] = pd.v[2]; }
+        ball.onGround = false;
+        ball.padCd = P.PAD_CD;
+        ball.curve = [0, 0];
+        pos[0] = nx; pos[1] = groundNew + 0.05; pos[2] = nz;
+        return { type: "pad" };
+      }
+    }
+
     // ---- 転がり ----
     if (ball.onGround) {
       // 足元が無くなった（段差を下りる / 池へ転がり落ちる）
@@ -1173,6 +1561,16 @@ const BallPhysics = (() => {
         ny = groundNew;
         vel[1] = 0;
         const sd = surfDef(sNew, course);
+        // 斜面：下り方向へ加速（橋の上・障害物の上は平ら）
+        let slopeA = 0;
+        if (!lvN.deck && !lvN.obst && course.slope) {
+          const sl = course.slope(ni);
+          if (sl[0] || sl[1]) {
+            vel[0] -= sl[0] * P.SLOPE_ACCEL * dt;
+            vel[2] -= sl[1] * P.SLOPE_ACCEL * dt;
+            slopeA = Math.sqrt(sl[0] * sl[0] + sl[1] * sl[1]) * P.SLOPE_ACCEL;
+          }
+        }
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;
@@ -1182,7 +1580,7 @@ const BallPhysics = (() => {
           vel[0] *= k; vel[2] *= k;
         }
         if (sNew === SURF.OB) { pos[0] = nx; pos[1] = ny; pos[2] = nz; ball.moving = false; return { type: "ob" }; }
-        if (Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]) < P.STOP_SPEED) {
+        if (Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]) < P.STOP_SPEED && slopeA < sd.roll * 0.9) {
           pos[0] = nx; pos[1] = ny; pos[2] = nz;
           vel[0] = vel[1] = vel[2] = 0;
           ball.moving = false;
@@ -1198,16 +1596,13 @@ const BallPhysics = (() => {
       vel[0] = vel[1] = vel[2] = 0;
       const i = course.idx(pos[0], pos[2]);
       if (i < 0) return { type: "ob" };
-      if (course.surf(i) === SURF.WATER) return { type: "water" };
-      pos[1] = effTop(course, i) + R;
+      const lv = course.level(i, pos[1] - R, lvN);
+      if (lv.floor < -9000) return { type: "ob" };
+      if (isHazard(lv.surf)) return { type: "water", lava: lv.surf === SURF.LAVA };
+      pos[1] = lv.floor + R;
       return { type: "stop" };
     }
     return note;
-  }
-
-  function effTop(course, i) {
-    const t = course.top(i), o = course.obstTop(i);
-    return o > t ? o : t;
   }
 
   // 壁反射：どの軸のセル境界をまたいだかで反転する軸を決める
@@ -1247,6 +1642,8 @@ const BallPhysics = (() => {
     return {
       idx: (x, z) => 0, surf: () => surfCode, top: () => 0, obstTop: () => -9999,
       leafLo: () => 9999, leafHi: () => -9999, cupIdx: () => -1, cupPos: () => [0, 0, 0],
+      level: (i, y, o) => { o.floor = 0; o.ceil = 1e9; o.surf = surfCode; o.deck = false; o.kind = 0; o.solid = false; o.obst = false; return o; },
+      pad: () => null, slope: null,
     };
   }
   function simulateDistance(club, power, surfCode) {
@@ -1307,14 +1704,23 @@ const BallPhysics = (() => {
       if (!b.onGround && acc >= 150) { acc = 0; path.push(b.pos.slice()); }
       for (const e of evs) {
         if (e.type === "land" && carry === null) carry = b.pos.slice();
-        if (e.type === "water" || e.type === "ob" || e.type === "cup") end = e.type;
+        if (end === "stop" && (e.type === "water" || e.type === "ob" || e.type === "cup")) { end = e.type; b.moving = false; }
       }
     }
     path.push(b.pos.slice());
     return { carry: carry || b.pos.slice(), rest: b.pos.slice(), path, end };
   }
 
-  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict };
+  // 弾道（CFG.TRAJ の 1 つ）をショット設定に反映。パターと標準はそのまま
+  function withTraj(opts, t) {
+    if (!t || opts.putter || t.id === "mid") return opts;
+    return Object.assign({}, opts, {
+      loftDeg: Math.min(70, opts.loftDeg * t.loftMul + t.loftAdd), speed: opts.speed * t.speedMul,
+      landKeep: (opts.landKeep || 1) * t.keepMul, bounceMul: (opts.bounceMul || 1) * t.bounceMul,
+    });
+  }
+
+  return { create, launch, step, advance, estimate, shotOpts, simulateDistance, push, predict, withTraj };
 })();
 
 // ----- 05_mesh_fx.js -----------------------------------------------
@@ -1602,7 +2008,7 @@ const Coins = (() => {
     }
   }
   function add(pid, n) {
-    if (!n) return;
+    if (!n || Virt.has(pid)) return;
     local[pid] = (local[pid] || 0) + n;
     let ok = false;
     if (A.has("giveCurrencyAmount")) { try { api.giveCurrencyAmount(pid, CFG.COIN_ID, n); ok = true; } catch (e) { ok = false; } }
@@ -1623,6 +2029,9 @@ const Core = (() => {
   const builders = {};   // mode -> アリーナ専用 Builder（セッションをまたいで使い回す：片付けの続きと前回範囲を覚えておく）
   function builderOf(mode) { if (!builders[mode]) builders[mode] = makeBuilder(CFG.ARENAS[mode]); return builders[mode]; }
   let seq = 0;
+  const friction = {};   // pid -> 現在の groundFrictionScale（氷床）
+  const padCd = {};      // pid -> ジャンプ台の再発動時刻
+  const bumpCd = {};     // pid -> バンパーの再発動時刻
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
   const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
@@ -1659,12 +2068,13 @@ const Core = (() => {
     };
     if (!s.holes.length) return null;
     sessions[mode] = s;
+    if (rules.extraPlayers) { const ex = rules.extraPlayers(s, pids); if (ex && ex.length) { pids = pids.concat(ex); s.order = pids.slice(); } }
     for (const pid of pids) {
       byPlayer[pid] = s;
       s.P[pid] = {
         pid, name: pname(pid), strokes: 0, scores: [], holed: false, ball: BallPhysics.create([0, 0, 0]),
         meshId: null, lastShotPos: null, shot: { state: "idle" }, coinsEarned: 0, lastScore: 0,
-        selectedSlot: 0, fx: {}, items: [], points: 0,
+        selectedSlot: 0, fx: {}, items: [], points: 0, traj: 0, isCpu: Virt.has(pid),
       };
       giveClubs(pid);
       clearExtraSlots(pid);
@@ -1699,6 +2109,7 @@ const Core = (() => {
   }
 
   function resetPlayerView(pid) {
+    if (friction[pid] !== undefined) { delete friction[pid]; A.quiet("setClientOption", pid, "groundFrictionScale", 1); }
     A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
     A.quiet("clearDirectionArrow", pid, null);
     A.quiet("setClientOption", pid, "groundArrowPath", null);
@@ -1732,7 +2143,7 @@ const Core = (() => {
     s.grid = grid;
     s.course = Course(grid, s.arena);
     const ws = U.round1(U.rand(grid.wind[0], grid.wind[1]));
-    const wa = Math.random() * Math.PI * 2;
+    const wa = grid.windDir !== undefined ? grid.windDir * Math.PI / 180 : Math.random() * Math.PI * 2;
     s.windSpeed = ws;
     s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
     const tee = s.course.teePos();
@@ -1808,6 +2219,7 @@ const Core = (() => {
       s.flagBlocks = [[fx, fy, fz], [fx, fy + 1, fz], [fx, fy + 2, fz]];
     }
     for (const pid of s.order) spawnBallMesh(s, pid);
+    spawnMoverMeshes(s);
     const tee = course.teePos();
     const dir = dirTo(tee, cup);
     const d = s.holes[s.holeIdx];
@@ -1829,6 +2241,7 @@ const Core = (() => {
       });
       UI.big(pid, "HOLE " + (s.holeIdx + 1) + "  PAR " + d.par, CFG.HOLE_INTRO_MS, "#ffffff");
       UI.msg(pid, "⛳ " + themeName + "HOLE " + (s.holeIdx + 1) + "「" + d.name + "」 PAR " + d.par + " / " + distY + "y / 風 " + s.windSpeed + "m/s ― " + (d.desc || ""), "#ffffff");
+      if (d.route) UI.msg(pid, "🧭 " + d.route, "#ffdd88");
     });
     if (s.rules.onHoleBuilt) s.rules.onHoleBuilt(s);
     s.phase = "intro"; s.phaseAt = U.nowMs();
@@ -1878,7 +2291,7 @@ const Core = (() => {
     const cup = s.course.cupPos();
     const dir = dirTo(pl.ball.pos, cup);
     const px = pl.ball.pos[0] - dir[0] * 1.6, pz = pl.ball.pos[2] - dir[1] * 1.6;
-    const py = Math.max(s.course.standY(px, pz), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
+    const py = Math.max(s.course.standY(px, pz, pl.ball.pos[1]), pl.ball.pos[1] - CFG.PHYS.BALL_R) + 0.05;
     A.call("setPosition", pid, px, py, pz);
     A.quiet("setCameraDirection", pid, [dir[0], -0.32, dir[1]]);
     const club = suggestClub(s, pl);
@@ -1994,9 +2407,12 @@ const Core = (() => {
     return club.putter ? 1 : (club.id === "wedge" ? lieDef.wedgePower : lieDef.power);
   }
 
+  // 弾道（標準 / 高弾道 / 低弾道）を打ち出しパラメータに反映
+  function trajOf(pl) { return CFG.TRAJ[pl.traj || 0] || CFG.TRAJ[0]; }
+  function applyTraj(pl, opts) { return BallPhysics.withTraj(opts, trajOf(pl)); }
   function shotOptsFor(s, pl, club, gaugeVal) {
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
-    let opts = BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0);
+    let opts = applyTraj(pl, BallPhysics.shotOpts(club, power, lieMul(s, pl, club), 0));
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, true) || opts;
     return opts;
   }
@@ -2075,12 +2491,14 @@ const Core = (() => {
     pl.shot = { state: "idle" };
     UI.clearGauge(pid);
     gaugeVal = U.clamp(gaugeVal, 0, 1);
+    const over = sh.overshoot || 0; // エアホーンで暴走：最大パワー以上で打ってしまう
+    if (over) { gaugeVal = 1; rising = false; }
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
     const lie = lieOf(s, pl);
     const lieDef = s.course.surfDef(lie).lie;
-    let powerMul = lieMul(s, pl, club);
+    let powerMul = lieMul(s, pl, club) * (over || 1);
     const G = CFG.GAUGE;
-    const just = !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
+    const just = !over && !club.putter && rising && gaugeVal >= G.JUST_LO && gaugeVal <= G.JUST_HI;
     if (just) powerMul *= G.JUST_BONUS;
     let dir = dir0, angleErr = 0, curve = 0;
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
@@ -2092,11 +2510,12 @@ const Core = (() => {
     if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
     pl.lastShotPos = pl.ball.pos.slice();
     pl.strokes++;
-    let opts = BallPhysics.shotOpts(club, power, powerMul, curve);
+    let opts = applyTraj(pl, BallPhysics.shotOpts(club, power, powerMul, curve));
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
     BallPhysics.launch(pl.ball, dir, opts);
     pl.ball.blasted = false;
-    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null };
+    pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null, over: !!over };
+    if (over) { for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + "📯 パワー暴走！ 打ちすぎた！", 1500, "#ffaa55"); }
     const p = pl.lastShotPos;
     if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
     Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
@@ -2118,6 +2537,24 @@ const Core = (() => {
     if (s.rules.onShot) s.rules.onShot(s, pl);
   }
 
+  // エアホーン：構えている（方向指定・パワー中の）相手を最大パワー以上で暴発させる
+  function forceFire(s, pl, overshoot) {
+    if (pl.shot.state !== "aim" && pl.shot.state !== "power") return false;
+    if (!pl.shot.club) pl.shot.club = shotClub(pl.pid, pl, s);
+    pl.shot.overshoot = overshoot;
+    pl.shot.dir = rotate(pl.shot.dir, U.randn() * 12);
+    fire(s, pl, 1, false);
+    return true;
+  }
+  // CPU のショット（UI 操作なしで直接打つ）
+  function cpuShoot(s, pl, club, dir, gaugeVal, traj) {
+    if (pl.ball.moving || pl.holed || s.phase !== "play") return false;
+    pl.traj = traj || 0;
+    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs };
+    fire(s, pl, gaugeVal, true);
+    return true;
+  }
+
   // ---------------- ボール進行 ----------------
   function ballTick(s, pl, ms) {
     const ball = pl.ball;
@@ -2133,6 +2570,13 @@ const Core = (() => {
         if (s.rules.onLand) s.rules.onLand(s, pl, ev);
       } else if (ev.type === "wall") {
         Fx.sound(null, CFG.SFX.land, 0.5, 0.8, ball.pos, 30);
+      } else if (ev.type === "bumper") {
+        Fx.burst(ball.pos, [255, 120, 220], 14, 4);
+        Fx.sound(null, CFG.SFX.bumper, 0.7, 1.5, ball.pos, 40);
+      } else if (ev.type === "pad") {
+        Fx.burst(ball.pos, [255, 170, 40], 20, 5);
+        Fx.sound(null, CFG.SFX.pad, 0.8, 1.2, ball.pos, 40);
+        UI.flyingThrottled(pl.pid, "ジャンプ台！");
       } else if (ev.type === "leaf") {
         UI.flying(pl.pid, "木に当たった！");
       } else if (ev.type === "lip") {
@@ -2181,11 +2625,13 @@ const Core = (() => {
     const par = s.holes[s.holeIdx].par;
     if (ev.type === "water" || ev.type === "ob") {
       if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
+      if (ev.lava) Fx.burst(pl.ball.pos, [255, 120, 30], 30, 5);
       pl.strokes++;
-      const label = ev.type === "water" ? s.course.hazardName() + "ポチャ！" : "OB！";
-      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, "#66aaff");
-      UI.msg(pid, label + " 1 打罰。直前の位置から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
-      const back = pl.lastShotPos;
+      const label = ev.type === "water" ? (ev.lava ? "溶岩に落ちた！" : s.course.hazardName() + "ポチャ！") : "OB！";
+      for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + label, 1500, ev.lava ? "#ff8844" : "#66aaff");
+      const alt = s.rules.penaltyPos ? s.rules.penaltyPos(s, pl) : null;
+      const back = alt ? alt.pos : pl.lastShotPos;
+      UI.msg(pid, label + " 1 打罰。" + (alt ? alt.label : "直前の位置") + "から打ち直し（次は " + (pl.strokes + 1) + " 打目）", "#88bbff");
       s.rules.onShotEnd(s, pl, "penalty-pending");
       Timers.after(700, () => {
         if (!alive()) return;
@@ -2205,8 +2651,9 @@ const Core = (() => {
     const lie = lieOf(s, pl);
     const left = U.yards(distToCup(s, pl));
     const moved = pl.lastShot ? U.yards(U.hyp2(pl.ball.pos[0] - pl.lastShot.start[0], pl.ball.pos[2] - pl.lastShot.start[2])) : 0;
-    UI.msg(pid, "● " + moved + "y 飛んで " + CFG.SURFACES[lie].name + " へ。残り " + left + "y", "#dddddd");
+    UI.msg(pid, "● " + moved + "y 飛んで " + (CFG.SURFACES[lie] || CFG.SURFACES[1]).name + " へ。残り " + left + "y", "#dddddd");
     if (lie === SURF.BUNKER) UI.flying(pid, "バンカー… ウェッジで脱出！");
+    else if (lie === SURF.ICE) UI.flying(pid, "氷の上… よく滑るぞ！");
     s.rules.onShotEnd(s, pl, "stop");
   }
 
@@ -2291,6 +2738,14 @@ const Core = (() => {
     if (!down) return;
     if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
     if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
+    if (id === "traj") { cycleTraj(s, pl); return; }
+    if (s.rules.onButton) s.rules.onButton(s, pl, id);
+  }
+  function cycleTraj(s, pl) {
+    pl.traj = ((pl.traj || 0) + 1) % CFG.TRAJ.length;
+    const t = trajOf(pl);
+    UI.flying(pl.pid, "弾道：" + t.name + (t.id === "high" ? "（障害物越え・止まりやすい）" : t.id === "low" ? "（低く転がす・風に強い）" : ""), 1300);
+    if (pl.shot.state === "aim") pl.shot.dirty = true;
   }
   function onSelectSlot(pid, slot) {
     const s = byPlayer[pid];
@@ -2320,8 +2775,114 @@ const Core = (() => {
     if (s.phase === "build" && s.viewer) return [s.viewer.x + 0.5, s.viewer.y + 1.1, s.viewer.z + 0.5];
     if (!s.course) return null;
     const pl = s.P[pid];
+    if (s.rules.respawnPos) { const r = s.rules.respawnPos(s, pl); if (r) return r; }
     const b = pl.holed ? s.course.cupPos() : pl.ball.pos;
-    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2]) + 0.1, b[2]];
+    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2], b[1]) + 0.1, b[2]];
+  }
+
+  // ---------------- 動くバンパー（回転バー・往復ブロック） ----------------
+  function spawnMoverMeshes(s) {
+    s.moverMeshes = [];
+    s.moverT0 = U.nowMs();
+    if (!s.course.movers.length) return;
+    const cubes = s.course.updateMovers(0);
+    let k = 0;
+    s.course.movers.forEach((mv, mi) => {
+      const h = s.course.moverHeight(mi);
+      for (let j = 0; j < mv.cubes.length; j++) {
+        const c = cubes[k++];
+        s.moverMeshes.push(MeshMgr.create(tag(s, "hole"), "Box", { width: 0.9, height: h, depth: 0.9, diffuseColor: [1, 0.3, 0.75], emissiveColor: [0.8, 0.15, 0.55] },
+          [c[0], meshY(c[1], h), c[2]]));
+      }
+    });
+  }
+  function moverTick(s) {
+    if (!s.course || !s.course.movers.length) return;
+    const cubes = s.course.updateMovers(U.nowMs() - (s.moverT0 || 0));
+    const ms = s.moverMeshes || [];
+    for (let k = 0; k < cubes.length && k < ms.length; k++) {
+      const c = cubes[k];
+      MeshMgr.move(ms[k], [c[0], c[1], c[2]]);
+    }
+    if (s.phase !== "play") return;
+    // 止まっているボールにバーが当たったら弾き飛ばす（罰なし扱い）
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      if (!pl || pl.holed || pl.ball.moving) continue;
+      const i = s.course.idx(pl.ball.pos[0], pl.ball.pos[2]);
+      if (i < 0) continue;
+      const mv = s.course.moverVel(i);
+      if (!mv || s.course.obstTop(i) <= pl.ball.pos[1] - CFG.PHYS.BALL_R) continue;
+      const sp = Math.max(6, Math.hypot(mv[0], mv[1]) * 1.3);
+      const l = Math.hypot(mv[0], mv[1]) || 1;
+      pl.ball.preBlastPos = pl.ball.pos.slice();
+      pl.ball.blasted = true;
+      BallPhysics.push(pl.ball, [mv[0] / l * sp, 3, mv[1] / l * sp]);
+      if (pl.shot.state !== "idle") cancelShot(s, pl, "バンパーに弾かれた！");
+      UI.flyingThrottled(pid, "ボールがバンパーに弾かれた！");
+    }
+  }
+
+  // ---------------- プレイヤーと地形ギミック（ジャンプ台・氷床・バンパー・溶岩・奈落） ----------------
+  function playerTerrainTick(s) {
+    const G = CFG.GIMMICK, now = U.nowMs(), course = s.course;
+    for (const pid of s.order) {
+      const pl = s.P[pid];
+      if (!pl || pl.isCpu) continue;
+      const p = A.quiet("getPosition", pid);
+      if (!p) continue;
+      const i = course.idx(p[0], p[2]);
+      const respawn = (msg) => {
+        const r = rescuePos(pid);
+        if (!r) return;
+        A.call("setPosition", pid, r[0], r[1], r[2]);
+        A.quiet("setVelocity", pid, 0, 0, 0);
+        UI.big(pid, msg, 1300, "#ffaa66");
+      };
+      if (i < 0) {
+        if (p[1] < CFG.BASE_Y + CFG.BATTLE.VOID_Y && s.mode === "battle") respawn("落下！ チェックポイントから復帰");
+        setFriction(pid, 1);
+        continue;
+      }
+      const lv = course.level(i, p[1]);
+      const feet = p[1] - lv.floor;
+      if (lv.floor < -9000) { if (p[1] < CFG.BASE_Y + CFG.BATTLE.VOID_Y && s.mode === "battle") respawn("落下！ チェックポイントから復帰"); continue; }
+      if (lv.surf === SURF.LAVA && feet < 0.6 && !lv.deck) { respawn("🔥 溶岩に落ちた！"); continue; }
+      if (feet < 0.45 && lv.surf === SURF.JUMP && !lv.deck && now >= (padCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd) {
+          padCd[pid] = now + G.PLAYER_PAD_CD_MS;
+          const v = pd.keep ? [0, pd.v[1], 0] : pd.v;
+          A.quiet("setVelocity", pid, v[0] * G.PLAYER_PAD_H, v[1] * G.PLAYER_PAD_V, v[2] * G.PLAYER_PAD_H);
+          Fx.burst([p[0], p[1] + 0.3, p[2]], [255, 170, 40], 16, 4);
+          Fx.sound(null, CFG.SFX.pad, 0.8, 1, p, 30);
+        }
+      }
+      setFriction(pid, feet < 0.6 && (lv.surf === SURF.ICE) ? G.ICE_FRICTION : 1);
+      // バンパー：周囲のセルに触れたら弾く
+      if (now >= (bumpCd[pid] || 0)) {
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          const j = course.idx(p[0] + dx * 0.75, p[2] + dz * 0.75);
+          if (j < 0 || course.obstKind(j) !== OBST.BUMPER || course.obstTop(j) <= p[1] + 0.2) continue;
+          const cx = Math.floor(p[0] + dx * 0.75) + 0.5, cz = Math.floor(p[2] + dz * 0.75) + 0.5;
+          let ux = p[0] - cx, uz = p[2] - cz;
+          const mv = course.moverVel(j);
+          if (mv) { ux += mv[0] * 0.15; uz += mv[1] * 0.15; }
+          const l = Math.hypot(ux, uz) || 1;
+          A.quiet("applyImpulse", pid, ux / l * G.BUMPER_KNOCK, 4, uz / l * G.BUMPER_KNOCK);
+          bumpCd[pid] = now + G.BUMPER_CD_MS;
+          Fx.sound(null, CFG.SFX.bumper, 0.6, 1.4, p, 30);
+          if (pl.shot.state !== "idle") cancelShot(s, pl, "バンパーに弾かれた！");
+          dz = 2; break;
+        }
+      }
+    }
+  }
+  function setFriction(pid, v) {
+    const cur = friction[pid] === undefined ? 1 : friction[pid];
+    if (cur === v) return;
+    friction[pid] = v;
+    A.quiet("setClientOption", pid, "groundFrictionScale", v);
   }
 
   // ---------------- tick ----------------
@@ -2334,7 +2895,10 @@ const Core = (() => {
     for (const s of all()) {
       guard("session " + s.mode, () => {
         if (s.phase === "build") buildTick(s);
-        else if (s.phase === "play") {
+        if (s.phase === "intro" || s.phase === "play" || s.phase === "holeEnd") moverTick(s);
+        if (s.phase === "play") {
+          s.terrainAcc = (s.terrainAcc || 0) + ms;
+          if (s.terrainAcc >= CFG.GIMMICK.TICK_MS) { s.terrainAcc = 0; playerTerrainTick(s); }
           for (const pid of s.order) {
             const pl = s.P[pid];
             if (!pl) continue;
@@ -2355,7 +2919,7 @@ const Core = (() => {
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
     teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
     distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
-    scoreLabel, totalStrokes, totalToPar,
+    scoreLabel, totalStrokes, totalToPar, fire, forceFire, cpuShoot, trajOf, applyTraj, shotOptsFor, lieMul,
   };
 })();
 
@@ -2664,11 +3228,12 @@ MODES.score = (() => {
 
 // ----- 09_mode_battle.js -------------------------------------------
 // =====================================================================
-// 09_mode_battle.js  ―  ② バトルゴルフ（走って妨害しあうスピードゴルフ）
-//   ・全員同時スタート・打順なし。自分のボールまで実際に走って行って打つ（REACH 以内）
-//   ・コース上のアイテムボックスに触れるとアイテム（ホットバー 6〜9 番・最大 4 個）
-//   ・カップインした順にポイント。誰かが入れたら残り AFTER_FIRST_MS で締め切り
-//   ・ステージ（BATTLE_STAGES）× 5 ホール。合計ポイントで順位
+// 09_mode_battle.js  ―  ② バトルゴルフ（打順なしのリアルタイム乱戦スピードゴルフ）
+//   ・全員同時スタート・打順なし。自分のボールまで走って行って打つ（REACH 以内）。1 人なら CPU ライバルが参戦
+//   ・アクション：クラブ殴り（相手をスタン＋自分がスピード UP）/ ダイブ（V キー：飛び道具を回避・アイテムを奪う）
+//   ・チェックポイント：浮かぶ赤い印を通ると緑に（自分にだけ）。池・溶岩・場外に落ちたら最後に通った所から復帰
+//   ・ポイント = ゴール順位 + 打数の少なさボーナス + KO（スタンさせた数）。5 ホール合計で優勝
+//   ・1 着が出たらオーバータイム（残り OVERTIME_MS）。制限時間でテンポよく次のホールへ
 // =====================================================================
 
 MODES.battle = (() => {
@@ -2680,29 +3245,105 @@ MODES.battle = (() => {
     return st ? st.holes.slice() : [];
   };
 
+  // 1 人で始めたら CPU ライバルを追加
+  R.extraPlayers = (s, pids) => (B.CPU && pids.length === 1 && typeof Cpu !== "undefined" ? [Cpu.create(s)] : []);
+
+  const humans = (s) => s.order.filter((p) => s.P[p] && !s.P[p].isCpu);
+
   R.onStart = (s) => {
     const st = BattleCourses.stage(s.opts.stage || B.DEFAULT_STAGE);
     s.data.stage = st;
-    for (const pid of s.order) { s.P[pid].points = 0; s.P[pid].items = [null, null, null, null]; s.P[pid].fx = {}; }
+    for (const pid of s.order) { const pl = s.P[pid]; pl.points = 0; pl.items = [null, null, null]; pl.itemUses = []; pl.fx = {}; pl.koTotal = 0; pl.pointLog = []; }
     BItems.initSession(s);
+    // クラブで殴り合えるように（ダメージは onPlayerDamagingOtherPlayer で無効化してスタンに置き換える）
+    const hs = humans(s);
+    for (const a of hs) {
+      A.quiet("setClientOptions", a, { invincible: false });
+      for (const b of hs) if (a !== b) A.quiet("setOtherEntitySetting", a, b, "canAttack", true);
+    }
     UI.broadcastIn(s.order, "⚔ バトルゴルフ開始！ STAGE " + st.no + "「" + st.name + "」（" + st.theme + "） 参加: " + s.order.map((p) => s.P[p].name).join(", "), "#ff9988");
-    UI.broadcastIn(s.order, "自分のボールまで走って右クリック！ アイテムボックス（光る箱）に触れるとアイテム。6〜9 番を持って右クリックで使用", "#ffccaa");
+    UI.broadcastIn(s.order, "打順なし！ 自分のボールまで走って右クリック。紫のスーツケースでアイテム（6〜8 番）。クラブで殴るとスタン＆加速、V でダイブ、T で弾道切替", "#ffccaa");
   };
 
   R.onHoleBuilt = (s) => {
     s.data.holeStart = 0;
-    for (const pid of s.order) { const pl = s.P[pid]; pl.finishOrder = 0; pl.gaveUp = false; }
+    s.data.overtime = false;
+    for (const pid of s.order) { const pl = s.P[pid]; pl.finishOrder = 0; pl.gaveUp = false; pl.ko = 0; pl.cpLast = -1; pl.cpPassed = {}; }
     s.data.finished = 0;
     BItems.spawnBoxes(s);
+    spawnCheckpoints(s);
+    if (typeof Cpu !== "undefined") Cpu.onHoleBuilt(s);
   };
-  R.onClearHole = (s) => BItems.clearHole(s);
+  R.onClearHole = (s) => { BItems.clearHole(s); s.data.cps = []; };
+
+  // ---------------- チェックポイント（赤 → 自分が通ったら緑） ----------------
+  function spawnCheckpoints(s) {
+    s.data.cps = [];
+    const hs = humans(s);
+    (s.grid.cps || []).forEach((c, k) => {
+      const p = s.course.cellTopCenter(c[0], c[1]);
+      const at = [p[0], p[1] + 1.9, p[2]];
+      const mk = (col, em) => MeshMgr.create(Core.tag(s, "hole"), "Box", { width: 1.5, height: 1.5, depth: 0.25, diffuseColor: col, emissiveColor: em, autoRotate: true },
+        [at[0], CFG.MESH_ORIGIN_CENTER ? at[1] : at[1] - 0.75, at[2]], "CP" + (k + 1));
+      const red = mk([1, 0.15, 0.15], [0.85, 0.05, 0.05]);
+      const green = mk([0.2, 1, 0.3], [0.05, 0.8, 0.15]);
+      for (const pid of hs) A.quiet("setOtherEntitySetting", pid, green, "canSee", false);
+      s.data.cps.push({ k, pos: p, at, red, green });
+    });
+  }
+  function cpTick(s) {
+    for (const cp of s.data.cps || []) {
+      for (const pid of s.order) {
+        const pl = s.P[pid];
+        if (pl.holed) continue;
+        const q = A.quiet("getPosition", pid);
+        if (!q || U.hyp2(q[0] - cp.at[0], q[2] - cp.at[2]) > B.CP_R || Math.abs(q[1] + 1 - cp.at[1]) > 4) continue;
+        const first = !pl.cpPassed[cp.k];
+        pl.cpLast = cp.k;
+        if (!first) continue;
+        pl.cpPassed[cp.k] = true;
+        if (!pl.isCpu) {
+          A.quiet("setOtherEntitySetting", pid, cp.red, "canSee", false);
+          A.quiet("setOtherEntitySetting", pid, cp.green, "canSee", true);
+          Fx.burst(cp.at, [80, 255, 110], 30, 4);
+          Fx.sound(pid, CFG.SFX.cp, 0.7, 1.5);
+          UI.flying(pid, "✅ チェックポイント " + (cp.k + 1) + " 通過！", 1200);
+        }
+      }
+    }
+  }
+  function cpOf(s, pl) { return pl.cpLast >= 0 && s.data.cps ? s.data.cps[pl.cpLast] : null; }
+
+  // 池・溶岩・OB：最後に通ったチェックポイントの方が先に進んでいて、ボールもそこを越えていればそこから
+  R.penaltyPos = (s, pl) => {
+    const cp = cpOf(s, pl);
+    if (!cp) return null;
+    const cup = s.course.cupPos();
+    const dc = U.hyp2(cup[0] - cp.pos[0], cup[2] - cp.pos[2]);
+    const dl = U.hyp2(cup[0] - pl.lastShotPos[0], cup[2] - pl.lastShotPos[2]);
+    const db = U.hyp2(cup[0] - pl.ball.pos[0], cup[2] - pl.ball.pos[2]);
+    if (!(dc < dl && db < dc + 3)) return null;
+    const pos = [cp.pos[0], cp.pos[1] + CFG.PHYS.BALL_R, cp.pos[2]];
+    A.call("setPosition", pl.pid, cp.pos[0] + 0.8, cp.pos[1] + 0.1, cp.pos[2]);
+    return { pos, label: "チェックポイント " + (cp.k + 1) + " " };
+  };
+  // プレイヤーが奈落・溶岩に落ちた時の復帰位置
+  R.respawnPos = (s, pl) => {
+    const cp = cpOf(s, pl);
+    if (cp) return [cp.pos[0] + 0.5, cp.pos[1] + 0.2, cp.pos[2]];
+    const b = pl.ball.pos;
+    if (pl.holed || !s.course) return null;
+    return [b[0] + 0.8, s.course.standY(b[0] + 0.8, b[2], b[1]) + 0.1, b[2]];
+  };
 
   function ballArrow(s, pl) {
+    if (pl.isCpu) return;
     if (pl.holed) { A.quiet("clearDirectionArrow", pl.pid, "ball"); return; }
     const b = pl.ball.pos;
     A.quiet("setDirectionArrow", pl.pid, "ball", [b[0], b[1] + 0.3, b[2]], "ボール", true, { color: "#ffffff" });
   }
   function cupArrow(s, pl) {
+    if (pl.isCpu) return;
     const c = s.course.cupPos();
     A.quiet("setDirectionArrow", pl.pid, "cup", [c[0], c[1] + 0.5, c[2]], "カップ", true, { color: "#ff5555" });
   }
@@ -2711,6 +3352,7 @@ MODES.battle = (() => {
     s.data.holeStart = U.nowMs();
     s.data.deadline = U.nowMs() + B.HOLE_TIME_MS;
     s.data.firstIn = 0;
+    s.data.lastCount = 0;
     for (const pid of s.order) {
       const pl = s.P[pid];
       ballArrow(s, pl); cupArrow(s, pl);
@@ -2728,6 +3370,7 @@ MODES.battle = (() => {
     const b = pl.ball.pos;
     return Math.sqrt((p[0] - b[0]) ** 2 + ((p[1] + 0.3) - b[1]) ** 2 * 0.5 + (p[2] - b[2]) ** 2);
   }
+  R.distPlayerBall = distPlayerBall;
 
   R.canShoot = (s, pl) => {
     const blk = BItems.blocked(s, pl);
@@ -2745,6 +3388,15 @@ MODES.battle = (() => {
   R.onPressItem = (s, pl) => BItems.tryUse(s, pl);
   R.onSelectSlot = (s, pl, slot) => BItems.onSelectSlot(s, pl, slot);
   R.onCancel = () => {};
+  R.onButton = (s, pl, id) => { if (id === "dive") BItems.dive(s, pl); };
+  // クラブで殴った（onPlayerDamagingOtherPlayer / CPU のメッシュを殴った）
+  R.clubHit = (s, att, vic) => BItems.clubHit(s, s.P[att], s.P[vic]);
+  // Q でアイテムを捨てる
+  R.onDrop = (s, pl, slot) => {
+    const k = B.ITEM_SLOTS.indexOf(slot);
+    if (k < 0) return false;
+    return BItems.discard(s, pl, k);
+  };
 
   R.onShotEnd = (s, pl, kind) => {
     if (kind === "penalty-pending") return;
@@ -2756,10 +3408,14 @@ MODES.battle = (() => {
     A.quiet("clearDirectionArrow", pl.pid, "cup");
     if (kind === "cup" && !s.data.firstIn) {
       s.data.firstIn = U.nowMs();
-      const dl = U.nowMs() + B.AFTER_FIRST_MS;
+      const dl = U.nowMs() + B.OVERTIME_MS;
       if (dl < s.data.deadline) {
         s.data.deadline = dl;
-        if (s.order.length > 1) UI.broadcastIn(s.order, "⏰ " + pl.name + " が 1 着！ 残り " + Math.round(B.AFTER_FIRST_MS / 1000) + " 秒で締め切り！", "#ffcc44");
+        s.data.overtime = true;
+        if (s.order.length > 1) {
+          UI.broadcastIn(s.order, "⏰ " + pl.name + " が 1 着！ オーバータイム突入 ― 残り " + Math.round(B.OVERTIME_MS / 1000) + " 秒！", "#ffcc44");
+          for (const id of s.order) if (!s.P[id].holed) UI.big(id, "⏰ OVERTIME！ 残り " + Math.round(B.OVERTIME_MS / 1000) + " 秒", 1800, "#ff8844");
+        }
       }
     }
     checkAllDone(s);
@@ -2792,24 +3448,37 @@ MODES.battle = (() => {
   R.ranking = ranking;
   R.rankRatio = rankRatio;
 
+  // ポイント = ゴール順位 + 打数ボーナス + KO
+  function holePoints(s, pl, k) {
+    const par = s.holes[s.holeIdx].par;
+    const finished = pl.holed && !pl.gaveUp;
+    const rank = finished ? (B.POINTS[k] !== undefined ? B.POINTS[k] : 1) : 0;
+    const stroke = finished ? Math.max(0, par + B.STROKE_BONUS_BASE - pl.lastScore) : 0;
+    const ko = Math.min(B.KO_CAP, (pl.ko || 0) * B.KO_POINT);
+    return { rank, stroke, ko, total: rank + stroke + ko };
+  }
+  R.holePoints = holePoints;
+
   function endHole(s) {
     if (s.phase !== "play") return;
     s.phase = "holeEnd"; s.phaseAt = U.nowMs();
     const d = s.holes[s.holeIdx];
     const cap = d.par + CFG.MAX_OVER_PAR;
     const ranked = ranking(s);
-    const lines = ["―― HOLE " + (s.holeIdx + 1) + " 結果 ――"];
+    const lines = ["―― HOLE " + (s.holeIdx + 1) + " 結果（順位 + 打数ボーナス + KO）――"];
     ranked.forEach((pid, k) => {
       const pl = s.P[pid];
       if (!pl.holed) { pl.scores[s.holeIdx] = cap; pl.lastScore = cap; }
-      const pts = pl.holed && !pl.gaveUp ? (B.POINTS[k] !== undefined ? B.POINTS[k] : 1) : 0;
-      pl.points += pts;
-      const coin = pts * CFG.COINS.BATTLE_PER_POINT;
+      const pt = holePoints(s, pl, k);
+      pl.points += pt.total;
+      pl.koTotal = (pl.koTotal || 0) + (pl.ko || 0);
+      pl.pointLog[s.holeIdx] = pt.total;
+      const coin = pt.total * CFG.COINS.BATTLE_PER_POINT;
       if (coin) { Coins.add(pid, coin); pl.coinsEarned += coin; }
-      const st = pl.holed && !pl.gaveUp ? pl.lastScore + " 打でカップイン" : "未カップイン（残り " + U.yards(Core.distToCup(s, pl)) + "y）";
-      lines.push((k + 1) + "着 " + pl.name + "：" + st + "  +" + pts + "pt（計 " + pl.points + "pt）");
+      const stt = pl.holed && !pl.gaveUp ? pl.lastScore + " 打でカップイン" : "未カップイン（残り " + U.yards(Core.distToCup(s, pl)) + "y）";
+      lines.push((k + 1) + "着 " + pl.name + "：" + stt + "  +" + pt.total + "pt（順位" + pt.rank + " 打数" + pt.stroke + " KO" + pt.ko + "）計 " + pl.points + "pt");
     });
-    UI.broadcastIn(s.order, lines.join("\n"), "#ffffff");
+    UI.broadcastIn(humans(s), lines.join("\n"), "#ffffff");
     for (const pid of s.order) { Core.cancelShot(s, s.P[pid]); A.quiet("clearDirectionArrow", pid, null); }
     BItems.resetAllFx(s);
     Core.nextHoleOrFinish(s);
@@ -2819,11 +3488,21 @@ MODES.battle = (() => {
     if (s.phase !== "play") return;
     BItems.tick(s, ms);
     if (Core.get("battle") !== s || s.phase !== "play") return;
+    s.data.cpAcc = (s.data.cpAcc || 0) + ms;
+    if (s.data.cpAcc >= 100) { s.data.cpAcc = 0; cpTick(s); }
+    if (typeof Cpu !== "undefined") Cpu.tick(s, ms);
+    if (Core.get("battle") !== s || s.phase !== "play") return;
     const left = s.data.deadline - U.nowMs();
     if (left <= 0) {
-      UI.broadcastIn(s.order, "⏰ タイムアップ！", "#ffcc44");
+      UI.broadcastIn(humans(s), s.data.overtime ? "⏰ オーバータイム終了！" : "⏰ タイムアップ！", "#ffcc44");
       endHole(s);
       return;
+    }
+    // 残り 5 秒のカウントダウン
+    const sec = Math.ceil(left / 1000);
+    if (sec <= 5 && sec !== s.data.lastCount) {
+      s.data.lastCount = sec;
+      for (const pid of s.order) if (!s.P[pid].holed) UI.big(pid, String(sec), 900, "#ff6644");
     }
     if (left < 10500 && !s.data.warn10) { s.data.warn10 = true; for (const pid of s.order) UI.big(pid, "残り 10 秒！", 1200, "#ff8844"); }
     if (left > 10500) s.data.warn10 = false;
@@ -2833,29 +3512,41 @@ MODES.battle = (() => {
     s.phase = "final"; s.phaseAt = U.nowMs();
     BItems.resetAllFx(s);
     const ranked = s.order.slice().sort((a, b) => (s.P[b].points - s.P[a].points) || (Core.totalStrokes(s.P[a]) - Core.totalStrokes(s.P[b])));
-    const lines = ["=========== ⚔ バトルゴルフ 最終結果（STAGE " + s.data.stage.no + "）==========="];
+    const lines = ["=========== ⚔ バトルゴルフ 最終結果（STAGE " + s.data.stage.no + "「" + s.data.stage.name + "」）==========="];
     ranked.forEach((pid, k) => {
       const pl = s.P[pid];
       let bonus = CFG.COINS.ROUND_FINISH;
       if (k === 0 && ranked.length > 1) bonus += CFG.COINS.WINNER;
       Coins.add(pid, bonus); pl.coinsEarned += bonus;
-      lines.push((k + 1) + "位 " + pl.name + "  " + pl.points + "pt  [" + pl.scores.join("-") + "]  +" + pl.coinsEarned + " コイン");
+      lines.push((k + 1) + "位 " + pl.name + "  " + pl.points + "pt  [" + pl.pointLog.map((v) => v || 0).join("-") + "]  打数[" + pl.scores.join("-") + "]  KO " + (pl.koTotal || 0) + (pl.isCpu ? "" : "  +" + pl.coinsEarned + " コイン"));
       UI.big(pid, ranked.length > 1 ? (k === 0 ? "🏆 優勝！ " + pl.points + "pt" : (k + 1) + " 位 " + pl.points + "pt") : "STAGE クリア！ " + pl.points + "pt", 5000, "#ffd84a");
       const p = A.quiet("getPosition", pid);
-      if (p) Fx.fireworks([p[0], p[1], p[2]], 4);
+      if (p && !pl.isCpu) Fx.fireworks([p[0], p[1], p[2]], 4);
     });
-    UI.broadcastIn(s.order, lines.join("\n"), "#ffff88");
+    UI.broadcastIn(humans(s), lines.join("\n"), "#ffff88");
     const sid = s.id;
     Timers.after(CFG.FINAL_DELAY_MS, () => { if (Core.get("battle") === s && s.id === sid) Core.end(s, false); }, Core.tag(s, "hole"));
   };
 
-  R.onEnd = (s) => BItems.endSession(s);
-  R.onLeave = (s, pid) => BItems.onLeave(s, pid);
-  R.afterLeave = (s) => checkAllDone(s);
+  R.onEnd = (s) => {
+    BItems.endSession(s);
+    const hs = humans(s);
+    for (const a of hs) {
+      A.quiet("setClientOptions", a, { invincible: true });
+      for (const b of hs) if (a !== b) A.quiet("setOtherEntitySettingToDefault", a, b, "canAttack");
+    }
+    if (typeof Cpu !== "undefined") Cpu.endSession(s);
+  };
+  R.onLeave = (s, pid) => { BItems.onLeave(s, pid); A.quiet("setClientOptions", pid, { invincible: true }); };
+  R.afterLeave = (s) => {
+    // 人間がいなくなったら CPU だけで続けない
+    if (!humans(s).length) { Core.end(s, true); return; }
+    checkAllDone(s);
+  };
 
   R.hudStatus = (s, q) => {
     const st = q.holed ? (q.gaveUp ? "リタイア" : q.finishOrder + "着") : (q.strokes + "打 残" + U.yards(Core.distToCup(s, q)) + "y");
-    return q.points + "pt ・ " + st;
+    return q.points + "pt ・ " + st + (q.ko ? " ・KO" + q.ko : "");
   };
 
   return R;
@@ -2863,36 +3554,49 @@ MODES.battle = (() => {
 
 // ----- 10_items.js -------------------------------------------------
 // =====================================================================
-// 10_items.js  ―  バトルゴルフの全 15 種アイテム（BItems）
+// 10_items.js  ―  バトルゴルフの全 17 種アイテム（BItems）＋ アクション（クラブ殴り・ダイブ）
 //
-//  ・アイテムボックス：コース上に浮かぶ回転する光る箱（メッシュ）。触れるとランダムでアイテム 1 個
-//    順位が低い（カップまで遠い）ほど強いアイテムが出やすい重み付き抽選（CFG.ITEM_TIER_WEIGHT）
-//  ・所持：最大 4 個。ホットバー 6〜9 番（CFG.BATTLE.ITEM_SLOTS）に実在アイテムとして表示
-//    そのスロットを選んで右クリック（F / タップ）で使用
-//  ・爆発・レーザー・氷・竜巻・弾などの演出メッシュはすべて MeshMgr.createTemp（寿命付き）経由。
+//  ・アイテムボックス：コース上に浮かぶ回転する紫のスーツケース（メッシュ「?」）。触れるとアイテム 1 個
+//    カップまでの残り距離から順位を出し、後ろの人ほど強力な逆転アイテムが出やすい重み付き抽選（CFG.ITEM_TIER_WEIGHT）
+//  ・所持：最大 3 個。ホットバー 6〜8 番（CFG.BATTLE.ITEM_SLOTS）に実在アイテムとして表示
+//    そのスロットを選んで右クリック（F / タップ）で使用。Q（ドロップ）で捨てられる
+//  ・爆発・レーザー・氷・竜巻・弾・シールドなどの演出メッシュはすべて MeshMgr.createTemp（寿命付き）経由。
 //    ホール終了時は Core が "s<id>:fx" プレフィックスで一括 deleteEntity する。
-//  ・ゴーストマント中は全妨害（ノックバック・スタン・凍結・ボール吹き飛ばし・スワップ）を無効化
+//  ・防御：ゴーストマント = 全妨害無効 / 電磁シールド = アイテム攻撃を無効 / ダイブ中 = 飛び道具を回避
+//  ・相手をスタン・凍結させると KO ポイント（ホール終了時に加算）
 // =====================================================================
 
 const BItems = (() => {
   const F = CFG.ITEM_FX;
+  const B = CFG.BATTLE;
+  const NSLOT = B.ITEM_SLOTS.length;
   const now = () => U.nowMs();
   const DEF = {};
   for (const d of CFG.ITEMS) DEF[d.id] = d;
 
   function st(s) {
-    if (!s.data.it) s.data.it = { proj: [], mines: [], tornados: [], lasers: [], walls: [], boxes: [], ramCd: {}, accBox: 0, accFx: 0 };
+    if (!s.data.it) s.data.it = { proj: [], mines: [], tornados: [], lasers: [], walls: [], boxes: [], ramCd: {}, accBox: 0, accFx: 0, cps: [] };
     return s.data.it;
   }
   const fxTag = (s) => Core.tag(s, "fx");
   function fxOf(pl) { if (!pl.fx) pl.fx = {}; return pl.fx; }
-  function immune(pl) { return (fxOf(pl).ghostUntil || 0) > now(); }
+  function ghost(pl) { return (fxOf(pl).ghostUntil || 0) > now(); }
+  function shielded(pl) { return (fxOf(pl).shieldUntil || 0) > now(); }
+  function diving(pl) { return (fxOf(pl).diveUntil || 0) > now(); }
+  // kind: "item"（アイテム攻撃）/ "melee"（クラブ殴り・体当たり）
+  function protectedFrom(pl, kind) {
+    if (ghost(pl)) return "ゴースト";
+    if (kind === "item" && shielded(pl)) return "シールド";
+    if (kind === "item" && diving(pl)) return "ダイブ";
+    return null;
+  }
   function frozen(pl) { return (fxOf(pl).freezeUntil || 0) > now(); }
   function stunned(pl) { return (fxOf(pl).stunUntil || 0) > now(); }
   function posOf(pid) { const p = A.quiet("getPosition", pid); return p ? [p[0], p[1], p[2]] : null; }
   function hdist(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2); }
   function dist3(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2); }
   function meshY(cy, h) { return CFG.MESH_ORIGIN_CENTER ? cy : cy - h / 2; }
+  const enemies = (s, pid) => s.order.filter((p) => p !== pid && s.P[p]);
 
   function eyeAndDir(pid) {
     const fi = A.quiet("getPlayerFacingInfo", pid);
@@ -2903,6 +3607,7 @@ const BItems = (() => {
     const eye = fi && fi.camPos ? fi.camPos.slice() : [p[0], p[1] + 1.6, p[2]];
     return { eye, dir, pos: p };
   }
+  function heading(dir) { const l = Math.hypot(dir[0], dir[2]) || 1; return [dir[0] / l, dir[2] / l]; }
 
   // ---------------- セッション / ホール ----------------
   function initSession(s) { st(s); }
@@ -2910,7 +3615,7 @@ const BItems = (() => {
   function clearHole(s) {
     const t = st(s);
     removeAllWalls(s);
-    t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; // メッシュは Core が prefix で削除
+    t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; t.cps = []; // メッシュは Core が prefix で削除
   }
 
   function endSession(s) {
@@ -2928,12 +3633,12 @@ const BItems = (() => {
 
   function onLeave(s, pid) { if (s.P[pid]) resetFx(s, s.P[pid]); /* 設置物は寿命で消える */ }
 
-  // ---------------- アイテムボックス ----------------
+  // ---------------- アイテムボックス（紫のスーツケース） ----------------
   function spawnBoxes(s) {
     const t = st(s);
     t.boxes = [];
     for (const c of s.grid.items || []) {
-      const p = s.course.cellCenter(c[0], c[1]);
+      const p = s.course.cellTopCenter(c[0], c[1]);
       const box = { pos: [p[0], p[1] + 1.3, p[2]], mesh: null, respawnAt: 0 };
       makeBoxMesh(s, box);
       t.boxes.push(box);
@@ -2941,19 +3646,22 @@ const BItems = (() => {
   }
   function makeBoxMesh(s, box) {
     box.mesh = MeshMgr.create(Core.tag(s, "fxbox"), "Box", {
-      width: 0.8, height: 0.8, depth: 0.8, diffuseColor: [1, 0.75, 0.1], emissiveColor: [1, 0.65, 0.05], autoRotate: true,
-    }, [box.pos[0], meshY(box.pos[1], 0.8), box.pos[2]], "?");
+      width: 0.9, height: 0.7, depth: 0.5, diffuseColor: [0.62, 0.2, 0.95], emissiveColor: [0.45, 0.1, 0.8], autoRotate: true,
+    }, [box.pos[0], meshY(box.pos[1], 0.7), box.pos[2]], "?");
   }
 
-  function freeSlot(pl) { for (let k = 0; k < 4; k++) if (!pl.items[k]) return k; return -1; }
+  function freeSlot(pl) { for (let k = 0; k < NSLOT; k++) if (!pl.items[k]) return k; return -1; }
+  function count(pl) { let n = 0; for (let k = 0; k < NSLOT; k++) if (pl.items[k]) n++; return n; }
 
   function setSlotItem(pl, k) {
-    const slot = CFG.BATTLE.ITEM_SLOTS[k];
+    const slot = B.ITEM_SLOTS[k];
     const id = pl.items[k];
     if (!id) { A.quiet("setItemSlot", pl.pid, slot, "Air"); return; }
     const d = DEF[id];
+    const uses = (pl.itemUses && pl.itemUses[k]) || 1;
     A.call("setItemSlot", pl.pid, slot, Items.pick(d.items), 1, {
-      customDisplayName: (slot + 1) + ". ★" + d.name, customDescription: d.desc + "（選んで右クリックで使用）",
+      customDisplayName: (slot + 1) + ". ★" + d.name.replace(/×\d+$/, "") + (d.uses ? "（残り " + uses + "）" : ""),
+      customDescription: d.desc + "（選んで右クリックで使用 / Q で捨てる）",
     });
   }
 
@@ -2961,7 +3669,7 @@ const BItems = (() => {
   function draw(s, pl) {
     const r = MODES.battle.rankRatio(s, pl.pid);
     let tot = 0;
-    const w = CFG.ITEMS.map((d) => { const v = Math.max(0.02, CFG.ITEM_TIER_WEIGHT[d.tier](r)); tot += v; return v; });
+    const w = CFG.ITEMS.map((d) => { const v = Math.max(0.01, CFG.ITEM_TIER_WEIGHT[d.tier](r)); tot += v; return v; });
     let x = Math.random() * tot;
     for (let i = 0; i < w.length; i++) { x -= w[i]; if (x <= 0) return CFG.ITEMS[i].id; }
     return CFG.ITEMS[CFG.ITEMS.length - 1].id;
@@ -2970,9 +3678,27 @@ const BItems = (() => {
   function give(s, pl, id) {
     const k = freeSlot(pl);
     if (k < 0) return false;
+    if (!pl.itemUses) pl.itemUses = [];
     pl.items[k] = id;
+    pl.itemUses[k] = DEF[id].uses || 1;
     setSlotItem(pl, k);
     return true;
+  }
+  function discard(s, pl, k) {
+    if (!pl.items[k]) return false;
+    const id = pl.items[k];
+    pl.items[k] = null;
+    setSlotItem(pl, k);
+    UI.flying(pl.pid, "★ " + DEF[id].name + " を捨てた", 1000);
+    return true;
+  }
+
+  function pickupFx(s, pl, box, id) {
+    Fx.burst(box.pos, [190, 90, 255], 25, 4);
+    Fx.sound(pl.pid, CFG.SFX.item, 0.8, 1.3);
+    const slot = B.ITEM_SLOTS[pl.items.indexOf(id)];
+    UI.big(pl.pid, "★ " + DEF[id].name + "！", 1400, "#d28cff");
+    UI.msg(pl.pid, "★ " + DEF[id].name + " を入手（" + (slot + 1) + " 番）― " + DEF[id].desc, "#d28cff");
   }
 
   function boxTick(s) {
@@ -2987,18 +3713,14 @@ const BItems = (() => {
         const pl = s.P[pid];
         const p = posOf(pid);
         if (!p) continue;
-        if (hdist(p, box.pos) > CFG.BATTLE.BOX_TOUCH_R || Math.abs(p[1] + 0.9 - box.pos[1]) > 2) continue;
-        if (freeSlot(pl) < 0) { UI.flyingThrottled(pid, "アイテムがいっぱい（最大 4 個）"); continue; }
+        if (hdist(p, box.pos) > B.BOX_TOUCH_R || Math.abs(p[1] + 0.9 - box.pos[1]) > 2) continue;
+        if (freeSlot(pl) < 0) { UI.flyingThrottled(pid, "アイテムがいっぱい（最大 " + NSLOT + " 個・Q で捨てられる）"); continue; }
         const id = draw(s, pl);
         give(s, pl, id);
         MeshMgr.destroy(box.mesh);
         box.mesh = null;
-        box.respawnAt = T + CFG.BATTLE.BOX_RESPAWN_MS;
-        Fx.burst(box.pos, [255, 210, 60], 25, 4);
-        Fx.sound(pid, CFG.SFX.item, 0.8, 1.3);
-        const slot = CFG.BATTLE.ITEM_SLOTS[pl.items.indexOf(id)];
-        UI.big(pid, "★ " + DEF[id].name + "！", 1400, "#ffd84a");
-        UI.msg(pid, "★ " + DEF[id].name + " を入手（" + (slot + 1) + " 番）― " + DEF[id].desc, "#ffd84a");
+        box.respawnAt = T + B.BOX_RESPAWN_MS;
+        pickupFx(s, pl, box, id);
         break;
       }
     }
@@ -3006,7 +3728,7 @@ const BItems = (() => {
 
   // ---------------- 使用 ----------------
   function onSelectSlot(s, pl, slot) {
-    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    const k = B.ITEM_SLOTS.indexOf(slot);
     if (k < 0 || !pl.items[k]) return;
     UI.flying(pl.pid, "★ " + DEF[pl.items[k]].name + "：右クリックで使用", 1100);
   }
@@ -3020,26 +3742,38 @@ const BItems = (() => {
 
   function tryUse(s, pl) {
     const slot = Core.currentSlot(pl.pid);
-    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    const k = B.ITEM_SLOTS.indexOf(slot);
     if (k < 0 || !pl.items[k]) return false;
-    if (s.phase !== "play") return true;
-    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今は使えない！"); return true; }
+    useSlot(s, pl, k);
+    return true;
+  }
+  function useSlot(s, pl, k) {
+    if (s.phase !== "play" || !pl.items[k]) return false;
+    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今は使えない！"); return false; }
     const id = pl.items[k];
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl);
     let ok = true;
     guard("item " + id, () => { ok = USE[id](s, pl) !== false; });
-    if (ok) {
-      pl.items[k] = null;
-      setSlotItem(pl, k);
-      Fx.sound(null, CFG.SFX.item, 0.6, 0.9, posOf(pl.pid) || undefined, 40);
-      for (const pid of s.order) if (pid !== pl.pid) UI.flyingThrottled(pid, pl.name + " が " + DEF[id].name + " を使った！");
-    }
+    if (!ok) return false;
+    if (!pl.itemUses) pl.itemUses = [];
+    pl.itemUses[k] = (pl.itemUses[k] || 1) - 1;
+    if (pl.itemUses[k] <= 0) pl.items[k] = null;
+    setSlotItem(pl, k);
+    Fx.sound(null, CFG.SFX.item, 0.6, 0.9, posOf(pl.pid) || undefined, 40);
+    for (const pid of s.order) if (pid !== pl.pid) UI.flyingThrottled(pid, pl.name + " が " + DEF[id].name.replace(/×\d+$/, "") + " を使った！");
     return true;
   }
 
   // ---------------- 共通効果 ----------------
-  function knock(s, pl, from, h, up) {
-    if (immune(pl)) return false;
+  // KO（スタン・凍結させた）を記録
+  function creditKo(s, by, victim) {
+    if (!by || by === victim.pid || !s.P[by]) return;
+    const a = s.P[by];
+    a.ko = (a.ko || 0) + 1;
+    UI.flyingThrottled(by, "KO！ " + victim.name + "（+" + B.KO_POINT + "pt）", 1000);
+  }
+  function knock(s, pl, from, h, up, kind) {
+    if (protectedFrom(pl, kind || "item")) return false;
     const p = posOf(pl.pid);
     if (!p) return false;
     let dx = p[0] - from[0], dz = p[2] - from[2];
@@ -3049,29 +3783,48 @@ const BItems = (() => {
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "妨害された！");
     return true;
   }
-  function stun(s, pl, ms) {
-    if (immune(pl)) return false;
+  function stun(s, pl, ms, by, kind) {
+    const pr = protectedFrom(pl, kind || "item");
+    if (pr) { blockedFx(s, pl, pr); return false; }
     const f = fxOf(pl);
+    const was = stunned(pl);
     f.stunUntil = Math.max(f.stunUntil || 0, now() + ms);
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "スタン！");
     UI.big(pl.pid, "💫 スタン！", Math.min(ms, 1500), "#ffee66");
+    applyMove(pl, true);
+    if (!was) creditKo(s, by, pl);
     return true;
   }
-  function freeze(s, pl) {
-    if (immune(pl)) return false;
+  function blockedFx(s, pl, how) {
+    const p = posOf(pl.pid);
+    if (p) Fx.ring([p[0], p[1] + 1, p[2]], how === "シールド" ? [120, 200, 255] : [230, 230, 255], 1.2);
+    UI.flyingThrottled(pl.pid, how + "で防いだ！", 900);
+  }
+  function freeze(s, pl, by) {
+    const pr = protectedFrom(pl, "item");
+    if (pr) { blockedFx(s, pl, pr); return false; }
     const f = fxOf(pl);
+    const was = frozen(pl) || stunned(pl);
     f.freezeUntil = now() + F.FREEZE_MS;
     A.quiet("setVelocity", pl.pid, 0, 0, 0);
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "凍った！");
     const p = posOf(pl.pid);
-    if (p) MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 2.2, depth: 1.3, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
-      [p[0], meshY(p[1] + 1.0, 2.2), p[2]], F.FREEZE_MS);
-    UI.big(pl.pid, "❄ 凍った！", 1500, "#99ddff");
+    if (p) {
+      // 氷ブロック（4 枚の板 + 天井で閉じ込める見た目）
+      const c = [p[0], p[1], p[2]];
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
+        [c[0], meshY(c[1] + 1.05, 2.3), c[2]], F.FREEZE_MS);
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
+        [c[0], meshY(c[1] + 2.3, 0.3), c[2]], F.FREEZE_MS);
+    }
+    UI.big(pl.pid, "❄ 氷漬け！", 1500, "#99ddff");
+    applyMove(pl, true);
+    if (!was) creditKo(s, by, pl);
     return true;
   }
   // ボールを吹き飛ばす（罰なし。池・OB に落ちたら元の位置に戻る）
   function pushBall(s, pl, v) {
-    if (pl.holed || immune(pl)) return false;
+    if (pl.holed || protectedFrom(pl, "item")) return false;
     const ball = pl.ball;
     if (!ball.moving) ball.preBlastPos = ball.pos.slice();
     else if (!ball.blasted) ball.preBlastPos = (pl.lastShotPos || ball.pos).slice();
@@ -3092,18 +3845,19 @@ const BItems = (() => {
       pushBall(s, pl, [dx * (3 + power * k), 4 + power * 0.6 * k, dz * (3 + power * k)]);
     }
   }
-  function explodeAt(s, p, r, ownerPid, power) {
+  // 爆発：範囲内の敵をスタン＋吹き飛ばし、ボールも飛ばす
+  function explodeAt(s, p, r, ownerPid, power, stunMs) {
     Fx.explosion(p, r, fxTag(s));
     A.quiet("shakePlayerCamera", ownerPid, 0.2, 200);
-    for (const pid of s.order) {
-      if (pid === ownerPid) continue;
+    for (const pid of enemies(s, ownerPid)) {
       const pl = s.P[pid];
       const q = posOf(pid);
       if (!q) continue;
       const d = dist3([q[0], q[1] + 0.9, q[2]], p);
       if (d > r) continue;
       const k = 1 - d / (r + 0.5);
-      if (knock(s, pl, p, 6 + power * k, 6 + power * 0.5 * k)) A.quiet("shakePlayerCamera", pid, 0.5, 400);
+      if (stunMs && !stun(s, pl, stunMs, ownerPid, "item")) continue;
+      if (knock(s, pl, p, 6 + power * k, 6 + power * 0.5 * k, "item")) A.quiet("shakePlayerCamera", pid, 0.5, 400);
     }
     blastBalls(s, p, r, power, ownerPid);
   }
@@ -3112,8 +3866,7 @@ const BItems = (() => {
   function aimedEnemy(s, pl, maxDeg, range) {
     const e = eyeAndDir(pl.pid);
     let best = null, bestScore = 1e9;
-    for (const pid of s.order) {
-      if (pid === pl.pid) continue;
+    for (const pid of enemies(s, pl.pid)) {
       const q = posOf(pid);
       if (!q) continue;
       const v = [q[0] - e.eye[0], q[1] + 1 - e.eye[1], q[2] - e.eye[2]];
@@ -3127,21 +3880,33 @@ const BItems = (() => {
     }
     return best;
   }
+  function nearestEnemy(s, pl, range) {
+    const p = posOf(pl.pid);
+    if (!p) return null;
+    let best = null, bd = range;
+    for (const pid of enemies(s, pl.pid)) {
+      const q = posOf(pid);
+      if (!q) continue;
+      const d = dist3(p, q);
+      if (d < bd) { bd = d; best = s.P[pid]; }
+    }
+    return best;
+  }
   function leaderOtherThan(s, pid, needNotHoled) {
     const r = MODES.battle.ranking(s);
-    for (const p of r) if (p !== pid && (!needNotHoled || !s.P[p].holed)) return s.P[p];
+    for (const p of r) if (p !== pid && s.P[p] && (!needNotHoled || !s.P[p].holed)) return s.P[p];
     return null;
   }
 
-  // ---------------- 投射物 ----------------
-  function launchProj(s, pl, kind, speed, up, gravity, color, size, range) {
+  // ---------------- 投射物（ロケット・投擲） ----------------
+  function launchProj(s, pl, kind, speed, up, gravity, color, size, range, target) {
     const e = eyeAndDir(pl.pid);
     let d = e.dir;
     if (up) { const h = Math.sqrt(d[0] * d[0] + d[2] * d[2]) || 1; d = [d[0] / h, Math.max(d[1], 0) + up, d[2] / h]; const l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); d = [d[0] / l, d[1] / l, d[2] / l]; }
     const p = [e.eye[0] + d[0] * 1.0, e.eye[1] + d[1] * 1.0 - 0.2, e.eye[2] + d[2] * 1.0];
     const ttl = Math.round((range / speed) * 1000) + 3000;
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, diffuseColor: color, emissiveColor: color }, p, ttl);
-    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], gravity, mesh, traveled: 0, range });
+    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size * (kind === "rocket" ? 2.2 : 1), diffuseColor: color, emissiveColor: color }, p, ttl);
+    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, traveled: 0, range, target: target || null });
   }
 
   function projTick(s, ms) {
@@ -3150,6 +3915,21 @@ const BItems = (() => {
     const keep = [];
     for (const pr of t.proj) {
       let hit = null;
+      // ホーミング：ロックオンした相手へ向きを変える
+      if (pr.kind === "rocket" && pr.target && s.P[pr.target]) {
+        const q = posOf(pr.target);
+        if (q) {
+          const want = [q[0] - pr.pos[0], q[1] + 0.9 - pr.pos[1], q[2] - pr.pos[2]];
+          const wl = Math.sqrt(want[0] ** 2 + want[1] ** 2 + want[2] ** 2) || 1;
+          const turn = Math.min(1, F.ROCKET_TURN * dt);
+          for (let k = 0; k < 3; k++) pr.vel[k] = pr.vel[k] * (1 - turn) + want[k] / wl * pr.speed * turn;
+          const vl = Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) || 1;
+          for (let k = 0; k < 3; k++) pr.vel[k] *= pr.speed / vl;
+          // シールドに当たると消える
+          const tp = s.P[pr.target];
+          if (wl < 2.6 && protectedFrom(tp, "item") === "シールド") { hit = "shield"; }
+        }
+      }
       const n = Math.max(1, Math.ceil(Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) * dt / 0.5));
       const h = dt / n;
       for (let k = 0; k < n && !hit; k++) {
@@ -3158,11 +3938,13 @@ const BItems = (() => {
         pr.traveled += dist3(np, pr.pos);
         pr.pos = np;
         const i = s.course.idx(np[0], np[2]);
-        if (i >= 0 && np[1] <= s.course.standY(np[0], np[2])) { hit = "ground"; pr.pos[1] = s.course.standY(np[0], np[2]) + 0.1; break; }
-        if (np[1] < CFG.BASE_Y - 6) { hit = "void"; break; }
+        if (i >= 0) {
+          const lv = s.course.level(i, np[1]);
+          if (lv.solid || np[1] <= lv.floor || np[1] >= lv.ceil) { hit = "ground"; pr.pos[1] = Math.max(np[1], lv.floor + 0.1); break; }
+        }
+        if (np[1] < CFG.BASE_Y + CFG.H_MIN - 6) { hit = "void"; break; }
         if (pr.kind === "rocket") {
-          for (const pid of s.order) {
-            if (pid === pr.owner) continue;
+          for (const pid of enemies(s, pr.owner)) {
             const q = posOf(pid);
             if (q && dist3([q[0], q[1] + 0.9, q[2]], np) < 1.3) { hit = "player"; break; }
           }
@@ -3174,7 +3956,8 @@ const BItems = (() => {
       if (!hit) { keep.push(pr); continue; }
       MeshMgr.destroy(pr.mesh);
       if (hit === "void") continue;
-      if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14);
+      if (hit === "shield") { Fx.burst(pr.pos, [120, 200, 255], 30, 5); UI.flyingThrottled(pr.target, "電磁シールドがロケットを防いだ！"); continue; }
+      if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14, F.STUN_ROCKET_MS);
       else if (pr.kind === "freeze") freezeAt(s, pr.pos, pr.owner);
       else if (pr.kind === "tornado") spawnTornado(s, pr.pos, pr.owner);
     }
@@ -3190,16 +3973,14 @@ const BItems = (() => {
     MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
       [p[0], meshY(p[1] + 0.08, 0.15), p[2]], F.FREEZE_MS);
     Fx.sound(null, CFG.SFX.freeze, 1, 0.8, p, 50);
-    for (const pid of s.order) {
-      if (pid === owner) continue;
+    for (const pid of enemies(s, owner)) {
       const q = posOf(pid);
-      if (q && dist3([q[0], q[1] + 0.9, q[2]], p) <= F.BLAST_R + 0.5) freeze(s, s.P[pid]);
+      if (q && dist3([q[0], q[1] + 0.9, q[2]], p) <= F.BLAST_R + 0.5) freeze(s, s.P[pid], owner);
     }
     // 範囲内の転がっているボールも止める
-    for (const pid of s.order) {
-      if (pid === owner) continue;
+    for (const pid of enemies(s, owner)) {
       const b = s.P[pid].ball;
-      if (b.moving && !immune(s.P[pid]) && dist3(b.pos, p) <= F.BLAST_R) { b.vel = [0, Math.min(0, b.vel[1]), 0]; }
+      if (b.moving && !protectedFrom(s.P[pid], "item") && dist3(b.pos, p) <= F.BLAST_R) { b.vel = [0, Math.min(0, b.vel[1]), 0]; }
     }
   }
 
@@ -3210,6 +3991,7 @@ const BItems = (() => {
     st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, mesh, hitAt: {}, ballAt: {} });
     Fx.sound(null, CFG.SFX.horn, 0.8, 0.6, p, 50);
   }
+  function randDir() { const a = Math.random() * Math.PI * 2; return [Math.cos(a), Math.sin(a)]; }
   function tornadoTick(s) {
     const t = st(s);
     const T = now();
@@ -3224,86 +4006,84 @@ const BItems = (() => {
             colors: [{ timeFraction: 0, minColor: [180, 180, 190, 0.9], maxColor: [230, 230, 240, 0.9] }] });
         }
       }
-      for (const pid of s.order) {
-        if (pid === tn.owner) continue;
+      for (const pid of enemies(s, tn.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
-        if (q && hdist(q, p) <= F.TORNADO_R && T - (tn.hitAt[pid] || 0) > 450 && !immune(pl)) {
+        if (q && hdist(q, p) <= F.TORNADO_R && T - (tn.hitAt[pid] || 0) > 450 && !protectedFrom(pl, "item")) {
           tn.hitAt[pid] = T;
-          let dx = q[0] - p[0], dz = q[2] - p[2];
-          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
-          A.quiet("applyImpulse", pid, -dz * 7 + dx * 3, 9, dx * 7 + dz * 3); // 回転しながら上へ
+          const r = randDir(); // ランダムな方向へ吹き飛ばす
+          A.quiet("applyImpulse", pid, r[0] * 10, 10, r[1] * 10);
           if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "竜巻に巻き込まれた！");
         }
         const b = pl.ball;
         if (!pl.holed && hdist(b.pos, p) <= F.TORNADO_R && T - (tn.ballAt[pid] || 0) > 900) {
           tn.ballAt[pid] = T;
-          let dx = b.pos[0] - p[0], dz = b.pos[2] - p[2];
-          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
-          pushBall(s, pl, [-dz * 6 + dx * 5, 10, dx * 6 + dz * 5]);
+          const r = randDir();
+          pushBall(s, pl, [r[0] * 8, 10, r[1] * 8]);
         }
       }
       return true;
     });
   }
 
-  // ---------------- 地雷 ----------------
+  // ---------------- 地雷（しゃがみ歩きで近づくと解除できる） ----------------
   function mineTick(s) {
     const t = st(s);
     const T = now();
     t.mines = t.mines.filter((m) => {
-      if (!MeshMgr.exists(m.mesh) && m.mesh !== null) return false;
-      if (m.mesh === null && T > m.expire) return false;
+      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) return false;
+      if (T > m.expire) { MeshMgr.destroy(m.mesh); return false; }
       if (T < m.armAt) return true;
-      for (const pid of s.order) {
-        if (pid === m.owner) continue;
+      for (const pid of enemies(s, m.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
-        if (!q || immune(pl)) continue;
-        if (hdist(q, m.pos) <= F.MINE_R && Math.abs(q[1] - m.pos[1]) < 1.8) {
+        if (!q || Math.abs(q[1] - m.pos[1]) > 1.8) continue;
+        const d = hdist(q, m.pos);
+        if (d <= F.MINE_DISARM_R && A.quiet("isPlayerCrouching", pid) === true) {
           MeshMgr.destroy(m.mesh);
-          Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
-          A.quiet("setVelocity", pid, U.rand(-2, 2), 26, U.rand(-2, 2));
-          A.quiet("shakePlayerCamera", pid, 0.6, 500);
-          if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "地雷を踏んだ！");
-          UI.big(pid, "💥 地雷！", 1200, "#ff6644");
-          blastBalls(s, m.pos, 2.5, 8, m.owner);
+          Fx.burst([m.pos[0], m.pos[1] + 0.3, m.pos[2]], [200, 200, 200], 15, 2);
+          UI.big(pid, "🔧 地雷を解除した！", 1200, "#aaffaa");
           return false;
         }
+        if (d > F.MINE_R || ghost(pl)) continue;
+        MeshMgr.destroy(m.mesh);
+        Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
+        if (!protectedFrom(pl, "item")) {
+          A.quiet("setVelocity", pid, U.rand(-2, 2), 24, U.rand(-2, 2));
+          A.quiet("shakePlayerCamera", pid, 0.6, 500);
+          stun(s, pl, F.STUN_MINE_MS, m.owner, "item");
+          UI.big(pid, "💥 地雷！", 1200, "#ff6644");
+        } else blockedFx(s, pl, protectedFrom(pl, "item"));
+        blastBalls(s, m.pos, 2.5, 8, m.owner);
+        return false;
       }
       return true;
     });
   }
 
-  // ---------------- 軌道レーザー ----------------
+  // ---------------- 軌道レーザー（指定地点へ上空から爆撃） ----------------
   function laserTick(s) {
     const t = st(s);
     const T = now();
     t.lasers = t.lasers.filter((lz) => {
-      const tgt = s.P[lz.target];
-      if (tgt && T < lz.at - 400) { // 着弾 0.4 秒前まで標的を追尾
-        const q = posOf(lz.target);
-        if (q) { lz.pos = [q[0], q[1], q[2]]; MeshMgr.move(lz.warn, [q[0], meshY(q[1] + 15, 30), q[2]]); }
-      }
       if (T < lz.at) {
-        Fx.ring(lz.pos, [255, 60, 60], F.LASER_R);
+        if ((t.accFx | 0) % 2 === 0) Fx.ring(lz.pos, [255, 60, 60], F.LASER_R);
         return true;
       }
       MeshMgr.destroy(lz.warn);
       const p = lz.pos;
       MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 2, height: 40, depth: F.LASER_R * 2, diffuseColor: [1, 0.2, 0.9], emissiveColor: [1, 0.3, 1] },
-        [p[0], meshY(p[1] + 20, 40), p[2]], 550);
+        [p[0], meshY(p[1] + 20, 40), p[2]], 600);
       MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 0.8, height: 40.5, depth: F.LASER_R * 0.8, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] },
-        [p[0], meshY(p[1] + 20, 40.5), p[2]], 550);
+        [p[0], meshY(p[1] + 20, 40.5), p[2]], 600);
       Fx.burst([p[0], p[1] + 0.5, p[2]], [255, 80, 255], 70, 9);
       Fx.sound(null, CFG.SFX.laser, 1, 0.8, p, 70);
       Fx.sound(null, CFG.SFX.boom, 1, 0.7, p, 70);
-      for (const pid of s.order) {
-        if (pid === lz.owner) continue;
+      for (const pid of enemies(s, lz.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
         if (!q || hdist(q, p) > F.LASER_R + 0.6) continue;
-        if (stun(s, pl, F.STUN_LASER_MS)) knock(s, pl, p, 10, 12);
+        if (stun(s, pl, F.STUN_LASER_MS, lz.owner, "item")) knock(s, pl, p, 10, 12, "item");
       }
       blastBalls(s, [p[0], p[1], p[2]], F.LASER_R + 0.5, 12, lz.owner);
       return false;
@@ -3316,9 +4096,9 @@ const BItems = (() => {
     let speed = 1, jump = 8;
     if ((f.freezeUntil || 0) > T || (f.stunUntil || 0) > T) { speed = 0.02; jump = 0; }
     else {
-      if ((f.cartUntil || 0) > T) speed = F.CART_SPEED;
-      else if ((f.coffeeUntil || 0) > T) speed = F.COFFEE_SPEED;
-      if ((f.bootsUntil || 0) > T) jump = F.BOOTS_JUMP;
+      if ((f.cartUntil || 0) > T) speed = Math.max(speed, F.CART_SPEED);
+      if ((f.coffeeUntil || 0) > T) speed = Math.max(speed, F.COFFEE_SPEED);
+      if ((f.boostUntil || 0) > T) speed = Math.max(speed, B.CLUB_BOOST);
     }
     const key = speed + "/" + jump;
     if (!force && f.moveKey === key) return;
@@ -3334,28 +4114,98 @@ const BItems = (() => {
       const f = fxOf(pl);
       applyMove(pl, false);
       if (f.ghostOn && (f.ghostUntil || 0) <= T) { f.ghostOn = false; A.quiet("setPlayerOpacity", pid, 1); UI.flying(pid, "ゴーストマントが切れた"); }
-      // カート：メッシュを追従させ、近くの敵に体当たり
+      // カート：メッシュを追従させ、近くの敵に体当たり（スタン）
       if ((f.cartUntil || 0) > T) {
         const p = posOf(pid);
         if (p) {
           if (MeshMgr.exists(f.cartMesh)) MeshMgr.move(f.cartMesh, [p[0], meshY(p[1] + 0.35, 0.7), p[2]]);
-          for (const qid of s.order) {
-            if (qid === pid) continue;
+          for (const qid of enemies(s, pid)) {
             const q = posOf(qid);
             const key = pid + ">" + qid;
-            if (q && hdist(p, q) < 1.7 && Math.abs(p[1] - q[1]) < 1.5 && T - (t.ramCd[key] || 0) > 900) {
+            if (q && hdist(p, q) < 1.8 && Math.abs(p[1] - q[1]) < 1.5 && T - (t.ramCd[key] || 0) > 900) {
               t.ramCd[key] = T;
-              if (knock(s, s.P[qid], p, 16, 8)) { Fx.burst([q[0], q[1] + 1, q[2]], [255, 255, 255], 20, 5); Fx.sound(null, CFG.SFX.land, 1, 0.6, q, 30); }
+              const v = s.P[qid];
+              if (protectedFrom(v, "melee")) continue;
+              stun(s, v, F.STUN_CART_MS, pid, "melee");
+              if (knock(s, v, p, 16, 8, "melee")) { Fx.burst([q[0], q[1] + 1, q[2]], [255, 255, 255], 20, 5); Fx.sound(null, CFG.SFX.land, 1, 0.6, q, 30); }
             }
           }
         }
       } else if (f.cartMesh !== undefined && f.cartMesh !== null) { MeshMgr.destroy(f.cartMesh); f.cartMesh = null; }
+      // ダイブ中：ぶつかった敵からアイテムを奪う
+      if (diving(pl) && !f.stoleThisDive) {
+        const p = posOf(pid);
+        if (p) for (const qid of enemies(s, pid)) {
+          const q = posOf(qid);
+          if (!q || dist3(p, q) > 1.7) continue;
+          f.stoleThisDive = true;
+          steal(s, pl, s.P[qid]);
+          break;
+        }
+      }
       if ((t.accFx | 0) === 0) {
-        const p = (stunned(pl) || (f.coffeeUntil || 0) > T || immune(pl)) ? posOf(pid) : null;
+        const p = (stunned(pl) || (f.coffeeUntil || 0) > T || ghost(pl) || shielded(pl) || (f.boostUntil || 0) > T) ? posOf(pid) : null;
         if (p && stunned(pl)) Fx.ring([p[0], p[1] + 1.8, p[2]], [255, 240, 80], 0.5);
-        if (p && (f.coffeeUntil || 0) > T && !stunned(pl)) Fx.dot([p[0], p[1] + 0.2, p[2]], [150, 90, 40], 0.5);
+        if (p && shielded(pl)) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.3);
+        if (p && ((f.coffeeUntil || 0) > T || (f.boostUntil || 0) > T) && !stunned(pl)) Fx.dot([p[0], p[1] + 0.2, p[2]], [255, 200, 80], 0.5);
       }
     }
+  }
+
+  function steal(s, pl, victim) {
+    if (protectedFrom(victim, "melee")) { blockedFx(s, victim, protectedFrom(victim, "melee")); return false; }
+    const ks = [];
+    for (let k = 0; k < NSLOT; k++) if (victim.items[k]) ks.push(k);
+    const free = freeSlot(pl);
+    if (!ks.length || free < 0) { knock(s, victim, posOf(pl.pid) || victim.ball.pos, 7, 4, "melee"); return false; }
+    const k = ks[U.randInt(0, ks.length - 1)];
+    const id = victim.items[k], uses = (victim.itemUses && victim.itemUses[k]) || 1;
+    victim.items[k] = null; setSlotItem(victim, k);
+    pl.items[free] = id; if (!pl.itemUses) pl.itemUses = []; pl.itemUses[free] = uses; setSlotItem(pl, free);
+    UI.big(pl.pid, "🤸 ダイブで " + DEF[id].name + " を奪った！", 1400, "#d28cff");
+    UI.big(victim.pid, "🤸 " + pl.name + " に " + DEF[id].name + " を奪われた！", 1400, "#ff8888");
+    return true;
+  }
+
+  // ---------------- アクション：ダイブ（V キー） ----------------
+  function dive(s, pl) {
+    if (s.phase !== "play" || pl.holed) return false;
+    const f = fxOf(pl), T = now();
+    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今はダイブできない！"); return false; }
+    if ((f.diveCdUntil || 0) > T) { UI.flyingThrottled(pl.pid, "ダイブはあと " + Math.ceil((f.diveCdUntil - T) / 1000) + " 秒"); return false; }
+    const e = eyeAndDir(pl.pid);
+    const h = heading(e.dir);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl);
+    A.quiet("setVelocity", pl.pid, h[0] * B.DIVE_SPEED, B.DIVE_UP, h[1] * B.DIVE_SPEED);
+    f.diveUntil = T + B.DIVE_IFRAME_MS;
+    f.diveCdUntil = T + B.DIVE_CD_MS;
+    f.stoleThisDive = false;
+    Fx.particles({ texture: "pixel_puff_6", pos1: [e.pos[0] - 0.3, e.pos[1], e.pos[2] - 0.3], pos2: [e.pos[0] + 0.3, e.pos[1] + 0.5, e.pos[2] + 0.3],
+      life0: 0.3, life1: 0.6, pow0: 0.5, pow1: 1.5, size0: 0.3, size1: 0.5, gravity: [0, 1, 0], count: 10,
+      colors: [{ timeFraction: 0, minColor: [230, 230, 230, 0.8], maxColor: [255, 255, 255, 0.8] }] });
+    UI.flying(pl.pid, "ダイブ！", 600);
+    return true;
+  }
+
+  // ---------------- アクション：クラブ殴り（相手をスタン＋自分にスピードブースト） ----------------
+  function clubHit(s, att, vic) {
+    if (s.phase !== "play" || !att || !vic || att === vic) return false;
+    const f = fxOf(att), T = now();
+    if ((f.clubCdUntil || 0) > T || frozen(att) || stunned(att)) return false;
+    f.clubCdUntil = T + B.CLUB_CD_MS;
+    const pr = protectedFrom(vic, "melee");
+    if (pr) { blockedFx(s, vic, pr); return false; }
+    const ap = posOf(att.pid) || att.ball.pos;
+    stun(s, vic, B.CLUB_STUN_MS, att.pid, "melee");
+    knock(s, vic, ap, 8, 5, "melee");
+    f.boostUntil = T + B.CLUB_BOOST_MS;
+    applyMove(att, true);
+    const q = posOf(vic.pid);
+    if (q) Fx.burst([q[0], q[1] + 1.2, q[2]], [255, 230, 120], 18, 4);
+    Fx.sound(null, CFG.SFX.shot, 1, 0.7, q || ap, 40);
+    UI.big(att.pid, "💥 クラブヒット！ スピード UP", 1100, "#ffd84a");
+    UI.big(vic.pid, "💫 " + att.name + " に殴られた！", 1200, "#ffee66");
+    return true;
   }
 
   // ---------------- tick ----------------
@@ -3384,14 +4234,14 @@ const BItems = (() => {
     for (let k = -1; k <= 1; k++) {
       const x = Math.floor(cx + fz * k), z = Math.floor(cz - fx * k);
       const i = s.course.idx(x + 0.5, z + 0.5);
-      const y0 = Math.floor(i >= 0 ? s.course.standY(x + 0.5, z + 0.5) : p[1]);
+      const y0 = Math.floor(i >= 0 ? s.course.standY(x + 0.5, z + 0.5, p[1]) : p[1]);
       for (let y = y0; y < y0 + 3; y++) {
         const b = A.quiet("getBlock", x, y, z);
         if (b !== "Air") continue;
         A.call("setBlock", x, y, z, blk);
         placed.push([x, y, z]);
       }
-      if (i >= 0) { s.course.setDyn(i, y0 + 3); cells.push(i); }
+      if (i >= 0 && !s.course.hasDeck(i)) { s.course.setDyn(i, y0 + 3); cells.push(i); }
     }
     if (!placed.length) return false;
     st(s).walls.push({ placed, cells, until: now() + F.WALL_MS, blk });
@@ -3413,37 +4263,61 @@ const BItems = (() => {
     t.walls = [];
   }
 
-  // ---------------- 全 15 種の効果 ----------------
+  // ヒットスキャン（ピストル・エレファントガン）
+  function hitscan(s, pl, range, maxDeg) {
+    const e = eyeAndDir(pl.pid);
+    const tgt = aimedEnemy(s, pl, maxDeg, range);
+    if (!tgt) {
+      Fx.line(e.eye, [e.eye[0] + e.dir[0] * 20, e.eye[1] + e.dir[1] * 20, e.eye[2] + e.dir[2] * 20], [255, 255, 150], 12);
+      return { e, tgt: null };
+    }
+    const q = posOf(tgt.pid);
+    Fx.line(e.eye, [q[0], q[1] + 1.2, q[2]], [255, 255, 150], 14);
+    return { e, tgt, q };
+  }
+
+  // ---------------- 全 17 種の効果 ----------------
   const USE = {
-    // 1. ロケットランチャー：向いた方向へ直進、敵 or 地面に当たると爆発
+    // 1. ロケットランチャー：照準の近く（いなければ最寄り）の敵をロックオンして追尾ミサイル
     rocket(s, pl) {
-      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.45, F.ROCKET_RANGE);
+      const tgt = aimedEnemy(s, pl, F.ROCKET_LOCK_DEG, F.ROCKET_RANGE) || nearestEnemy(s, pl, 50);
+      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.4, F.ROCKET_RANGE, tgt ? tgt.pid : null);
       Fx.sound(null, CFG.SFX.boom, 0.5, 1.6, posOf(pl.pid) || undefined, 40);
+      if (tgt) { UI.flying(pl.pid, "🎯 " + tgt.name + " をロックオン！"); UI.big(tgt.pid, "⚠ ロケットに狙われている！ ダイブで避けろ！", 1500, "#ff5544"); }
     },
-    // 2. エアホーン：周囲の敵のショットを妨害（一定時間打てない）＋ノックバック
+    // 2. エアホーン：構えている敵はパワー暴走で打ちすぎ。構えていない敵は集中を乱す
     airhorn(s, pl) {
       const p = posOf(pl.pid);
       Fx.ring(p, [255, 255, 255], 2); Fx.ring(p, [255, 220, 120], F.AIRHORN_R * 0.6); Fx.ring(p, [255, 180, 80], F.AIRHORN_R);
       Fx.sound(null, CFG.SFX.horn, 1, 1, p, 60);
-      for (const pid of s.order) {
-        if (pid === pl.pid) continue;
+      for (const pid of enemies(s, pl.pid)) {
         const q = posOf(pid);
         const o = s.P[pid];
-        if (!q || dist3(p, q) > F.AIRHORN_R || immune(o)) continue;
-        fxOf(o).jamUntil = now() + F.JAM_MS;
-        knock(s, o, p, 11, 5);
-        UI.big(pid, "📯 エアホーン！ 集中できない…", 1300, "#ffcc66");
+        if (!q || dist3(p, q) > F.AIRHORN_R) continue;
+        const pr = protectedFrom(o, "item");
+        if (pr) { blockedFx(s, o, pr); continue; }
+        if (!o.ball.moving && !o.holed && (o.shot.state === "aim" || o.shot.state === "power")) {
+          Core.forceFire(s, o, F.AIRHORN_OVERSHOOT);
+          UI.flying(pl.pid, o.name + " のパワーを暴走させた！");
+        } else {
+          fxOf(o).jamUntil = now() + F.JAM_MS;
+          knock(s, o, p, 9, 4, "item");
+          UI.big(pid, "📯 エアホーン！ 集中できない…", 1300, "#ffcc66");
+        }
       }
     },
-    // 3. 地雷：足元に設置。起動後に踏んだ敵を空へ打ち上げる
+    // 3. 地雷：足元に設置（同時に最大 3 個。3 回使える）
     mine(s, pl) {
       const p = posOf(pl.pid);
+      const t = st(s);
+      const mine = t.mines.filter((m) => m.owner === pl.pid);
+      if (mine.length >= F.MINE_MAX) { const old = mine[0]; MeshMgr.destroy(old.mesh); t.mines = t.mines.filter((m) => m !== old); }
       const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.14, depth: 0.7, diffuseColor: [0.6, 0.1, 0.1], emissiveColor: [0.5, 0.05, 0.05] },
         [p[0], meshY(p[1] + 0.08, 0.14), p[2]], F.MINE_TTL_MS);
-      st(s).mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
+      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
       UI.flying(pl.pid, "地雷を設置（" + (F.MINE_ARM_MS / 1000) + " 秒後に起動）");
     },
-    // 4. ゴルフカート：高速移動＋体当たりで吹き飛ばし
+    // 4. ゴルフカート：超高速の突進。体当たりで敵をスタン
     cart(s, pl) {
       const f = fxOf(pl);
       f.cartUntil = now() + F.CART_MS;
@@ -3452,75 +4326,108 @@ const BItems = (() => {
       f.cartMesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 0.7, depth: 1.8, diffuseColor: [1, 1, 1], emissiveColor: [0.3, 0.6, 0.3] },
         [p[0], meshY(p[1] + 0.35, 0.7), p[2]], F.CART_MS);
       applyMove(pl, true);
-      UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりで吹き飛ばせ", 1500, "#aaffaa");
+      UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりでスタンさせろ", 1500, "#aaffaa");
     },
-    // 5. 軌道レーザー：狙った敵（いなければ先頭）の頭上から極太レーザー
+    // 5. 軌道レーザー：見ている地点（ブロック）に上空から極太レーザー。地点が無ければ狙った敵 → 1 位
     laser(s, pl) {
-      const tgt = aimedEnemy(s, pl, 14, 140) || leaderOtherThan(s, pl.pid, false);
-      if (!tgt) { UI.flying(pl.pid, "標的がいない…"); return false; }
-      const q = posOf(tgt.pid) || tgt.ball.pos;
-      const warn = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.25, height: 30, depth: 0.25, diffuseColor: [1, 0.1, 0.1], emissiveColor: [1, 0, 0] },
+      let q = null;
+      const ti = A.quiet("getPlayerTargetInfo", pl.pid);
+      const me = posOf(pl.pid) || pl.ball.pos;
+      if (ti && ti.position && s.course.idx(ti.position[0] + 0.5, ti.position[2] + 0.5) >= 0 && hdist(ti.position, me) <= F.LASER_RANGE) {
+        q = [ti.position[0] + 0.5, ti.position[1] + 1, ti.position[2] + 0.5];
+      }
+      if (!q) {
+        const tgt = aimedEnemy(s, pl, 14, F.LASER_RANGE) || leaderOtherThan(s, pl.pid, false);
+        if (!tgt) { UI.flying(pl.pid, "標的がいない…"); return false; }
+        q = posOf(tgt.pid) || tgt.ball.pos.slice();
+      }
+      const warn = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.3, height: 30, depth: 0.3, diffuseColor: [1, 0.1, 0.1], emissiveColor: [1, 0, 0] },
         [q[0], meshY(q[1] + 15, 30), q[2]], F.LASER_WARN_MS + 800);
-      st(s).lasers.push({ owner: pl.pid, target: tgt.pid, pos: q.slice(), at: now() + F.LASER_WARN_MS, warn });
-      UI.big(tgt.pid, "⚠ 軌道レーザーに狙われている！ 逃げろ！", F.LASER_WARN_MS, "#ff4444");
-      UI.flying(pl.pid, tgt.name + " を軌道レーザーで狙った！");
+      st(s).lasers.push({ owner: pl.pid, pos: q.slice(), at: now() + F.LASER_WARN_MS, warn });
+      for (const pid of enemies(s, pl.pid)) {
+        const o = posOf(pid);
+        if (o && hdist(o, q) < F.LASER_R + 8) UI.big(pid, "⚠ 軌道レーザーが降ってくる！ 赤い輪から逃げろ！", F.LASER_WARN_MS, "#ff4444");
+      }
+      UI.flying(pl.pid, "軌道レーザー照射！");
       Fx.sound(null, CFG.SFX.laser, 0.8, 1.4, q, 60);
     },
-    // 6. スプリングブーツ：ハイジャンプ
-    boots(s, pl) { fxOf(pl).bootsUntil = now() + F.BOOTS_MS; applyMove(pl, true); UI.big(pl.pid, "🦘 スーパージャンプ！", 1200, "#aaffaa"); },
-    // 7. 決闘ピストル：照準先の敵をスタン＋ノックバック（遠距離）
-    pistol(s, pl) {
-      const e = eyeAndDir(pl.pid);
-      const tgt = aimedEnemy(s, pl, 9, F.PISTOL_RANGE);
-      Fx.sound(null, CFG.SFX.shot, 1, 1.8, e.pos, 60);
-      if (!tgt) {
-        Fx.line(e.eye, [e.eye[0] + e.dir[0] * 20, e.eye[1] + e.dir[1] * 20, e.eye[2] + e.dir[2] * 20], [255, 255, 150], 12);
-        UI.flying(pl.pid, "外れた！（敵に照準を合わせて撃とう）");
-        return;
-      }
-      const q = posOf(tgt.pid);
-      Fx.line(e.eye, [q[0], q[1] + 1.2, q[2]], [255, 255, 150], 14);
-      if (stun(s, tgt, F.STUN_PISTOL_MS)) { knock(s, tgt, e.pos, 14, 6); Fx.burst([q[0], q[1] + 1.2, q[2]], [255, 255, 120], 20, 4); UI.flying(pl.pid, "命中！ " + tgt.name + " をスタン"); }
-      else UI.flying(pl.pid, tgt.name + " には効かない（ゴースト中）");
+    // 6. スプリングブーツ：前方へ大ジャンプ
+    boots(s, pl) {
+      const e = eyeAndDir(pl.pid); const h = heading(e.dir);
+      A.quiet("setVelocity", pl.pid, h[0] * F.BOOTS_H, F.BOOTS_V, h[1] * F.BOOTS_H);
+      Fx.burst([e.pos[0], e.pos[1] + 0.2, e.pos[2]], [160, 255, 160], 18, 3);
+      UI.big(pl.pid, "🦘 スプリングジャンプ！", 1000, "#aaffaa");
     },
-    // 8. コーヒー：移動速度＆パワー溜め速度 UP
+    // 7. 決闘ピストル：単発の高速弾。照準先の敵をスタン
+    pistol(s, pl) {
+      const r = hitscan(s, pl, F.PISTOL_RANGE, 8);
+      Fx.sound(null, CFG.SFX.shot, 1, 1.8, r.e.pos, 60);
+      if (!r.tgt) { UI.flying(pl.pid, "外れた！（敵に照準を合わせて撃とう）"); return; }
+      if (stun(s, r.tgt, F.STUN_PISTOL_MS, pl.pid, "item")) { knock(s, r.tgt, r.e.pos, 12, 5, "item"); Fx.burst([r.q[0], r.q[1] + 1.2, r.q[2]], [255, 255, 120], 20, 4); UI.flying(pl.pid, "命中！ " + r.tgt.name + " をスタン"); }
+      else UI.flying(pl.pid, r.tgt.name + " に防がれた");
+    },
+    // 8. コーヒー：10 秒間 移動速度＆パワー溜め速度 UP
     coffee(s, pl) { fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true); UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88"); },
-    // 9. フリーズボム：投げて着弾範囲の敵を凍らせる
+    // 9. エレファントガン（2 発）：強烈な一撃＋自分に大反動。下を向いて撃つと前方へ吹っ飛ぶ
+    egun(s, pl) {
+      const r = hitscan(s, pl, F.EGUN_RANGE, 10);
+      Fx.sound(null, CFG.SFX.boom, 1, 1.3, r.e.pos, 70);
+      A.quiet("shakePlayerCamera", pl.pid, 0.6, 350);
+      const h = heading(r.e.dir);
+      if (r.e.dir[1] < -0.55) {
+        // 下向き発射 → 反動で前方へ大ジャンプ（高速移動テクニック）
+        A.quiet("setVelocity", pl.pid, h[0] * F.EGUN_LEAP_H, F.EGUN_LEAP_V, h[1] * F.EGUN_LEAP_H);
+        Fx.burst([r.e.pos[0], r.e.pos[1], r.e.pos[2]], [255, 200, 120], 25, 5);
+        UI.flying(pl.pid, "反動ジャンプ！", 700);
+      } else {
+        A.quiet("setVelocity", pl.pid, -r.e.dir[0] * F.EGUN_RECOIL, 4 - r.e.dir[1] * F.EGUN_RECOIL * 0.5, -r.e.dir[2] * F.EGUN_RECOIL);
+      }
+      if (r.tgt) {
+        if (stun(s, r.tgt, F.STUN_EGUN_MS, pl.pid, "item")) { knock(s, r.tgt, r.e.pos, 20, 9, "item"); Fx.burst([r.q[0], r.q[1] + 1.2, r.q[2]], [255, 160, 80], 30, 6); UI.flying(pl.pid, "命中！ " + r.tgt.name + " を吹き飛ばした"); }
+        else UI.flying(pl.pid, r.tgt.name + " に防がれた");
+      }
+    },
+    // 10. 電磁シールド：飛び道具・アイテム攻撃を完全ブロック
+    shield(s, pl) {
+      fxOf(pl).shieldUntil = now() + F.SHIELD_MS;
+      const p = posOf(pl.pid);
+      if (p) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.4);
+      UI.big(pl.pid, "🛡 電磁シールド展開（" + (F.SHIELD_MS / 1000) + " 秒）", 1400, "#88ccff");
+    },
+    // 11. フリーズボム：投げて着弾範囲の敵を氷漬け
     freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.4, 80); },
-    // 10. ロケットドライバー：次の 1 打が超飛距離＋着弾爆発
+    // 12. ロケットドライバー：次の 1 打が超飛距離＋着弾地点で爆発
     rdriver(s, pl) { fxOf(pl).rdriver = true; UI.big(pl.pid, "🚀 次のショットが超強化！", 1500, "#ffaa44"); },
-    // 11. トルネードボム：着弾地点に竜巻。敵とボールを巻き上げる
+    // 13. トルネードボム：着弾地点に竜巻。敵とボールをランダムな方向へ吹き飛ばす
     tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.4, 80); },
-    // 12. カップマグネット：10 秒間、カップ 3 ブロック以内のボールを吸い込む
+    // 14. カップマグネット：10 秒間、カップ 3 ブロック以内の自分のボールを吸い込む
     magnet(s, pl) {
       fxOf(pl).magnetUntil = now() + F.MAGNET_MS;
       Fx.ring(s.course.cupPos(), [255, 80, 80], F.MAGNET_R);
       UI.big(pl.pid, "🧲 カップマグネット ON（" + (F.MAGNET_MS / 1000) + " 秒）", 1500, "#ff8888");
     },
-    // 13. バリアウォール：背後に 3×3 の壁を一時的に出す
+    // 15. バリアウォール：背後に 3×3 の壁を一時的に出す
     wall(s, pl) {
       if (!placeWall(s, pl)) { UI.flying(pl.pid, "ここには壁を置けない"); return false; }
       UI.flying(pl.pid, "背後にバリアウォール！（" + (F.WALL_MS / 1000) + " 秒）");
     },
-    // 14. スワップオーブ：1 位のプレイヤーと位置（ボールごと）を入れ替える
+    // 16. スワップオーブ：1 位のプレイヤーと立ち位置を入れ替える（ボールはそのまま）
     swap(s, pl) {
       const tgt = leaderOtherThan(s, pl.pid, true);
       if (!tgt || pl.holed) { UI.flying(pl.pid, "入れ替える相手がいない"); return false; }
       const r = MODES.battle.ranking(s);
       if (r.indexOf(pl.pid) < r.indexOf(tgt.pid)) { UI.flying(pl.pid, "あなたがトップです！（使用せず保持）"); return false; }
-      if (immune(tgt)) { UI.flying(pl.pid, tgt.name + " はゴースト中で入れ替えられない"); return false; }
+      const pr = protectedFrom(tgt, "item");
+      if (pr) { UI.flying(pl.pid, tgt.name + " は" + pr + "中で入れ替えられない"); return false; }
       const a = posOf(pl.pid), b = posOf(tgt.pid);
+      if (!a || !b) return false;
       Core.cancelShot(s, tgt, "スワップされた！");
-      const tb = pl.ball; pl.ball = tgt.ball; tgt.ball = tb;
-      const tl = pl.lastShotPos; pl.lastShotPos = tgt.lastShotPos; tgt.lastShotPos = tl;
-      Core.syncBallMesh(s, pl); Core.syncBallMesh(s, tgt);
-      if (a && b) { A.call("setPosition", pl.pid, b[0], b[1], b[2]); A.call("setPosition", tgt.pid, a[0], a[1], a[2]); }
-      for (const q of [a, b]) if (q) Fx.burst([q[0], q[1] + 1, q[2]], [190, 80, 255], 40, 5);
-      MODES.battle.onBallMoved(s, pl); MODES.battle.onBallMoved(s, tgt);
+      A.call("setPosition", pl.pid, b[0], b[1], b[2]); A.call("setPosition", tgt.pid, a[0], a[1], a[2]);
+      for (const q of [a, b]) Fx.burst([q[0], q[1] + 1, q[2]], [190, 80, 255], 40, 5);
       UI.big(pl.pid, "🔄 " + tgt.name + " と入れ替わった！", 1500, "#cc88ff");
-      UI.big(tgt.pid, "🔄 " + pl.name + " にスワップされた！", 1500, "#cc88ff");
+      UI.big(tgt.pid, "🔄 " + pl.name + " と位置を入れ替えられた！", 1500, "#cc88ff");
     },
-    // 15. ゴーストマント：透明化＋全妨害無効
+    // 17. ゴーストマント：透明化＋全妨害無効
     ghost(s, pl) {
       const f = fxOf(pl);
       f.ghostUntil = now() + F.GHOST_MS; f.ghostOn = true;
@@ -3546,7 +4453,7 @@ const BItems = (() => {
   function onLand(s, pl) {
     if (!pl.lastShot || pl.lastShot.special !== "rdriver" || pl.ball.blasted) return;
     pl.lastShot.special = null;
-    explodeAt(s, pl.ball.pos.slice(), F.BLAST_R + 1, pl.pid, 12);
+    explodeAt(s, pl.ball.pos.slice(), F.BLAST_R + 1, pl.pid, 12, F.STUN_RDRIVER_MS);
   }
   function magnet(s, pl) { return (fxOf(pl).magnetUntil || 0) > now(); }
 
@@ -3555,20 +4462,423 @@ const BItems = (() => {
     const T = now();
     const f = fxOf(pl);
     const items = pl.items || [];
-    for (let k = 0; k < 4; k++) out.push([(CFG.BATTLE.ITEM_SLOTS[k] + 1) + ". ", items[k] ? "★" + DEF[items[k]].name : "―", items[k] ? "#ffd84a" : "#666666"]);
+    for (let k = 0; k < NSLOT; k++) {
+      const id = items[k];
+      const uses = id && DEF[id].uses ? "（" + ((pl.itemUses && pl.itemUses[k]) || 1) + "）" : "";
+      out.push([(B.ITEM_SLOTS[k] + 1) + ". ", id ? "★" + DEF[id].name.replace(/×\d+$/, "") + uses : "―", id ? "#d28cff" : "#666666"]);
+    }
     const eff = [];
     const add = (until, label) => { if ((until || 0) > T) eff.push(label + Math.ceil((until - T) / 1000) + "s"); };
-    add(f.cartUntil, "🚗"); add(f.bootsUntil, "🦘"); add(f.coffeeUntil, "☕"); add(f.magnetUntil, "🧲"); add(f.ghostUntil, "👻");
+    add(f.cartUntil, "🚗"); add(f.coffeeUntil, "☕"); add(f.boostUntil, "⚡"); add(f.magnetUntil, "🧲"); add(f.ghostUntil, "👻"); add(f.shieldUntil, "🛡");
     add(f.freezeUntil, "❄"); add(f.stunUntil, "💫"); add(f.jamUntil, "📯");
     if (f.rdriver) eff.push("🚀次打");
     if (eff.length) out.push(["効果 ", eff.join(" "), "#aaffff"]);
+    const dcd = (f.diveCdUntil || 0) - T;
+    out.push(["ダイブ ", dcd > 0 ? "あと " + Math.ceil(dcd / 1000) + "s" : "OK（V）", dcd > 0 ? "#888888" : "#aaffaa"]);
     return out;
   }
 
   return {
-    initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, onSelectSlot, blocked,
-    gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, draw, DEF, USE,
+    initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, useSlot, onSelectSlot, blocked,
+    gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, discard, draw, count, freeSlot, dive, clubHit, stun,
+    protectedFrom, DEF, USE, NSLOT,
   };
+})();
+
+// ----- 10b_cpu.js --------------------------------------------------
+// =====================================================================
+// 10b_cpu.js  ―  CPU ライバル（バトルゴルフを 1 人で始めた時に参戦）とショット計画 AI
+//
+//  CpuPlanner（純粋な計算。api を呼ばない）
+//    ・コースの「カップまでの道のり距離」マップ（壁を回り込む最短距離）を作り、
+//      方向 × クラブ × パワーの候補を BallPhysics.predict で試して一番カップに近づく（池・OB を避ける）ショットを選ぶ
+//    ・ジャンプ台・バンパー・橋もすべて物理で予測するので、ギミックを使ったルートも自然に見つける
+//    ・build.js はこれで全 30 ホールを自動で回り「クリア可能か」を検査する
+//
+//  Cpu（仮想プレイヤー "cpu:N"）
+//    ・Virt（00_util.js）経由で getPosition / applyImpulse / setClientOptions などを受け取るので、
+//      アイテム・スタン・ノックバックなどのゲームロジックは人間と同じコードがそのまま効く
+//    ・見た目は Box メッシュ（名札付き）。走ってボールへ → 考える → 打つ。アイテムも使い、近くの人をクラブで殴る
+// =====================================================================
+
+const CpuPlanner = (() => {
+  // ---- カップまでの道のり距離（ダイクストラ。壁・木・バンパーは通れない、奈落・池は少し割高で通れる＝ボールは飛び越えられる）----
+  function field(course) {
+    if (course._field) return course._field;
+    const g = course.grid, W = g.W, L = g.L, N = W * L;
+    const dist = new Array(N).fill(1e9);
+    const blocked = (i) => {
+      const k = g.obstKind[i];
+      return (k === OBST.WALL || k === OBST.TRUNK || k === OBST.BUMPER) && g.deckH[i] === NO_DECK && g.obstTop[i] - (CFG.BASE_Y + g.h[i]) >= 2;
+    };
+    // 上り段差（ボールが転がって登れない崖）は割高：カップ側が 2 段以上高いと「飛ばして乗せる」必要がある
+    const H = (i) => (g.deckH[i] !== NO_DECK ? g.deckH[i] : g.h[i]);
+    const climbCost = (from, to) => { const c = H(to) - H(from); return c >= 2 ? c * 2.5 : 0; };
+    const costMul = (i) => ((g.s[i] === SURF.VOID && g.deckH[i] === NO_DECK) || isHazard(g.s[i]) ? 1.25 : g.s[i] === SURF.OB ? 1.6 : 1);
+    // 二分ヒープ
+    const heap = [];
+    const push = (d, i) => {
+      heap.push([d, i]);
+      let c = heap.length - 1;
+      while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; const t = heap[p]; heap[p] = heap[c]; heap[c] = t; c = p; }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        let c = 0;
+        for (;;) {
+          const l = c * 2 + 1, r = l + 1;
+          let m = c;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === c) break;
+          const t = heap[m]; heap[m] = heap[c]; heap[c] = t; c = m;
+        }
+      }
+      return top;
+    };
+    const ci = g.cup[1] * W + g.cup[0];
+    dist[ci] = 0; push(0, ci);
+    const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+    while (heap.length) {
+      const [d, i] = pop();
+      if (d > dist[i]) continue;
+      const x = i % W, z = (i / W) | 0;
+      for (const nb of NB) {
+        const xx = x + nb[0], zz = z + nb[1];
+        if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
+        const j = zz * W + xx;
+        if (blocked(j)) continue;
+        const nd = d + nb[2] * costMul(j) + climbCost(j, i);
+        if (nd < dist[j]) { dist[j] = nd; push(nd, j); }
+      }
+    }
+    course._field = dist;
+    return dist;
+  }
+
+  function lieOf(course, pos) {
+    const i = course.idx(pos[0], pos[2]);
+    if (i < 0) return SURF.ROUGH;
+    const lv = course.level(i, pos[1] - CFG.PHYS.BALL_R);
+    return lv.surf || SURF.ROUGH;
+  }
+  function lieMul(course, lie, club) {
+    const l = course.surfDef(lie).lie;
+    return club.putter ? 1 : club.id === "wedge" ? l.wedgePower : l.power;
+  }
+
+  // 予測結果の点数（小さいほど良い）
+  function score(course, pred, fromPos) {
+    if (pred.end === "cup") return -1000;
+    if (pred.end === "water" || pred.end === "ob") return 1e6;
+    const f = field(course);
+    const i = course.idx(pred.rest[0], pred.rest[2]);
+    if (i < 0) return 1e6;
+    let d = f[i];
+    const cup = course.cupPos();
+    // 道のり距離 + 直線距離（同じ道のりなら近い方）+ ライの悪さ
+    d += 0.15 * U.hyp2(pred.rest[0] - cup[0], pred.rest[2] - cup[2]);
+    const lie = course.level(i, pred.rest[1] - CFG.PHYS.BALL_R).surf;
+    if (lie === SURF.BUNKER) d += 5;
+    else if (lie === SURF.ROUGH) d += 1.5;
+    if (Math.abs(pred.rest[1] - cup[1]) > 3) d += 2;
+    return d;
+  }
+
+  // 下り方向（道のり距離が一番減る向き）
+  function flowDirs(course, pos) {
+    const f = field(course);
+    const out = [];
+    for (const r of [5, 12, 24]) {
+      let best = 1e12, bd = null;
+      for (let k = 0; k < 32; k++) {
+        const a = k / 32 * Math.PI * 2;
+        const i = course.idx(pos[0] + Math.cos(a) * r, pos[2] + Math.sin(a) * r);
+        if (i < 0) continue;
+        if (f[i] < best) { best = f[i]; bd = [Math.cos(a), Math.sin(a)]; }
+      }
+      if (bd) out.push(bd);
+    }
+    return out;
+  }
+
+  // 計画ジョブ（数 tick に分けて評価できる）
+  function start(course, pos, wind, opts) {
+    opts = opts || {};
+    const cup = course.cupPos();
+    const dx = cup[0] - pos[0], dz = cup[2] - pos[2];
+    const dl = Math.hypot(dx, dz) || 1;
+    const bases = [[dx / dl, dz / dl]].concat(flowDirs(course, pos));
+    const dirs = [];
+    const addDir = (d) => { for (const e of dirs) if (e[0] * d[0] + e[1] * d[1] > 0.9994) return; dirs.push(d); };
+    const offs = [0, 6, -6, 14, -14, 26, -26, 42, -42, 65, -65, 95, -95];
+    for (const b of bases) for (const o of offs) addDir(Core.rotate(b, o));
+    const lie = lieOf(course, pos);
+    let clubs;
+    const putterClub = CFG.CLUBS.find((c) => c.putter);
+    if (lie === SURF.GREEN && dl < 30) clubs = [putterClub];
+    else {
+      clubs = CFG.CLUBS.filter((c) => !c.putter);
+      if (dl < 22 && lie !== SURF.BUNKER) clubs.push(putterClub);
+    }
+    const powers = (c) => (c.putter ? [0.12, 0.22, 0.34, 0.48, 0.62, 0.8, 1] : [0.3, 0.45, 0.6, 0.75, 0.88, 1]);
+    // 弾道：0 標準 / 1 高弾道（ウェッジ・アイアン：崖の上・池越え）/ 2 低弾道（アイアン：トンネル・強風）
+    const trajs = (c) => (c.putter ? [0] : c.id === "wedge" ? [0, 1] : c.id === "driver" ? [0] : [0, 1, 2]);
+    const cands = [];
+    for (const c of clubs) for (const t of trajs(c)) for (const d of dirs) for (const p of powers(c)) cands.push({ club: c, dir: d, power: p, traj: t });
+    return { course, pos: pos.slice(), wind, lie, cands, k: 0, best: null, bestScore: 1e12, refined: false, done: false };
+  }
+
+  function evalOne(job, c) {
+    const o = BallPhysics.withTraj(BallPhysics.shotOpts(c.club, c.power, lieMul(job.course, job.lie, c.club), 0), CFG.TRAJ[c.traj || 0]);
+    const pred = BallPhysics.predict(job.pos, c.dir, o, job.course, job.wind);
+    const sc = score(job.course, pred, job.pos) + (c.power > 0.97 ? 0.5 : 0);
+    if (sc < job.bestScore) { job.bestScore = sc; job.best = Object.assign({ pred }, c); }
+  }
+
+  // budget 個だけ評価を進める。終わったら true
+  function step(job, budget) {
+    if (job.done) return true;
+    let n = 0;
+    while (job.k < job.cands.length && n < budget) { evalOne(job, job.cands[job.k++]); n++; }
+    if (job.k < job.cands.length) return false;
+    if (!job.refined && job.best) {
+      // 一番良かった候補の周りを細かく探す
+      job.refined = true;
+      const b = job.best;
+      for (const da of [-3, 3, -1.5, 1.5]) job.cands.push({ club: b.club, dir: Core.rotate(b.dir, da), power: b.power, traj: b.traj });
+      for (const dp of [-0.07, 0.07, -0.035, 0.035]) job.cands.push({ club: b.club, dir: b.dir, power: U.clamp(b.power + dp, 0.05, 1), traj: b.traj });
+      return false;
+    }
+    job.done = true;
+    return true;
+  }
+
+  // 同期で最後まで（build のクリア検査用）
+  function plan(course, pos, wind) {
+    const job = start(course, pos, wind);
+    while (!step(job, 1e9));
+    return job.best;
+  }
+
+  // ホールを CPU が回ってみる（風なし）。戻り値 { strokes, holed, log }
+  function solve(course, maxStrokes) {
+    const tee = course.teePos();
+    let pos = [tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]];
+    let strokes = 0;
+    const log = [];
+    while (strokes < maxStrokes) {
+      const b = plan(course, pos, [0, 0]);
+      if (!b) break;
+      strokes++;
+      const ball = BallPhysics.create(pos);
+      BallPhysics.launch(ball, b.dir, BallPhysics.withTraj(BallPhysics.shotOpts(b.club, b.power, lieMul(course, lieOf(course, pos), b.club), 0), CFG.TRAJ[b.traj || 0]));
+      let end = "stop";
+      for (let i = 0; i < 800 && ball.moving; i++) {
+        for (const e of BallPhysics.advance(ball, course, [0, 0], 50)) if (end === "stop" && (e.type === "water" || e.type === "ob" || e.type === "cup")) { end = e.type; ball.moving = false; }
+      }
+      log.push(b.club.id[0] + Math.round(b.power * 100) + ["", "^", "_"][b.traj || 0] + (end !== "stop" ? ":" + end : ""));
+      if (end === "cup") return { strokes, holed: true, log };
+      if (end === "water" || end === "ob") { strokes++; continue; }
+      pos = ball.pos.slice();
+    }
+    return { strokes, holed: false, log };
+  }
+
+  return { field, start, step, plan, solve, lieMul, lieOf };
+})();
+
+const Cpu = (() => {
+  const B = CFG.BATTLE;
+  const bots = {}; // id -> state
+  let seq = 0;
+  const now = () => U.nowMs();
+
+  // ---- Virt ハンドラ：api 呼び出しを CPU の状態に置き換える ----
+  Virt.setHandler((name, args) => {
+    const c = bots[args[0]];
+    if (!c) return undefined;
+    switch (name) {
+      case "getPosition": return c.pos.slice();
+      case "setPosition": {
+        const p = Array.isArray(args[1]) ? args[1] : [args[1], args[2], args[3]];
+        if (p.every((v) => typeof v === "number" && isFinite(v))) { c.pos = p.slice(); c.vel = [0, 0, 0]; c.air = false; }
+        return undefined;
+      }
+      case "applyImpulse": c.vel[0] += args[1] * 0.8; c.vel[1] += args[2] * 0.8; c.vel[2] += args[3] * 0.8; c.air = true; return undefined;
+      case "setVelocity": c.vel = [args[1], args[2], args[3]]; c.air = true; return undefined;
+      case "getPlayerFacingInfo": return { camPos: [c.pos[0], c.pos[1] + 1.6, c.pos[2]], dir: c.facing.slice(), angleDir: { theta: 0, phi: 0 }, moveHeading: 0 };
+      case "setClientOptions": if (args[1] && typeof args[1].speedMultiplier === "number") c.speedMul = args[1].speedMultiplier; return undefined;
+      case "setClientOption": if (args[1] === "speedMultiplier") c.speedMul = args[2]; return undefined;
+      case "getEntityName": return c.name;
+      case "getSelectedInventorySlotI": return c.slot;
+      case "setSelectedInventorySlotI": c.slot = args[1]; return undefined;
+      case "isPlayerCrouching": return false;
+      case "setPlayerOpacity": return undefined;
+      default: return undefined;
+    }
+  });
+
+  function create(s) {
+    const id = "cpu:" + (++seq);
+    bots[id] = {
+      id, sid: s.id, name: B.CPU_NAME, pos: [0, CFG.BASE_Y + 2, 0], vel: [0, 0, 0], air: false, facing: [0, 0, 1], speedMul: 1, slot: 0,
+      mesh: null, job: null, thinkUntil: 0, nextItemAt: 0, swingAt: 0, meshTag: Core.tag(s, "cpu"),
+    };
+    Virt.add(id);
+    return id;
+  }
+  function isCpuMesh(eId) { for (const id in bots) if (bots[id].mesh === eId) return id; return null; }
+
+  function onHoleBuilt(s) {
+    for (const pid of s.order) {
+      const c = bots[pid];
+      if (!c) continue;
+      c.job = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
+      if (c.mesh === null || !MeshMgr.exists(c.mesh)) {
+        c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
+          [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
+        if (c.mesh !== null) {
+          // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
+          A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "canAttack", true, true);
+        }
+      }
+      syncMesh(c);
+    }
+  }
+  function syncMesh(c) { if (c.mesh !== null) MeshMgr.move(c.mesh, [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]]); }
+
+  function endSession(s) {
+    for (const id of Object.keys(bots)) {
+      if (bots[id].sid !== s.id) continue;
+      MeshMgr.destroy(bots[id].mesh);
+      delete bots[id];
+      Virt.remove(id);
+    }
+  }
+
+  function face(c, target) {
+    const dx = target[0] - c.pos[0], dy = target[1] + 1 - (c.pos[1] + 1.6), dz = target[2] - c.pos[2];
+    const l = Math.hypot(dx, dy, dz) || 1;
+    c.facing = [dx / l, dy / l, dz / l];
+  }
+
+  // ---- 移動：走る・吹き飛ばされる・落下 ----
+  function move(s, c, pl, dt) {
+    const course = s.course;
+    if (c.air) {
+      c.vel[1] -= 26 * dt;
+      c.vel[0] *= 1 - 0.6 * dt; c.vel[2] *= 1 - 0.6 * dt;
+      const np = [c.pos[0] + c.vel[0] * dt, c.pos[1] + c.vel[1] * dt, c.pos[2] + c.vel[2] * dt];
+      const i = course.idx(np[0], np[2]);
+      const floor = i >= 0 ? course.standY(np[0], np[2], c.pos[1]) : -1e9;
+      if (np[1] <= floor && c.vel[1] <= 0) { np[1] = floor; c.air = false; c.vel = [0, 0, 0]; }
+      c.pos = np;
+    } else {
+      const T = now();
+      const stopped = (pl.fx.stunUntil || 0) > T || (pl.fx.freezeUntil || 0) > T;
+      let target = null;
+      if (!pl.holed) target = pl.ball.pos;
+      if (target && !stopped) {
+        const dx = target[0] - c.pos[0], dz = target[2] - c.pos[2];
+        const d = Math.hypot(dx, dz);
+        const want = pl.ball.moving ? 0.8 : 1.4;
+        if (d > want) {
+          const sp = Math.min(d - want, B.CPU_SPEED * (c.speedMul || 1) * dt);
+          const nx = c.pos[0] + dx / d * sp, nz = c.pos[2] + dz / d * sp;
+          const i = course.idx(nx, nz);
+          const ny = i >= 0 ? course.standY(nx, nz, Math.max(c.pos[1], target[1] - 0.2)) : c.pos[1]; // 奈落の上はホバーして渡る（ロボットなので）
+          c.pos = [nx, ny, nz];
+          c.facing = [dx / d, 0, dz / d];
+        }
+      }
+    }
+    if (c.pos[1] < CFG.BASE_Y + B.VOID_Y) {
+      const r = MODES.battle.respawnPos(s, pl) || course.teePos();
+      c.pos = [r[0], r[1], r[2]]; c.vel = [0, 0, 0]; c.air = false;
+    }
+    syncMesh(c);
+  }
+
+  // ---- ショット ----
+  function shotTick(s, c, pl) {
+    if (pl.holed || pl.ball.moving || c.air) { c.job = null; return; }
+    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; return; }
+    if (BItems.blocked(s, pl)) return;
+    if (!c.job) { c.job = CpuPlanner.start(s.course, pl.ball.pos, s.wind); c.thinkUntil = now() + B.CPU_THINK_MS; return; }
+    if (!CpuPlanner.step(c.job, 45)) return;
+    if (now() < c.thinkUntil) return;
+    const b = c.job.best;
+    c.job = null;
+    if (!b) return;
+    // ロケットドライバーは長い距離の時に使う
+    const rk = pl.items.indexOf("rdriver");
+    if (rk >= 0 && !b.club.putter && Core.distToCup(s, pl) > 70) BItems.useSlot(s, pl, rk);
+    const dir = Core.rotate(b.dir, U.randn() * B.CPU_AIM_ERR_DEG);
+    const power = U.clamp(b.power * (1 + U.randn() * B.CPU_POWER_ERR), 0.03, 1);
+    const gauge = Math.pow(power, 1 / (b.club.gaugeCurve || 1));
+    face(c, [pl.ball.pos[0] + dir[0] * 10, pl.ball.pos[1], pl.ball.pos[2] + dir[1] * 10]);
+    Core.cpuShoot(s, pl, b.club, dir, gauge, b.traj || 0);
+  }
+
+  // ---- アイテム・クラブ殴り ----
+  const RANGE = { rocket: 55, pistol: 40, egun: 30, freeze: 14, tornado: 14, airhorn: 7, laser: 90 };
+  function itemTick(s, c, pl) {
+    const T = now();
+    if (T < c.nextItemAt || pl.holed) return;
+    c.nextItemAt = T + U.rand(1200, 3000);
+    const hum = s.order.filter((p) => p !== pl.pid && s.P[p] && !s.P[p].isCpu);
+    let near = null, nd = 1e9;
+    for (const h of hum) { const q = A.quiet("getPosition", h); if (!q) continue; const d = Math.hypot(q[0] - c.pos[0], q[1] - c.pos[1], q[2] - c.pos[2]); if (d < nd) { nd = d; near = { pid: h, q }; } }
+    for (let k = 0; k < BItems.NSLOT; k++) {
+      const id = pl.items[k];
+      if (!id) continue;
+      let use = false;
+      if (RANGE[id]) { if (near && nd <= RANGE[id]) { face(c, near.q); use = true; } }
+      else if (id === "coffee" || id === "cart") use = MODES.battle.distPlayerBall(pl) > 12;
+      else if (id === "boots") use = MODES.battle.distPlayerBall(pl) > 20;
+      else if (id === "ghost" || id === "shield") use = !!near && nd < 12;
+      else if (id === "magnet") use = Core.distToCup(s, pl) < 25;
+      else if (id === "mine") use = !!near && nd < 20;
+      else if (id === "wall") use = !!near && nd < 10;
+      else if (id === "swap") use = MODES.battle.rankRatio(s, pl.pid) > 0.5;
+      if (use && BItems.useSlot(s, pl, k)) break;
+    }
+    // 近くの人をクラブで殴る
+    if (near && nd < 1.7 && T >= c.swingAt && Math.random() < 0.6) {
+      c.swingAt = T + B.CLUB_CD_MS * 2;
+      face(c, near.q);
+      MODES.battle.clubHit(s, pl.pid, near.pid);
+    }
+  }
+
+  function tick(s, ms) {
+    const dt = ms / 1000;
+    for (const pid of s.order) {
+      const c = bots[pid];
+      const pl = s.P[pid];
+      if (!c || !pl) continue;
+      guard("cpu", () => {
+        move(s, c, pl, dt);
+        shotTick(s, c, pl);
+        itemTick(s, c, pl);
+      });
+    }
+  }
+
+  // 人間が CPU のメッシュを殴った
+  function onMeshHit(attacker, eId) {
+    const id = isCpuMesh(eId);
+    if (!id) return false;
+    const s = Core.sessionOf(attacker);
+    if (!s || !s.P[id] || s.mode !== "battle") return false;
+    MODES.battle.clubHit(s, attacker, id);
+    return true;
+  }
+
+  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, bots };
 })();
 
 // ----- 11_hub.js ---------------------------------------------------
@@ -4060,9 +5370,10 @@ const UI = (() => {
       const sh = pl.shot;
       const carry = sh.pred ? U.yards(U.hyp2(sh.pred.carry[0] - pl.ball.pos[0], sh.pred.carry[2] - pl.ball.pos[2])) : 0;
       const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
-      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠" + s.course.hazardName() : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
-      setLower(pid, [st("① 方向指定  " + sh.club.name + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
-        st("   ←/→ で調整・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id);
+      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠ハザード" : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
+      const tj = sh.club.putter ? "" : "［" + Core.trajOf(pl).name + "］";
+      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
+        st("   ←/→ で調整・T で弾道・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj);
       return;
     }
     const ok = s.rules.canShoot(s, pl);
@@ -4140,7 +5451,7 @@ const UI = (() => {
     out.push(st(hole.name + "\n", "#bbbbbb"));
     if (s.mode === "battle" && s.phase === "play" && s.data.deadline) {
       const sec = Math.max(0, Math.ceil((s.data.deadline - U.nowMs()) / 1000));
-      out.push(st("⏱ 残り " + Math.floor(sec / 60) + ":" + U.pad(sec % 60, 2) + "\n", sec <= 10 ? "#ff6644" : "#ffcc66"));
+      out.push(st((s.data.overtime ? "⏰ OVERTIME " : "⏱ 残り ") + Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60) + "\n", sec <= 10 || s.data.overtime ? "#ff6644" : "#ffcc66"));
     }
     out.push(SEP());
     if (pl && s.course) {
@@ -4160,6 +5471,11 @@ const UI = (() => {
         const club = Core.clubBySlot(Core.currentSlot(pid));
         if (club) line(out, "クラブ ", club.name + "（最大 " + U.yards(BallPhysics.estimate(club, 1).total) + "y）", "#ffff88");
         else line(out, "クラブ ", "1〜4 番で選択", "#ff9999");
+        if (!club || !club.putter) line(out, "弾道   ", Core.trajOf(pl).name + "（T で切替）", "#cceeff");
+        if (s.mode === "battle" && s.data.cps && s.data.cps.length) {
+          let n = 0; for (const k in (pl.cpPassed || {})) n++;
+          line(out, "CP     ", n + "/" + s.data.cps.length + (pl.cpLast >= 0 ? "（復帰: CP" + (pl.cpLast + 1) + "）" : ""), "#88ff99");
+        }
       }
       if (s.mode === "battle") {
         out.push(SEP());
@@ -4218,7 +5534,7 @@ const UI = (() => {
       out.push(st("白いパッド / !home でホームへ\n", "#aaaaaa"));
     }
     out.push(SEP());
-    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\n", "#dddddd"));
+    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\nT: 弾道切替  V: ダイブ（バトル）\n", "#dddddd"));
     out.push(st("コイン " + Coins.get(pid) + "\n", "#ffd84a"));
     return out;
   }
@@ -4235,7 +5551,12 @@ const UI = (() => {
       "   ③ もう一度押す → ショット！ 上昇中の金色ゾーンで止めるとナイスショット",
       "・X キーでショットをキャンセル。ラフ=飛距離減 / バンカー=減速 / 池・OB=1 打罰",
       "・スコアアタック：R キー / 9 番（時計）/ !retry で即リトライ、!restart で最初から",
-      "・バトル：自分のボールまで走って打つ。光る箱でアイテム、6〜9 番を選んで右クリックで使用",
+      "・T キーで弾道切替（標準 / 高弾道＝障害物越え / 低弾道＝転がし）",
+      "・バトル：打順なしの乱戦。自分のボールまで走って打つ（2.5 ブロック以内）。紫のスーツケースでアイテム（最大 3 個・6〜8 番を選んで右クリック、Q で捨てる）",
+      "   クラブで相手を殴るとスタン＋自分がスピード UP / V でダイブ（飛び道具を避ける・ぶつかった相手のアイテムを奪う）",
+      "   赤いチェックポイントを通ると緑に。池・溶岩・奈落に落ちたら最後のチェックポイントから復帰",
+      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム。1 人なら CPU が相手",
+      "・地形：オレンジ＝ジャンプ台 / 水色＝氷床（よく滑る）/ ピンク＝バンパー（強く跳ね返る）/ 溶岩＝1 打罰",
       "・コマンド: !home !golf !score !battle !join !start !stage N !retry !restart !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");
@@ -4309,6 +5630,8 @@ const Main = (() => {
     { id: "aim_right", icon: "arrow-right", keycode: "ArrowRight", description: "方向を右へ" },
     { id: "aim_cancel", icon: "xmark", keycode: "KeyX", description: "ショットをキャンセル" },
     { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
+    { id: "traj", icon: "arrows-up-down", keycode: "KeyT", description: "弾道切替（標準 / 高弾道 / 低弾道）" },
+    { id: "dive", icon: "person-running", keycode: "KeyV", description: "バトル：ダイブ（回避・アイテム奪取）" },
   ];
 
   function onJoin(pid) {
@@ -4418,8 +5741,34 @@ onPlayerAttemptChangeBlock = (playerId, x, y, z) => {
   return r;
 };
 
-// クラブ・アイテムは捨てられない
-onPlayerDropItem = (playerId) => "preventDrop";
+// クラブは捨てられない。バトルのアイテム（6〜8 番）は Q で「捨てる」（地面には落とさない）
+onPlayerDropItem = (playerId, x, y, z, itemName, itemAmount, fromIdx) => {
+  let r = "preventDrop";
+  guard("onPlayerDropItem", () => {
+    const s = Core.sessionOf(playerId);
+    if (s && s.rules.onDrop && s.P[playerId] && s.rules.onDrop(s, s.P[playerId], fromIdx)) r = "allowButNoDroppedItemCreated";
+  });
+  return r;
+};
+
+// バトル中のクラブ殴り：ダメージの代わりにスタン＋スピードブースト。それ以外の PvP ダメージは無効
+onPlayerDamagingOtherPlayer = (attackingPlayer, damagedPlayer) => {
+  guard("onPlayerDamagingOtherPlayer", () => {
+    const s = Core.sessionOf(attackingPlayer);
+    if (s && s.mode === "battle" && Core.sessionOf(damagedPlayer) === s && s.rules.clubHit) s.rules.clubHit(s, attackingPlayer, damagedPlayer);
+  });
+  return "preventDamage";
+};
+// CPU ライバル（メッシュ）を殴った
+onPlayerDamagingMeshEntity = (playerId, damagedId) => {
+  guard("onPlayerDamagingMeshEntity", () => { Cpu.onMeshHit(playerId, damagedId); });
+};
+// ゲーム中は倒れない
+onAttemptKillPlayer = (killedPlayer) => {
+  let r;
+  guard("onAttemptKillPlayer", () => { if (Core.sessionOf(killedPlayer) || Hub.known(killedPlayer)) r = "preventDeath"; });
+  return r;
+};
 
 onRespawnRequest = (playerId) => {
   let pos;
@@ -4434,9 +5783,12 @@ onRespawnRequest = (playerId) => {
 //  各ステージファイル（01_meadow.js 〜 06_neon.js）は純粋なデータ（設計図）だけを持つ。
 //  形式は 03_courses_normal.js と同じ + 以下：
 //    theme : CFG.THEMES のキー（ブロック・地面挙動の上書き）
-//    items : [[x, z], ...]  アイテムボックスの位置（void / 水の上は自動で除外）
-//  ステージ定義： { no, id, name, theme(表示名), themeId, planned(予定ホール数), holes:[設計図...] }
-//  まだ 5 ホール揃っていないステージは planned との差を「予定」として表示する（遊べるのは収録分だけ）。
+//    items : [[x, z], ...]  アイテムボックスの位置（3〜6 個。void / 水の上は自動で除外。橋の上は OK）
+//    cps   : [[x, z], ...]  チェックポイント（ティー側から順番に）
+//    route : "安全：… ／ 近道：…"  ホール開始時に表示する攻略ルート
+//    地形ギミック（heights / ice / jump / lava / void / bumpers / decks / movers）は 02_course_gen.js 先頭を参照
+//  ステージ定義： { no, id, name, theme(表示名), themeId, planned(ホール数), holes:[設計図...] }
+//  build.js が全ホールを CPU に回らせてクリアできるか検査する。
 // =====================================================================
 
 const BattleCourses = (() => {
@@ -4458,216 +5810,890 @@ const BattleCourses = (() => {
 
 // ----- courses_battle/01_meadow.js ---------------------------------
 // =====================================================================
-// courses_battle/01_meadow.js  ―  STAGE 1「草原」：広いフェアウェイで走りやすい入門ステージ（5 ホール収録）
+// courses_battle/01_meadow.js  ―  STAGE 1「グリーンパーク」
+//   緑の公園。地形ギミックの入門編：橋・池・大きな高低差・並木・螺旋の高台。
+//   各ホールに「安全ルート」と「ハイリスクな近道ルート」がある（route に説明）。
 // =====================================================================
 
 const STAGE_MEADOW = {
-  id: "meadow", name: "グリーンメドウ", theme: "草原", themeId: "meadow", planned: 5,
+  id: "meadow", name: "グリーンパーク", theme: "草原", themeId: "meadow", planned: 5,
   holes: [
+    // 1-1 爽快ストレート＆中央アイテム橋
+    //   まっすぐなフェアウェイを小川が横切る。真ん中のアーチ橋の上にアイテムが集まる。
     {
-      name: "ひろびろスタート", par: 3, desc: "まっすぐ広い。走ってボールを追いかけろ！",
-      size: [50, 96], wind: [0, 3], tee: [25, 6], cup: [25, 76],
-      hills: [{ x: 10, z: 40, r: 9, h: 2 }, { x: 40, z: 52, r: 8, h: 1 }],
+      name: "爽快ストレート＆中央アイテム橋", par: 4,
+      desc: "一直線のロング。小川に架かるアーチ橋の上はアイテムの宝庫",
+      route: "安全：小川の手前に刻んで橋を渡る ／ 近道：ドライバーで小川を一気に越える",
+      size: [60, 168], wind: [0, 4], tee: [30, 6], cup: [30, 150],
+      hills: [{ x: 8, z: 40, r: 10, h: 2 }, { x: 52, z: 44, r: 10, h: 2 }, { x: 10, z: 118, r: 9, h: 2 }, { x: 50, z: 122, r: 9, h: 2 }],
       paint: [
-        { s: "fairway", path: [[25, 10], [25, 70]], w: 16 },
-        { s: "green", circle: [25, 76, 7] },
-        { s: "bunker", circle: [16, 70, 3] },
-        { s: "bunker", circle: [34, 82, 3] },
+        { s: "fairway", path: [[30, 10], [30, 144]], w: 18 },
+        { s: "water", rect: [5, 76, 54, 83] },
+        { s: "green", circle: [30, 149, 8] },
+        { s: "bunker", circle: [20, 140, 3] }, { s: "bunker", circle: [40, 156, 3] },
+        { s: "bunker", circle: [36, 64, 3] },
       ],
-      trees: [[6, 22], [44, 26], [8, 62], [42, 68]],
-      items: [[18, 30], [32, 30], [25, 48], [14, 58], [36, 58]],
+      decks: [
+        // アーチ橋：両側から坂で上がって小川の上は 3 段の高さ
+        { rect: [26, 66, 33, 70], ramp: [0, 3], path: [[30, 66], [30, 71]], s: "bridge" },
+        { rect: [26, 71, 33, 88], top: 3, s: "bridge" },
+        { rect: [26, 89, 33, 93], ramp: [3, 0], path: [[30, 89], [30, 94]], s: "bridge" },
+      ],
+      trees: [[6, 24], [54, 26], [6, 60], [54, 62], [6, 100], [54, 102], [6, 136], [54, 138]],
+      items: [[28, 76], [32, 84], [30, 40], [18, 110], [42, 110]],
+      cps: [[30, 60], [30, 100]],
     },
+    // 1-2 大きな池越えと左右分岐ルート
     {
-      name: "ツインフェアウェイ", par: 4, desc: "左右 2 本のルート。真ん中は池",
-      size: [64, 140], wind: [1, 4], tee: [32, 6], cup: [32, 122],
-      hills: [{ x: 32, z: 100, r: 10, h: 2 }],
+      name: "大池越えと左右分岐", par: 4,
+      desc: "中央は大きな池。広い左ルートか、狭くて近い右ルートか、池越えか",
+      route: "安全：広い左フェアウェイを回る ／ 近道：池の小島を経由して一直線（右の細道はアイテム多め）",
+      size: [76, 170], wind: [1, 5], tee: [38, 6], cup: [38, 152],
+      hills: [{ x: 38, z: 30, r: 10, h: 2 }],
       paint: [
-        { s: "fairway", path: [[32, 10], [18, 50], [22, 112]], w: 12 },
-        { s: "fairway", path: [[32, 10], [46, 50], [42, 112]], w: 12 },
-        { s: "water", ellipse: [32, 66, 7, 16] },
-        { s: "green", circle: [32, 121, 8] },
-        { s: "bunker", circle: [22, 116, 3] },
-        { s: "bunker", circle: [42, 128, 3] },
+        { s: "fairway", path: [[38, 10], [16, 46], [12, 100], [30, 146]], w: 14 },
+        { s: "fairway", path: [[38, 10], [62, 50], [64, 104], [46, 146]], w: 7 },
+        { s: "water", ellipse: [38, 86, 20, 34] },
+        { s: "fairway", circle: [38, 84, 4.5] },
+        { s: "green", circle: [38, 151, 8] },
+        { s: "bunker", circle: [60, 78, 2.5] }, { s: "bunker", circle: [66, 120, 2.5] },
+        { s: "bunker", circle: [27, 144, 3] }, { s: "bunker", circle: [48, 158, 3] },
       ],
-      trees: [[8, 30], [56, 34], [32, 34], [8, 90], [56, 92]],
-      items: [[18, 40], [46, 40], [22, 80], [42, 80], [32, 96], [32, 22]],
+      trees: [[70, 30], [56, 94], [70, 94], [57, 64], [4, 70], [4, 130], [24, 30]],
+      items: [[38, 84], [62, 64], [64, 104], [14, 74], [14, 116]],
+      cps: [[38, 40], [38, 128]],
     },
+    // 1-3 巨大丘陵の超打ち下ろし
     {
-      name: "ドッグレッグの丘", par: 4, desc: "右に大きく曲がる。木を越えてショートカット！",
-      size: [80, 150], wind: [1, 5], tee: [14, 8], cup: [64, 130],
-      hills: [{ x: 44, z: 60, r: 16, h: 3 }, { x: 70, z: 40, r: 10, h: 2 }],
-      paint: [
-        { s: "fairway", path: [[14, 12], [16, 70], [40, 102], [62, 124]], w: 14 },
-        { s: "green", circle: [64, 129, 7] },
-        { s: "bunker", circle: [26, 80, 3.5] },
-        { s: "bunker", circle: [56, 120, 3] },
+      name: "巨大丘陵の超打ち下ろし", par: 4,
+      desc: "高さ 14 段の丘の上から谷底のグリーンへ一気に打ち下ろす",
+      route: "安全：左のつづら坂をボールと一緒に下る ／ 近道：崖の上から谷底まで直接キャリー（池手前で止まらないと水没）",
+      size: [72, 176], wind: [1, 5], tee: [36, 8], cup: [40, 156],
+      heights: [
+        { set: 14, rect: [0, 0, 71, 46] },
+        { ramp: [14, 9], path: [[10, 46], [10, 70]], w: 9 },
+        { ramp: [9, 4], path: [[10, 70], [28, 86]], w: 9 },
+        { ramp: [4, 0], path: [[28, 86], [28, 104]], w: 9 },
+        { add: 1, circle: [60, 120, 9] },
       ],
-      trees: [[30, 50], [34, 60], [38, 70], [44, 78], [26, 40], [8, 100], [70, 104]],
-      items: [[16, 40], [18, 70], [38, 96], [52, 110], [50, 70]],
+      paint: [
+        { s: "fairway", rect: [20, 4, 52, 44] },
+        { s: "fairway", path: [[10, 46], [10, 70], [28, 86], [28, 104]], w: 7 },
+        { s: "fairway", path: [[36, 96], [40, 146]], w: 18 },
+        { s: "water", ellipse: [40, 132, 12, 4] },
+        { s: "green", circle: [40, 155, 8] },
+        { s: "bunker", circle: [30, 160, 3] }, { s: "bunker", circle: [52, 150, 3] },
+        { s: "bunker", circle: [50, 104, 3.5] },
+      ],
+      trees: [[4, 20], [66, 22], [60, 60], [52, 72], [64, 84], [8, 120], [66, 140]],
+      items: [[36, 30], [10, 60], [24, 84], [40, 110], [54, 120]],
+      cps: [[12, 58], [30, 100]],
     },
+    // 1-4 S字ドッグレッグ＆並木障害物
     {
-      name: "池越えショート", par: 3, desc: "池を越えて一直線。人は池の横を走って回り込め",
-      size: [56, 100], wind: [2, 5], tee: [28, 6], cup: [28, 80], teeRaise: 1,
+      name: "S字ドッグレッグ並木道", par: 5,
+      desc: "右・左と大きく曲がる S 字。曲がり角は並木の壁",
+      route: "安全：S 字に沿って 3 回で刻む ／ 近道：並木の上を越えて角を 2 つ切る",
+      size: [86, 212], wind: [1, 5], tee: [20, 6], cup: [30, 196],
+      hills: [{ x: 60, z: 30, r: 14, h: 3 }, { x: 22, z: 120, r: 14, h: 3 }, { x: 66, z: 186, r: 10, h: 2 }],
       paint: [
-        { s: "fairway", rect: [20, 60, 36, 72] },
-        { s: "water", ellipse: [28, 44, 19, 11] },
-        { s: "green", circle: [28, 79, 7] },
-        { s: "bunker", circle: [20, 86, 3] },
+        { s: "fairway", path: [[20, 10], [20, 56], [64, 86], [64, 132], [24, 164], [30, 188]], w: 13 },
+        { s: "green", circle: [30, 195, 8] },
+        { s: "bunker", circle: [30, 60, 3.5] }, { s: "bunker", circle: [56, 138, 3.5] },
+        { s: "bunker", circle: [40, 190, 3] }, { s: "bunker", circle: [20, 200, 3] },
+        { s: "water", ellipse: [44, 108, 6, 10] },
       ],
-      trees: [[5, 70], [50, 72]],
-      items: [[5, 44], [51, 44], [28, 64], [12, 24], [44, 24]],
+      trees: [
+        // 1 つ目の角（右折）の並木
+        [34, 40, 5], [38, 44, 5], [42, 48, 5], [46, 52, 5], [50, 56, 5], [54, 60, 5],
+        // 2 つ目の角（左折）の並木
+        [50, 140, 5], [46, 144, 5], [42, 148, 5], [38, 152, 5], [34, 156, 5], [30, 160, 5],
+        [6, 90], [80, 104], [8, 150], [78, 170],
+      ],
+      items: [[20, 40], [44, 72], [64, 108], [44, 150], [26, 176], [66, 92]],
+      cps: [[40, 70], [64, 118], [26, 170]],
     },
+    // 1-5 螺旋状に登る高台グリーン決戦
     {
-      name: "グランドフィナーレ", par: 5, desc: "小川越えのロングホール。アイテムで逆転を狙え！",
-      size: [84, 210], wind: [1, 6], tee: [42, 6], cup: [42, 190], greenRaise: 1,
-      hills: [{ x: 20, z: 60, r: 12, h: 2 }, { x: 64, z: 150, r: 12, h: 2 }],
-      paint: [
-        { s: "fairway", path: [[42, 10], [30, 60], [52, 110], [42, 180]], w: 16 },
-        { s: "water", rect: [6, 118, 77, 121] },
-        { s: "green", circle: [42, 189, 8] },
-        { s: "bunker", circle: [30, 176, 3.5] },
-        { s: "bunker", circle: [55, 196, 3] },
-        { s: "bunker", circle: [44, 84, 4] },
+      name: "螺旋の高台グリーン決戦", par: 4,
+      desc: "高さ 12 段の円柱の頂上がグリーン。螺旋の坂道をぐるっと登れ",
+      route: "安全：螺旋の坂道を転がしながら登る ／ 近道：高弾道で崖の上のグリーンへ直接乗せる（ジャンプ台で人も急上昇）",
+      size: [90, 150], wind: [1, 6], tee: [45, 6], cup: [45, 112],
+      heights: [
+        { set: 12, circle: [45, 112, 11] },
+        { ramp: [0, 4], path: [[45, 86], [63, 94], [66, 112]], w: 7 },
+        { ramp: [4, 8], path: [[66, 112], [60, 128], [45, 133]], w: 7 },
+        { ramp: [8, 12], path: [[45, 133], [28, 126], [26, 112], [33, 108]], w: 7 },
       ],
-      trees: [[10, 30], [72, 36], [14, 100], [70, 96], [20, 150], [74, 170]],
-      items: [[30, 40], [54, 40], [42, 70], [24, 104], [60, 104], [42, 136], [30, 160], [56, 160]],
+      paint: [
+        { s: "fairway", path: [[45, 10], [45, 84]], w: 20 },
+        { s: "fairway", path: [[45, 86], [63, 94], [66, 112], [60, 128], [45, 133], [28, 126], [26, 112], [33, 108]], w: 6 },
+        { s: "rough", circle: [45, 112, 11] },
+        { s: "green", circle: [45, 112, 8] },
+        { s: "bunker", circle: [30, 60, 3.5] }, { s: "bunker", circle: [60, 60, 3.5] },
+        { s: "jump", rect: [41, 90, 44, 92], v: [0, 19, 8] },
+      ],
+      trees: [[8, 30], [82, 30], [10, 90], [80, 86], [12, 136], [78, 140]],
+      items: [[45, 40], [64, 100], [52, 133], [27, 118], [36, 88]],
+      cps: [[45, 70], [64, 118]],
     },
   ],
 };
 
 // ----- courses_battle/02_desert.js ---------------------------------
 // =====================================================================
-// courses_battle/02_desert.js  ―  STAGE 2「砂漠」：バンカーだらけ・サボテン（1 ホール収録 / 5 予定）
+// courses_battle/02_desert.js  ―  STAGE 2「デザートキャニオン」
+//   砂丘・峡谷・ピラミッド・オアシス・断崖。砂（バンカー）と奈落（void）が主役。
 // =====================================================================
 
 const STAGE_DESERT = {
-  id: "desert", name: "サンドストーム砂漠", theme: "砂漠", themeId: "desert", planned: 5,
+  id: "desert", name: "デザートキャニオン", theme: "砂漠", themeId: "desert", planned: 5,
   holes: [
+    // 2-1 全面バンカーの砂丘サバイバル
     {
-      name: "サボテン街道", par: 4, desc: "フェアウェイ以外は砂だらけ。サボテンに注意",
-      size: [60, 130], wind: [3, 7], tee: [30, 6], cup: [30, 112],
-      hills: [{ x: 12, z: 50, r: 12, h: 3 }, { x: 48, z: 80, r: 12, h: 3 }],
-      paint: [
-        { s: "bunker", rect: [3, 14, 56, 104] },
-        { s: "fairway", path: [[30, 10], [22, 50], [38, 90], [30, 104]], w: 9 },
-        { s: "bunker", circle: [30, 64, 4] },
-        { s: "green", circle: [30, 111, 7] },
+      name: "砂丘サバイバル", par: 4,
+      desc: "見渡す限りの砂。小さな緑の島（フェアウェイ）をつないで進め",
+      route: "安全：緑の島から島へ刻む ／ 近道：砂丘を越えてグリーンへ一直線（砂から打つと飛ばない）",
+      size: [80, 184], wind: [3, 7], tee: [40, 6], cup: [44, 166],
+      hills: [
+        { x: 22, z: 40, rx: 16, rz: 8, h: 4 }, { x: 60, z: 62, rx: 16, rz: 8, h: 4 },
+        { x: 30, z: 96, rx: 20, rz: 7, h: 5 }, { x: 56, z: 126, rx: 18, rz: 8, h: 4 },
+        { x: 20, z: 146, r: 9, h: 3 },
       ],
-      trees: [[12, 30, 3], [46, 36, 3], [10, 70, 3], [50, 60, 3], [20, 96, 3], [42, 100, 3]],
-      items: [[22, 40], [38, 40], [30, 76], [20, 86], [40, 92]],
+      paint: [
+        { s: "bunker", rect: [2, 12, 77, 181] },
+        { s: "fairway", circle: [34, 54, 7] },
+        { s: "fairway", circle: [50, 90, 6] },
+        { s: "fairway", circle: [28, 122, 7] },
+        { s: "fairway", path: [[40, 10], [40, 22]], w: 10 },
+        { s: "fairway", circle: [44, 165, 10] },
+        { s: "green", circle: [44, 165, 7] },
+      ],
+      trees: [[12, 24, 3], [66, 30, 3], [46, 70, 3], [12, 80, 3], [68, 100, 3], [40, 110, 3], [14, 120, 3], [64, 150, 3], [30, 150, 3]],
+      items: [[34, 54], [50, 90], [28, 122], [60, 112], [20, 70]],
+      cps: [[34, 54], [28, 122]],
+    },
+    // 2-2 巨大峡谷をジャンプ台で飛び越える
+    {
+      name: "グランドキャニオン・ジャンプ", par: 4,
+      desc: "幅 32 ブロックの大峡谷。ジャンプ台でボールも人も向こう岸へ！",
+      route: "安全：左端の細いつり橋を渡る ／ 近道：中央のジャンプ台に乗せて峡谷を飛び越える（届かなければ奈落）",
+      size: [72, 184], wind: [2, 6], tee: [36, 6], cup: [40, 164],
+      hills: [{ x: 10, z: 30, r: 10, h: 2 }, { x: 62, z: 30, r: 10, h: 2 }, { x: 60, z: 130, r: 12, h: 3 }],
+      paint: [
+        { s: "bunker", rect: [2, 2, 69, 181] },
+        { s: "fairway", path: [[36, 10], [36, 58]], w: 16 },
+        { s: "fairway", path: [[10, 40], [10, 66]], w: 6 },
+        { s: "void", rect: [0, 66, 71, 97] },
+        { s: "jump", rect: [31, 60, 40, 64], v: [0, 14, 19] },
+        { s: "fairway", path: [[10, 98], [20, 114], [38, 156]], w: 10 },
+        { s: "fairway", path: [[36, 100], [40, 156]], w: 16 },
+        { s: "green", circle: [40, 163, 8] },
+        { s: "bunker", circle: [30, 152, 3] }, { s: "bunker", circle: [52, 170, 3] },
+      ],
+      decks: [
+        { rect: [8, 64, 11, 99], top: 0, s: "bridge" },
+      ],
+      walls: [{ rect: [7, 66, 7, 97], h: 1, anchor: true }, { rect: [12, 66, 12, 97], h: 1, anchor: true }],
+      trees: [[24, 30, 3], [50, 44, 3], [56, 112, 3], [22, 134, 3]],
+      items: [[36, 50], [10, 50], [10, 82], [36, 108], [22, 116]],
+      cps: [[36, 56], [36, 106]],
+    },
+    // 2-3 ピラミッド階段を上り下り
+    {
+      name: "ピラミッド越え", par: 4,
+      desc: "コースの真ん中に高さ 9 段の階段ピラミッド。頂上はアイテムの祭壇",
+      route: "安全：左右の細い回廊でピラミッドを迂回 ／ 近道：段々を跳ねながら頂上越え（グリーンは見えない）",
+      size: [84, 184], wind: [2, 6], tee: [42, 6], cup: [42, 160],
+      heights: [{ pyramid: 9, rect: [22, 66, 61, 104], step: 2 }],
+      paint: [
+        { s: "bunker", rect: [2, 2, 81, 181] },
+        { s: "fairway", path: [[42, 10], [42, 60]], w: 18 },
+        { s: "fairway", path: [[42, 56], [12, 70], [12, 104], [36, 140]], w: 8 },
+        { s: "fairway", path: [[42, 56], [72, 70], [72, 104], [48, 140]], w: 8 },
+        { s: "rough", rect: [22, 66, 61, 104] },
+        { s: "fairway", rect: [38, 82, 45, 89] },
+        { s: "fairway", path: [[42, 110], [42, 150]], w: 16 },
+        { s: "green", circle: [42, 159, 8] },
+        { s: "bunker", circle: [32, 150, 3] }, { s: "bunker", circle: [52, 168, 3] },
+      ],
+      trees: [[6, 40, 3], [78, 40, 3], [6, 130, 3], [78, 130, 3]],
+      items: [[42, 85], [12, 86], [72, 86], [42, 120], [42, 40]],
+      cps: [[42, 54], [42, 116]],
+    },
+    // 2-4 オアシス池を囲むリング状周回
+    {
+      name: "オアシス・リングロード", par: 4,
+      desc: "大きなオアシスをぐるりと囲むリング道路。グリーンは池に突き出た半島",
+      route: "安全：リングを左右どちらかから回り込む ／ 近道：オアシスを一気に越えて半島グリーンへ",
+      size: [90, 176], wind: [2, 6], tee: [45, 6], cup: [45, 126],
+      paint: [
+        { s: "bunker", rect: [2, 2, 87, 173] },
+        { s: "fairway", path: [[45, 10], [45, 50]], w: 14 },
+        { s: "fairway", ellipse: [45, 88, 36, 44] },
+        { s: "rough", ellipse: [45, 88, 25, 35] },
+        { s: "water", ellipse: [45, 88, 22, 32] },
+        { s: "rough", circle: [45, 86, 4] },
+        { s: "fairway", circle: [45, 126, 9] },
+        { s: "green", circle: [45, 126, 7] },
+        { s: "bunker", circle: [20, 128, 4] }, { s: "bunker", circle: [70, 128, 4] },
+        { s: "bunker", circle: [45, 46, 3] },
+      ],
+      trees: [[45, 86, 4], [21, 62, 4], [69, 62, 4], [20, 112, 4], [70, 112, 4], [8, 88, 4], [82, 88, 4], [34, 140, 4], [56, 140, 4]],
+      items: [[45, 82], [12, 70], [78, 70], [12, 108], [78, 108], [45, 150]],
+      cps: [[45, 46], [12, 92], [78, 92]],
+    },
+    // 2-5 断崖絶壁の細い一本道
+    {
+      name: "断崖の一本道", par: 5,
+      desc: "両側は奈落。幅 5 ブロックの崖道がジグザグに登っていく",
+      route: "安全：崖道に沿って刻む（踊り場で止める）／ 近道：奈落の上を斜めに横切って角を飛ばす",
+      size: [64, 216], wind: [3, 8], tee: [32, 6], cup: [32, 198], obBorder: 0,
+      heights: [{ ramp: [0, 9], path: [[32, 6], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 198]], w: 20 }],
+      paint: [
+        { s: "void", rect: [0, 0, 63, 215] },
+        { s: "rough", path: [[32, 4], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 192]], w: 5 },
+        { s: "fairway", path: [[32, 4], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 192]], w: 3 },
+        { s: "fairway", circle: [32, 10, 6] },
+        { s: "rough", circle: [32, 42, 6] }, { s: "fairway", circle: [32, 42, 4.5] },
+        { s: "rough", circle: [12, 72, 6] }, { s: "fairway", circle: [12, 72, 4.5] },
+        { s: "rough", circle: [12, 104, 6] }, { s: "fairway", circle: [12, 104, 4.5] },
+        { s: "rough", circle: [50, 134, 6] }, { s: "fairway", circle: [50, 134, 4.5] },
+        { s: "rough", circle: [50, 164, 6] }, { s: "fairway", circle: [50, 164, 4.5] },
+        { s: "rough", circle: [32, 196, 10] },
+        { s: "green", circle: [32, 197, 8] },
+        { s: "bunker", circle: [24, 204, 2.5] },
+      ],
+      walls: [{ rect: [8, 64, 8, 80], h: 1 }, { rect: [54, 128, 54, 172], h: 1 }],
+      items: [[32, 42], [12, 72], [12, 104], [50, 134], [50, 164]],
+      cps: [[12, 72], [50, 134], [50, 164]],
     },
   ],
 };
 
 // ----- courses_battle/03_ice.js ------------------------------------
 // =====================================================================
-// courses_battle/03_ice.js  ―  STAGE 3「氷雪」：ツルツル滑るフェアウェイ（1 ホール収録 / 5 予定）
+// courses_battle/03_ice.js  ―  STAGE 3「フロストバレー」
+//   氷床（ice）はボールも人もツルツル滑る。バンパー壁で跳ね返し、凍った湖・氷柱の森・氷の滑り台。
 // =====================================================================
 
 const STAGE_ICE = {
-  id: "ice", name: "フローズンピーク", theme: "氷雪", themeId: "ice", planned: 5,
+  id: "ice", name: "フロストバレー", theme: "氷雪", themeId: "ice", planned: 5,
   holes: [
+    // 3-1 全面氷の超ロングスライディング
     {
-      name: "アイスリンク", par: 3, desc: "フェアウェイは氷。転がりすぎに注意！",
-      size: [52, 110], wind: [2, 6], tee: [26, 6], cup: [26, 90],
-      tilt: [0, 0.02],
+      name: "超ロング・アイススライダー", par: 5,
+      desc: "ゆるい下り坂が全部氷。両側のバンパーレールで跳ね返りながらどこまでも滑る",
+      route: "安全：雪（ラフ）のブレーキ帯で止めて刻む ／ 近道：フルショットでレールに当てながら滑らせる（グリーン奥の湖に注意）",
+      size: [70, 224], wind: [2, 6], tee: [35, 6], cup: [35, 196], baseH: 4, tilt: [0, -0.034],
       paint: [
-        { s: "fairway", path: [[26, 10], [26, 82]], w: 14 },
-        { s: "water", ellipse: [12, 64, 5, 8] },
-        { s: "water", ellipse: [40, 50, 5, 8] },
-        { s: "green", circle: [26, 89, 7] },
-        { s: "bunker", circle: [26, 99, 3] },
+        { s: "ice", path: [[35, 10], [35, 78], [20, 128], [35, 188]], w: 22 },
+        { s: "rough", path: [[24, 60], [46, 60]], w: 3 },
+        { s: "rough", path: [[10, 116], [32, 116]], w: 3 },
+        { s: "rough", path: [[22, 160], [44, 160]], w: 3 },
+        { s: "bunker", circle: [35, 182, 3] },
+        { s: "green", circle: [35, 195, 8] },
+        { s: "water", rect: [14, 207, 55, 212] },
       ],
-      trees: [[6, 30], [46, 30], [6, 84], [46, 84]],
-      items: [[20, 34], [32, 34], [26, 60], [18, 76], [34, 76]],
+      bumpers: [
+        { path: [[24, 14], [24, 76], [9, 126], [24, 186]], w: 1.2, h: 1 },
+        { path: [[46, 14], [46, 80], [31, 130], [46, 186]], w: 1.2, h: 1 },
+      ],
+      trees: [[8, 40, 5], [62, 40, 5], [56, 110, 5], [4, 170, 5], [64, 168, 5]],
+      items: [[35, 40], [30, 96], [20, 128], [28, 150], [56, 140]],
+      cps: [[35, 62], [22, 118], [34, 162]],
+    },
+    // 3-2 氷の迷路＆バンパー壁ビリヤード
+    {
+      name: "アイスメイズ・ビリヤード", par: 4,
+      desc: "氷の床にバンパー壁の迷路。壁に当てて曲げるビリヤードショット",
+      route: "安全：迷路の通路に沿って左右に折り返す ／ 近道：壁の小窓（幅 3）を一直線に打ち抜く",
+      size: [84, 168], wind: [0, 3], tee: [42, 6], cup: [42, 150],
+      paint: [
+        { s: "ice", rect: [3, 14, 80, 140] },
+        { s: "rough", rect: [3, 3, 80, 13] },
+        { s: "fairway", rect: [36, 3, 48, 13] },
+        { s: "rough", rect: [3, 141, 80, 164] },
+        { s: "green", circle: [42, 150, 8] },
+      ],
+      bumpers: [
+        // 外周レール
+        { rect: [2, 14, 2, 140], h: 2 }, { rect: [81, 14, 81, 140], h: 2 },
+        // 迷路の仕切り（窓は x 41〜43）
+        { rect: [3, 40, 40, 41], h: 2 }, { rect: [44, 40, 62, 41], h: 2 },
+        { rect: [22, 72, 40, 73], h: 2 }, { rect: [44, 72, 80, 73], h: 2 },
+        { rect: [3, 104, 40, 105], h: 2 }, { rect: [44, 104, 62, 105], h: 2 },
+        // 跳ね返し用の島
+        { circle: [20, 56, 2.5], h: 2 }, { circle: [64, 88, 2.5], h: 2 }, { circle: [20, 120, 2.5], h: 2 },
+        { rect: [26, 132, 30, 133], h: 1 }, { rect: [54, 132, 58, 133], h: 1 },
+      ],
+      movers: [{ spin: [70, 56], len: 4, arms: 2, h: 2, period: 5200 }],
+      items: [[72, 30], [10, 88], [72, 120], [42, 56], [42, 88], [42, 120]],
+      cps: [[72, 56], [12, 88], [72, 120]],
+    },
+    // 3-3 凍った湖の飛び石
+    {
+      name: "凍った湖の飛び石", par: 4,
+      desc: "広い湖に浮かぶ飛び石。左岸の凍った岸辺は長い遠回り",
+      route: "安全：左岸の氷の小道を回る（人は飛び石をジャンプで渡れる）／ 近道：飛び石を 2 つ経由してグリーンへ直行",
+      size: [84, 176], wind: [2, 7], tee: [52, 6], cup: [50, 156],
+      paint: [
+        { s: "fairway", path: [[52, 10], [52, 30]], w: 16 },
+        { s: "water", ellipse: [48, 92, 34, 58] },
+        { s: "ice", path: [[16, 34], [8, 70], [8, 110], [18, 146]], w: 8 },
+        { s: "rough", circle: [56, 50, 4.5] }, { s: "fairway", circle: [56, 50, 3] },
+        { s: "rough", circle: [44, 68, 3.5] },
+        { s: "rough", circle: [60, 84, 5] }, { s: "fairway", circle: [60, 84, 3.5] },
+        { s: "rough", circle: [40, 100, 3.5] },
+        { s: "rough", circle: [54, 118, 5] }, { s: "fairway", circle: [54, 118, 3.5] },
+        { s: "rough", circle: [30, 82, 3] },
+        { s: "fairway", circle: [50, 156, 11] },
+        { s: "green", circle: [50, 156, 7] },
+        { s: "bunker", circle: [36, 160, 3] }, { s: "bunker", circle: [64, 150, 3] },
+      ],
+      trees: [[4, 20, 5], [76, 24, 5], [78, 150, 5], [24, 166, 5]],
+      items: [[56, 50], [60, 84], [54, 118], [8, 90], [12, 128]],
+      cps: [[52, 26], [8, 92]],
+    },
+    // 3-4 氷柱の森を縫うテクニカル
+    {
+      name: "氷柱の森スラローム", par: 4,
+      desc: "林立する氷柱の間を縫う。通路はうねり、床はところどころ氷",
+      route: "安全：うねる広い通路に沿って 3 回 ／ 近道：氷柱の密林を一直線に打ち抜く（当たると跳ね返る）",
+      size: [80, 180], wind: [1, 4], tee: [40, 6], cup: [40, 162],
+      hills: [{ x: 40, z: 90, r: 20, h: 2 }],
+      paint: [
+        { s: "rough", rect: [2, 2, 77, 177] },
+        { s: "fairway", path: [[40, 10], [16, 50], [62, 96], [18, 132], [40, 154]], w: 12 },
+        { s: "ice", circle: [16, 50, 6] }, { s: "ice", circle: [62, 96, 6] }, { s: "ice", circle: [18, 132, 6] },
+        { s: "green", circle: [40, 161, 8] },
+        { s: "bunker", circle: [50, 150, 2.5] },
+      ],
+      walls: [
+        { circle: [40, 40, 1.2], h: 6 }, { circle: [46, 52, 1.2], h: 6 }, { circle: [34, 58, 1.2], h: 7 }, { circle: [42, 66, 1.2], h: 6 },
+        { circle: [36, 78, 1.2], h: 7 }, { circle: [46, 84, 1.2], h: 6 }, { circle: [40, 104, 1.2], h: 7 }, { circle: [34, 112, 1.2], h: 6 },
+        { circle: [46, 118, 1.2], h: 6 }, { circle: [40, 128, 1.2], h: 7 }, { circle: [36, 140, 1.2], h: 6 },
+        { circle: [24, 30, 1.2], h: 5 }, { circle: [60, 60, 1.2], h: 5 }, { circle: [26, 92, 1.2], h: 5 }, { circle: [56, 130, 1.2], h: 5 },
+        { circle: [8, 80, 1.2], h: 5 }, { circle: [72, 120, 1.2], h: 5 },
+      ],
+      bumpers: [{ circle: [40, 92, 2], h: 2 }],
+      movers: [{ slide: [[28, 74], [52, 74]], w: 3, h: 2, period: 4200 }],
+      items: [[16, 50], [62, 96], [18, 132], [40, 96], [52, 34]],
+      cps: [[18, 52], [60, 96], [20, 132]],
+    },
+    // 3-5 急斜面の氷の滑り台を駆け下りる決戦
+    {
+      name: "氷の大滑り台", par: 5,
+      desc: "高さ 12 段から一気に下る氷の溝。途中の大穴はキッカーで飛び越えろ",
+      route: "安全：左の細い橋で大穴を迂回 ／ 近道：溝の中央のキッカー（ジャンプ台）で大穴を飛び越える",
+      size: [70, 224], wind: [1, 5], tee: [35, 8], cup: [35, 196],
+      heights: [
+        { set: 12, rect: [0, 0, 69, 18] },
+        { ramp: [12, 0], path: [[35, 18], [35, 172]], w: 80 },
+        { set: 0, rect: [0, 172, 69, 223] },
+        { pipe: 5, axis: "x", c: 35, half: 15, rect: [0, 18, 69, 171], rel: true },
+      ],
+      paint: [
+        { s: "fairway", rect: [20, 2, 50, 17] },
+        { s: "ice", path: [[35, 18], [35, 170]], w: 24 },
+        { s: "void", rect: [12, 98, 58, 108] },
+        { s: "jump", rect: [30, 90, 40, 92], v: [0, 8, 15] },
+        { s: "rough", rect: [10, 172, 60, 178] },
+        { s: "fairway", path: [[35, 178], [35, 206]], w: 26 },
+        { s: "green", circle: [35, 195, 9] },
+        { s: "bunker", circle: [22, 190, 3] }, { s: "bunker", circle: [48, 202, 3] },
+        { s: "water", rect: [12, 212, 57, 217] },
+      ],
+      decks: [{ path: [[16, 94], [16, 112]], w: 4, ramp: [10, 9], s: "bridge" }],
+      bumpers: [{ circle: [28, 54, 1.2], h: 2 }, { circle: [42, 70, 1.2], h: 2 }, { circle: [45, 140, 1.5], h: 2 }, { circle: [27, 156, 1.2], h: 2 }],
+      trees: [[6, 30, 5], [64, 36, 5], [4, 140, 5], [66, 150, 5]],
+      items: [[35, 40], [16, 104], [35, 120], [35, 166], [56, 186]],
+      cps: [[35, 70], [35, 118], [35, 176]],
     },
   ],
 };
 
 // ----- courses_battle/04_lava.js -----------------------------------
 // =====================================================================
-// courses_battle/04_lava.js  ―  STAGE 4「溶岩」：溶岩の川と黒曜石の壁（1 ホール収録 / 5 予定）
+// courses_battle/04_lava.js  ―  STAGE 4「マグマフォートレス」
+//   溶岩（lava）に落ちたボールは 1 打罰で戻る / 人はチェックポイントへ戻される。
+//   吊り橋・城壁トンネル・溶岩島ホッピング・ジグザグ回廊・火山クレーター。
 // =====================================================================
 
 const STAGE_LAVA = {
-  id: "lava", name: "ボルケーノ回廊", theme: "溶岩", themeId: "lava", planned: 5,
+  id: "lava", name: "マグマフォートレス", theme: "溶岩", themeId: "lava", planned: 5,
   holes: [
+    // 4-1 溶岩の海に架かる2本の細い吊り橋
     {
-      name: "溶岩回廊", par: 4, desc: "溶岩の川を 2 本越える。落ちたら 1 打罰",
-      size: [64, 140], wind: [0, 4], tee: [32, 6], cup: [32, 122],
-      hills: [{ x: 32, z: 100, r: 12, h: 2 }],
+      name: "溶岩海の二本吊り橋", par: 4,
+      desc: "溶岩の海に細い吊り橋が 2 本。左は一直線の極細、右はジグザグで中間の島つき",
+      route: "安全：右のジグザグ橋（中間の島で一息）／ 近道：左の極細一直線の橋、または溶岩の海を一気にキャリー",
+      size: [76, 184], wind: [1, 5], tee: [38, 6], cup: [38, 166],
       paint: [
-        { s: "fairway", path: [[32, 10], [32, 116]], w: 14 },
-        { s: "water", rect: [5, 40, 46, 44] },
-        { s: "water", rect: [18, 84, 58, 88] },
-        { s: "green", circle: [32, 121, 7] },
-        { s: "bunker", circle: [24, 114, 3] },
+        { s: "fairway", path: [[38, 10], [38, 40]], w: 30 },
+        { s: "lava", rect: [3, 46, 72, 136] },
+        { s: "rough", circle: [48, 92, 6] }, { s: "fairway", circle: [48, 92, 4] },
+        { s: "fairway", path: [[38, 140], [38, 158]], w: 30 },
+        { s: "green", circle: [38, 165, 8] },
+        { s: "bunker", circle: [26, 154, 3] }, { s: "bunker", circle: [50, 174, 3] },
       ],
-      walls: [{ rect: [12, 60, 14, 68], h: 3 }, { rect: [48, 60, 50, 68], h: 3 }, { rect: [30, 70, 34, 71], h: 2 }],
-      trees: [[8, 100, 3], [56, 30, 3]],
-      items: [[52, 42], [10, 86], [32, 62], [20, 100], [44, 100]],
+      decks: [
+        { rect: [21, 44, 22, 138], top: 1, s: "bridge" },
+        { path: [[54, 44], [62, 66], [48, 88]], w: 3, top: 1, s: "bridge" },
+        { path: [[48, 96], [62, 116], [54, 138]], w: 3, top: 1, s: "bridge" },
+      ],
+      walls: [
+        { rect: [0, 44, 2, 138], h: 4, anchor: true }, { rect: [73, 44, 75, 138], h: 4, anchor: true },
+      ],
+      trees: [[8, 20, 3], [68, 24, 3], [8, 150, 3], [68, 156, 3]],
+      items: [[21, 70], [21, 112], [48, 92], [60, 64], [60, 118]],
+      cps: [[38, 38], [48, 92], [38, 144]],
+    },
+    // 4-2 城壁トンネルをくぐる要塞
+    {
+      name: "要塞の城門トンネル", par: 4,
+      desc: "高さ 9 段の城壁が行く手をふさぐ。城門のトンネルは低い弾道で抜けろ",
+      route: "安全：跳ね橋を渡り城門トンネルを低弾道（T）で転がして抜ける ／ 近道：高弾道で城壁越え（届かなければ堀の溶岩）",
+      size: [76, 184], wind: [0, 4], tee: [38, 6], cup: [38, 160],
+      paint: [
+        { s: "fairway", path: [[38, 10], [38, 64]], w: 22 },
+        { s: "lava", rect: [3, 68, 72, 75] },
+        { s: "fairway", rect: [33, 76, 42, 92] },
+        { s: "lava", rect: [3, 93, 72, 102] },
+        { s: "fairway", path: [[38, 104], [38, 152]], w: 24 },
+        { s: "green", circle: [38, 159, 8] },
+        { s: "bunker", circle: [26, 150, 3] }, { s: "bunker", circle: [50, 166, 3] }, { s: "bunker", circle: [38, 122, 3] },
+      ],
+      walls: [
+        { rect: [2, 77, 32, 91], h: 9 }, { rect: [43, 77, 73, 91], h: 9 },
+        { rect: [0, 66, 1, 104], h: 9, anchor: true }, { rect: [74, 66, 75, 104], h: 9, anchor: true },
+        { rect: [8, 104, 12, 108], h: 4 }, { rect: [63, 104, 67, 108], h: 4 },
+      ],
+      decks: [
+        { rect: [33, 66, 42, 76], top: 0, s: "bridge" },
+        { rect: [33, 77, 42, 91], top: 4, t: 2 },
+        { rect: [33, 92, 42, 103], top: 0, s: "bridge" },
+      ],
+      trees: [[8, 30, 3], [68, 30, 3], [8, 130, 3], [68, 130, 3]],
+      items: [[38, 84], [20, 40], [56, 40], [22, 120], [54, 120]],
+      cps: [[38, 60], [38, 110]],
+    },
+    // 4-3 溶岩島をジャンプ台で連続ホッピング
+    {
+      name: "溶岩島ホッピング", par: 4,
+      desc: "溶岩に浮かぶ 4 つの小島。島の先端のジャンプ台で次の島へ飛び移れ",
+      route: "安全：左端の長い石橋をぐるっと回る ／ 近道：ジャンプ台で島から島へ連続ホップ（人もボールも飛ぶ）",
+      size: [76, 190], wind: [1, 4], tee: [44, 6], cup: [44, 172],
+      paint: [
+        { s: "fairway", path: [[44, 10], [44, 24]], w: 20 },
+        { s: "lava", rect: [3, 30, 72, 158] },
+        { s: "rough", circle: [44, 44, 6] }, { s: "fairway", circle: [44, 44, 4.5] },
+        { s: "rough", circle: [48, 74, 6] }, { s: "fairway", circle: [48, 74, 4.5] },
+        { s: "rough", circle: [40, 104, 6] }, { s: "fairway", circle: [40, 104, 4.5] },
+        { s: "rough", circle: [46, 134, 6] }, { s: "fairway", circle: [46, 134, 4.5] },
+        { s: "jump", rect: [43, 48, 46, 50], v: [0.5, 12, 13] },
+        { s: "jump", rect: [46, 78, 49, 80], v: [-4.5, 12, 13] },
+        { s: "jump", rect: [39, 108, 42, 110], v: [0.8, 12, 13] },
+        { s: "fairway", path: [[44, 160], [44, 176]], w: 24 },
+        { s: "green", circle: [44, 171, 8] },
+        { s: "bunker", circle: [32, 166, 3] }, { s: "bunker", circle: [56, 178, 3] },
+      ],
+      decks: [
+        { path: [[30, 28], [12, 40], [10, 100], [14, 150], [30, 160]], w: 3, top: 1, s: "bridge" },
+      ],
+      walls: [{ rect: [0, 28, 1, 160], h: 4, anchor: true }, { rect: [74, 28, 75, 160], h: 4, anchor: true }],
+      items: [[44, 42], [48, 72], [40, 102], [46, 132], [10, 96]],
+      cps: [[48, 74], [40, 104], [46, 134]],
+    },
+    // 4-4 狭いジグザグ回廊
+    {
+      name: "ジグザグ溶岩回廊", par: 4,
+      desc: "岩盤を削った幅 8 の回廊がジグザグに続く。角には溶岩だまり",
+      route: "安全：回廊の壁に沿って角ごとに刻む ／ 近道：岩盤の上（OB）を飛び越えて角をショートカット",
+      size: [72, 196], wind: [0, 3], tee: [36, 6], cup: [36, 178],
+      heights: [
+        { set: 6, rect: [0, 0, 71, 195] },
+        { set: 0, path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [36, 170], [36, 190]], w: 9 },
+        { set: 0, circle: [36, 178, 10] },
+        { set: 0, rect: [26, 0, 46, 14] },
+      ],
+      paint: [
+        { s: "ob", rect: [0, 0, 71, 195] },
+        { s: "fairway", path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [36, 170], [36, 190]], w: 9 },
+        { s: "fairway", rect: [26, 2, 46, 14] },
+        { s: "lava", circle: [9, 60, 3] }, { s: "lava", circle: [63, 106, 3] }, { s: "lava", circle: [9, 148, 3] },
+        { s: "rough", circle: [36, 178, 10] },
+        { s: "green", circle: [36, 178, 8] },
+      ],
+      bumpers: [{ circle: [36, 83, 1.2], h: 2 }, { circle: [36, 125, 1.2], h: 2 }],
+      items: [[36, 30], [16, 62], [56, 102], [16, 144], [36, 84]],
+      cps: [[18, 62], [56, 104], [18, 146]],
+    },
+    // 4-5 火山クレーター中央浮島グリーン
+    {
+      name: "火山クレーターの浮島", par: 4,
+      desc: "火山の火口は溶岩の湖。グリーンはその真ん中に浮かぶ小島",
+      route: "安全：火口の縁から下りる石橋を転がして島へ ／ 近道：火山の外から高弾道で島に直接乗せる",
+      size: [90, 190], wind: [1, 5], tee: [45, 6], cup: [45, 136],
+      heights: [
+        { cone: [16, 0], circle: [45, 136, 42] },
+        { set: 2, circle: [45, 136, 17] },
+      ],
+      paint: [
+        { s: "fairway", path: [[45, 10], [45, 96]], w: 22 },
+        { s: "rough", circle: [45, 136, 30] },
+        { s: "fairway", path: [[45, 96], [45, 116]], w: 8 },
+        { s: "lava", circle: [45, 136, 16] },
+        { s: "rough", circle: [45, 136, 7] },
+        { s: "green", circle: [45, 136, 6] },
+      ],
+      decks: [{ path: [[45, 117], [45, 129]], w: 4, ramp: [9, 3], s: "bridge" }],
+      trees: [[14, 40, 3], [76, 44, 3], [10, 120, 3], [80, 150, 3]],
+      items: [[45, 60], [30, 90], [60, 90], [45, 114], [24, 136], [66, 136]],
+      cps: [[45, 80], [45, 116]],
     },
   ],
 };
 
 // ----- courses_battle/05_sky.js ------------------------------------
 // =====================================================================
-// courses_battle/05_sky.js  ―  STAGE 5「空中島」：浮島を細い橋でつなぐ。島の外は奈落（OB）
-//   （1 ホール収録 / 5 予定）  ※ void で全面を空にしてから島を塗る。obBorder: 0
+// courses_battle/05_sky.js  ―  STAGE 5「スカイアイランド」
+//   全面が奈落（void）。浮島・つり橋・2 階建て・アーチ橋・天空の塔。落ちたボールは OB、人はチェックポイントへ。
+//   ※ どのホールも void で全面を空にしてから島を塗る（obBorder: 0）
 // =====================================================================
 
 const STAGE_SKY = {
-  id: "sky", name: "スカイアイランズ", theme: "空中島", themeId: "sky", planned: 5,
+  id: "sky", name: "スカイアイランド", theme: "空中島", themeId: "sky", planned: 5,
   holes: [
+    // 5-1 雲の上の3連浮島ジャンプ
     {
-      name: "浮島めぐり", par: 4, desc: "島から島へ。橋から落ちないように走れ！",
-      size: [70, 130], wind: [3, 8], tee: [20, 10], cup: [50, 116], obBorder: 0,
+      name: "雲上の三連浮島", par: 4,
+      desc: "ティーの島から 3 つの浮島へ。島の先端のジャンプ台で次の島へ飛び移れ",
+      route: "安全：くねくねのつり橋で島を渡る ／ 近道：ジャンプ台で島から島へ大ジャンプ（ドライバーで 1 島飛ばしも）",
+      size: [76, 200], wind: [2, 6], tee: [38, 10], cup: [38, 176], obBorder: 0,
       paint: [
-        { s: "void", rect: [0, 0, 69, 129] },
-        { s: "rough", circle: [20, 12, 9] },
-        { s: "fairway", circle: [20, 12, 6] },
-        { s: "rough", path: [[20, 18], [26, 44]], w: 3 },
-        { s: "rough", circle: [28, 52, 11] },
-        { s: "fairway", circle: [28, 52, 8] },
-        { s: "rough", path: [[34, 60], [46, 84]], w: 3 },
-        { s: "rough", circle: [48, 90, 9] },
-        { s: "fairway", circle: [48, 90, 6] },
-        { s: "rough", path: [[48, 98], [50, 108]], w: 3 },
-        { s: "rough", circle: [50, 116, 9] },
-        { s: "green", circle: [50, 116, 6] },
-        { s: "bunker", circle: [28, 60, 2.5] },
+        { s: "void", rect: [0, 0, 75, 199] },
+        { s: "rough", circle: [38, 14, 11] }, { s: "fairway", circle: [38, 14, 8] },
+        { s: "rough", circle: [30, 62, 11] }, { s: "fairway", circle: [30, 62, 8] },
+        { s: "rough", circle: [46, 110, 11] }, { s: "fairway", circle: [46, 110, 8] },
+        { s: "rough", circle: [38, 172, 14] }, { s: "fairway", circle: [38, 172, 11] },
+        { s: "green", circle: [38, 175, 8] },
+        { s: "jump", rect: [36, 21, 40, 23], v: [-3.5, 12, 18] },
+        { s: "jump", rect: [32, 69, 36, 71], v: [6, 12, 18] },
+        { s: "jump", rect: [44, 117, 48, 119], v: [-3, 13, 20] },
+        { s: "bunker", circle: [24, 66, 2.5] }, { s: "bunker", circle: [52, 104, 2.5] },
       ],
-      trees: [[14, 48], [56, 86]],
-      items: [[24, 16], [24, 30], [30, 52], [40, 72], [48, 90], [46, 112]],
+      decks: [
+        { path: [[46, 22], [58, 34], [44, 52]], w: 2, top: 0, s: "bridge" },
+        { path: [[22, 70], [16, 90], [38, 104]], w: 2, top: 0, s: "bridge" },
+        { path: [[56, 116], [64, 140], [48, 162]], w: 2, top: 0, s: "bridge" },
+      ],
+      items: [[38, 8], [30, 58], [16, 90], [46, 106], [64, 140], [28, 166]],
+      cps: [[30, 62], [46, 110]],
+    },
+    // 5-2 上層(ハイリスク近道)と下層の2階建て
+    {
+      name: "天空の二階建て", par: 5,
+      desc: "下層は広いけれど遠回りの S 字。上層は高さ 8 段・幅 5 の一直線の空中回廊",
+      route: "安全：下層の S 字の島道を回る ／ 近道：坂を登って上層の細い空中回廊を一直線（落ちたら下層か奈落）",
+      size: [84, 214], wind: [1, 5], tee: [42, 8], cup: [42, 198], obBorder: 0,
+      paint: [
+        { s: "void", rect: [0, 0, 83, 213] },
+        { s: "rough", circle: [42, 12, 10] }, { s: "fairway", circle: [42, 12, 7] },
+        { s: "rough", path: [[42, 14], [14, 44], [14, 92], [70, 120], [70, 168], [42, 192]], w: 14 },
+        { s: "fairway", path: [[42, 14], [14, 44], [14, 92], [70, 120], [70, 168], [42, 192]], w: 10 },
+        { s: "rough", circle: [42, 196, 11] },
+        { s: "green", circle: [42, 197, 8] },
+        { s: "jump", rect: [18, 66, 20, 70], v: [11.5, 18, 0.3] },
+        { s: "bunker", circle: [14, 100, 3] }, { s: "bunker", circle: [70, 176, 3] },
+      ],
+      decks: [
+        { rect: [40, 18, 44, 32], ramp: [0, 8], path: [[42, 18], [42, 32]], s: "bridge" },
+        { rect: [40, 33, 44, 172], top: 8 },
+        { rect: [40, 173, 44, 186], ramp: [8, 0], path: [[42, 173], [42, 186]], s: "bridge" },
+      ],
+      items: [[42, 60], [42, 100], [42, 140], [14, 70], [42, 108], [70, 144]],
+      cps: [[14, 60], [70, 128], [42, 100]],
+    },
+    // 5-3 強風の天空アーチ橋
+    {
+      name: "強風の天空アーチ橋", par: 4,
+      desc: "横から強風が吹きつける、高さ 10 段の巨大アーチ橋",
+      route: "安全：風上側の低い小島を 3 つ渡る ／ 近道：アーチ橋の上を一直線（風で流されると奈落）",
+      size: [70, 200], wind: [7, 11], windDir: 0, tee: [40, 10], cup: [40, 182], obBorder: 0,
+      paint: [
+        { s: "void", rect: [0, 0, 69, 199] },
+        { s: "rough", circle: [40, 14, 12] }, { s: "fairway", circle: [40, 14, 9] },
+        { s: "rough", circle: [14, 58, 7] }, { s: "fairway", circle: [14, 58, 5] },
+        { s: "rough", circle: [12, 100, 7] }, { s: "fairway", circle: [12, 100, 5] },
+        { s: "rough", circle: [16, 142, 7] }, { s: "fairway", circle: [16, 142, 5] },
+        { s: "rough", circle: [40, 180, 13] },
+        { s: "green", circle: [40, 181, 9] },
+      ],
+      decks: [
+        { rect: [37, 24, 43, 98], ramp: [0, 10], path: [[40, 24], [40, 98]], s: "bridge" },
+        { rect: [37, 99, 43, 168], ramp: [10, 0], path: [[40, 99], [40, 168]], s: "bridge" },
+        { path: [[30, 20], [16, 50]], w: 2, top: 0, s: "bridge" },
+        { path: [[14, 64], [12, 94]], w: 2, top: 0, s: "bridge" },
+        { path: [[12, 106], [16, 136]], w: 2, top: 0, s: "bridge" },
+        { path: [[18, 148], [30, 172]], w: 2, top: 0, s: "bridge" },
+      ],
+      items: [[40, 98], [14, 58], [12, 100], [16, 142], [40, 60], [40, 136]],
+      cps: [[12, 100], [40, 98]],
+    },
+    // 5-4 回転・跳ね返りバンパーで島を渡る
+    {
+      name: "バンパー浮島ラリー", par: 4,
+      desc: "島のふちはバンパーで囲まれ、真ん中では回転バーが回る。跳ね返りを計算して渡れ",
+      route: "安全：つり橋づたいに島を順番に ／ 近道：バンパーに当てて跳ね返し、島を飛ばしてグリーンへ",
+      size: [80, 200], wind: [1, 4], tee: [40, 10], cup: [44, 182], obBorder: 0,
+      paint: [
+        { s: "void", rect: [0, 0, 79, 199] },
+        { s: "fairway", circle: [40, 12, 9] },
+        { s: "fairway", circle: [24, 58, 11] },
+        { s: "fairway", circle: [56, 100, 11] },
+        { s: "fairway", circle: [26, 142, 11] },
+        { s: "rough", circle: [44, 180, 12] },
+        { s: "green", circle: [44, 181, 9] },
+      ],
+      bumpers: [
+        { ring: [24, 58, 10, 11], h: 1 }, { ring: [56, 100, 10, 11], h: 1 }, { ring: [26, 142, 10, 11], h: 1 },
+        { ring: [44, 180, 11, 12], h: 1 },
+        { circle: [24, 46, 1], h: 2 }, { circle: [56, 112, 1], h: 2 },
+      ],
+      decks: [
+        { path: [[38, 20], [28, 48]], w: 3, top: 0, s: "bridge" },
+        { path: [[33, 64], [47, 94]], w: 3, top: 0, s: "bridge" },
+        { path: [[47, 106], [35, 136]], w: 3, top: 0, s: "bridge" },
+        { path: [[32, 151], [40, 170]], w: 3, top: 0, s: "bridge" },
+      ],
+      movers: [
+        { spin: [56, 100], len: 6, arms: 2, h: 1, period: 4600 },
+        { spin: [26, 142], len: 6, arms: 2, h: 1, period: 5200, dir: -1 },
+      ],
+      items: [[18, 64], [62, 94], [20, 146], [40, 14], [56, 92]],
+      cps: [[24, 58], [56, 108], [26, 142]],
+    },
+    // 5-5 天空の塔を登り詰める最終空中グリーン
+    {
+      name: "天空の塔・最終グリーン", par: 5,
+      desc: "浮島の階段を登り、最後は高さ 16 段の塔の頂上グリーンへ",
+      route: "安全：島をつなぐ登り坂の橋を一段ずつ ／ 近道：各島のジャンプ台で上の島へ直行（届かなければ奈落）",
+      size: [90, 224], wind: [2, 6], tee: [45, 10], cup: [50, 196], obBorder: 0,
+      heights: [
+        { set: 4, circle: [22, 62, 10] },
+        { set: 8, circle: [66, 104, 10] },
+        { set: 12, circle: [24, 146, 10] },
+        { set: 16, circle: [50, 196, 12] },
+      ],
+      paint: [
+        { s: "void", rect: [0, 0, 89, 223] },
+        { s: "rough", circle: [45, 12, 11] }, { s: "fairway", circle: [45, 12, 8] },
+        { s: "rough", circle: [22, 62, 10] }, { s: "fairway", circle: [22, 62, 7] },
+        { s: "rough", circle: [66, 104, 10] }, { s: "fairway", circle: [66, 104, 7] },
+        { s: "rough", circle: [24, 146, 10] }, { s: "fairway", circle: [24, 146, 7] },
+        { s: "rough", circle: [50, 196, 12] },
+        { s: "green", circle: [50, 196, 9] },
+        { s: "jump", rect: [24, 68, 27, 70], v: [15.3, 17, 13.3] },
+        { s: "jump", rect: [62, 110, 65, 112], v: [-18.6, 17, 16.7] },
+        { s: "jump", rect: [20, 151, 23, 153], v: [13.3, 17, 20.1] },
+      ],
+      bumpers: [{ ring: [50, 196, 11, 12], h: 1 }],
+      decks: [
+        { path: [[40, 22], [26, 52]], w: 3, ramp: [0, 4], s: "bridge" },
+        { path: [[31, 66], [57, 100]], w: 3, ramp: [4, 8], s: "bridge" },
+        { path: [[58, 112], [33, 142]], w: 3, ramp: [8, 12], s: "bridge" },
+        { path: [[30, 154], [44, 185]], w: 3, ramp: [12, 16], s: "bridge" },
+      ],
+      items: [[45, 8], [22, 58], [66, 100], [24, 142], [46, 127], [37, 170]],
+      cps: [[22, 62], [66, 104], [24, 146]],
     },
   ],
 };
 
 // ----- courses_battle/06_neon.js -----------------------------------
 // =====================================================================
-// courses_battle/06_neon.js  ―  STAGE 6「ネオン立体」：段差と壁が入り組む立体コース（1 ホール収録 / 5 予定）
+// courses_battle/06_neon.js  ―  STAGE 6「ネオンシティ」
+//   光る立体都市。ピンボール・ビルの屋上パルクール・カオス混合・ハーフパイプ・全ギミック総動員の最終ホール。
 // =====================================================================
 
 const STAGE_NEON = {
   id: "neon", name: "ネオンシティ", theme: "ネオン立体", themeId: "neon", planned: 5,
   holes: [
+    // 6-1 バンパー壁だらけのピンボールアリーナ
     {
-      name: "ネオンタワー", par: 4, desc: "段々のフェアウェイと光る壁。高低差を読め！",
-      size: [60, 140], wind: [0, 3], tee: [30, 6], cup: [30, 124], greenRaise: 3,
-      tilt: [0, 0.025],
-      hills: [{ x: 14, z: 70, r: 10, h: 3 }, { x: 46, z: 70, r: 10, h: 3 }],
+      name: "ピンボール・アリーナ", par: 4,
+      desc: "周りも中もバンパーだらけ。回転バーと往復ゲートをかわしてグリーンへ",
+      route: "安全：左右のレーン（仕切り付き）を転がして上る ／ 近道：中央のバンパー林を一直線に打ち抜く（弾かれたら大きく戻される）",
+      size: [80, 156], wind: [0, 2], tee: [40, 8], cup: [40, 136],
       paint: [
-        { s: "fairway", path: [[30, 10], [30, 116]], w: 16 },
-        { s: "green", circle: [30, 123, 7] },
-        { s: "bunker", circle: [30, 96, 3] },
+        { s: "fairway", rect: [3, 3, 76, 152] },
+        { s: "rough", rect: [3, 3, 76, 14] },
+        { s: "fairway", rect: [32, 3, 48, 14] },
+        { s: "green", circle: [40, 135, 9] },
+      ],
+      bumpers: [
+        // 外周
+        { rect: [2, 2, 2, 153], h: 2 }, { rect: [77, 2, 77, 153], h: 2 }, { rect: [2, 153, 77, 153], h: 2 },
+        // スリングショット（ティー前の斜め）
+        { path: [[12, 22], [24, 34]], w: 1.2, h: 1 }, { path: [[68, 22], [56, 34]], w: 1.2, h: 1 },
+        // レーンの仕切り
+        { rect: [14, 40, 14, 112], h: 2 }, { rect: [65, 40, 65, 112], h: 2 },
+        // 中央のバンパー林（三角配置）
+        { circle: [40, 52, 1.6], h: 2 }, { circle: [33, 64, 1.6], h: 2 }, { circle: [47, 64, 1.6], h: 2 },
+        { circle: [26, 76, 1.6], h: 2 }, { circle: [40, 76, 1.6], h: 2 }, { circle: [54, 76, 1.6], h: 2 },
+        { circle: [33, 88, 1.6], h: 2 }, { circle: [47, 88, 1.6], h: 2 }, { circle: [40, 100, 1.6], h: 2 },
+        // グリーン両脇のフリッパー状の壁
+        { path: [[14, 112], [28, 124]], w: 1.2, h: 1 }, { path: [[65, 112], [52, 124]], w: 1.2, h: 1 },
+      ],
+      movers: [
+        { spin: [26, 98], len: 4, arms: 2, h: 1, period: 3600 },
+        { spin: [54, 98], len: 4, arms: 2, h: 1, period: 3600, dir: -1 },
+        { slide: [[30, 114], [50, 114]], w: 4, h: 1, period: 5000 },
+      ],
+      items: [[8, 60], [72, 60], [8, 100], [72, 100], [40, 82]],
+      cps: [[8, 76], [72, 76], [40, 112]],
+    },
+    // 6-2 高層ビル屋上パルクールゴルフ
+    {
+      name: "屋上パルクール", par: 5,
+      desc: "高さの違うビルの屋上を渡り歩く。ビルの間は奈落の谷",
+      route: "安全：渡り廊下（橋）で低いビルから順番に ／ 近道：ジャンプ台で高いビルへ一気に飛び移る",
+      size: [84, 214], wind: [1, 5], tee: [42, 10], cup: [43, 186], obBorder: 0,
+      heights: [
+        { set: 4, rect: [26, 0, 58, 22] },
+        { set: 8, rect: [6, 40, 34, 72] },
+        { set: 6, rect: [50, 50, 78, 84] },
+        { set: 12, rect: [12, 98, 42, 128] },
+        { set: 9, rect: [52, 112, 78, 142] },
+        { set: 14, rect: [26, 164, 60, 202] },
+      ],
+      paint: [
+        { s: "void", rect: [0, 0, 83, 213] },
+        { s: "rough", rect: [26, 0, 58, 22] }, { s: "fairway", rect: [28, 2, 56, 20] },
+        { s: "rough", rect: [6, 40, 34, 72] }, { s: "fairway", rect: [8, 42, 32, 70] },
+        { s: "rough", rect: [50, 50, 78, 84] }, { s: "fairway", rect: [52, 52, 76, 82] },
+        { s: "rough", rect: [12, 98, 42, 128] }, { s: "fairway", rect: [14, 100, 40, 126] },
+        { s: "rough", rect: [52, 112, 78, 142] }, { s: "fairway", rect: [54, 114, 76, 140] },
+        { s: "rough", rect: [26, 164, 60, 202] },
+        { s: "green", circle: [43, 186, 10] },
+        { s: "jump", rect: [56, 76, 60, 79], v: [-8, 17, 13] },
+        { s: "jump", rect: [64, 136, 68, 139], v: [-6, 17, 13] },
       ],
       walls: [
-        { rect: [16, 36, 24, 37], h: 2 }, { rect: [36, 36, 44, 37], h: 2 },
-        { rect: [26, 56, 34, 57], h: 3 },
-        { rect: [12, 84, 20, 85], h: 2 }, { rect: [40, 84, 48, 85], h: 2 },
-        { rect: [22, 110, 23, 116], h: 3 }, { rect: [37, 110, 38, 116], h: 3 },
+        { rect: [18, 52, 21, 55], h: 2 }, { rect: [62, 64, 65, 67], h: 2 }, { rect: [24, 110, 27, 113], h: 2 }, { rect: [60, 122, 63, 125], h: 2 },
       ],
-      items: [[30, 30], [16, 50], [44, 50], [30, 74], [20, 100], [40, 100]],
+      decks: [
+        { path: [[30, 21], [22, 41]], w: 3, ramp: [4, 8], s: "bridge" },
+        { path: [[54, 21], [62, 51]], w: 3, ramp: [4, 6], s: "bridge" },
+        { path: [[22, 71], [26, 99]], w: 3, ramp: [8, 12], s: "bridge" },
+        { path: [[66, 83], [66, 113]], w: 3, ramp: [6, 9], s: "bridge" },
+        { path: [[30, 127], [36, 165]], w: 3, ramp: [12, 14], s: "bridge" },
+        { path: [[60, 141], [52, 165]], w: 3, ramp: [9, 14], s: "bridge" },
+      ],
+      items: [[42, 16], [20, 62], [64, 72], [28, 118], [66, 128], [24, 86]],
+      cps: [[20, 56], [28, 112], [66, 126]],
+    },
+    // 6-3 氷・砂・ジャンプ台・池カオス混合
+    {
+      name: "カオス・ミックス", par: 4,
+      desc: "氷の広場 → 砂丘 → ジャンプ台の池越え → 動くバンパーの関門。地面が次々変わる",
+      route: "安全：左の普通の芝の小道を進む（遠回り）／ 近道：ジャンプ台で池を飛び越え、関門の隙間を抜ける",
+      size: [84, 210], wind: [1, 5], tee: [50, 8], cup: [50, 188],
+      hills: [{ x: 56, z: 66, rx: 20, rz: 6, h: 3 }, { x: 48, z: 80, rx: 14, rz: 5, h: 2 }],
+      paint: [
+        { s: "ice", rect: [26, 14, 80, 48] },
+        { s: "bunker", rect: [26, 49, 80, 86] },
+        { s: "jump", rect: [44, 87, 56, 90], v: [0, 12, 15] },
+        { s: "water", rect: [26, 92, 79, 118] },
+        { s: "rough", rect: [26, 119, 80, 165] },
+        { s: "fairway", path: [[50, 120], [50, 168]], w: 14 },
+        { s: "ice", ring: [50, 188, 11, 16] },
+        { s: "green", circle: [50, 188, 9] },
+        // 左の安全な小道
+        { s: "fairway", path: [[48, 12], [12, 24], [12, 170], [38, 186]], w: 8 },
+      ],
+      walls: [{ rect: [22, 18, 23, 160], h: 2 }],
+      bumpers: [
+        { circle: [40, 26, 1.5], h: 2 }, { circle: [60, 34, 1.5], h: 2 }, { circle: [72, 22, 1.5], h: 2 },
+        { rect: [26, 144, 44, 145], h: 2 }, { rect: [56, 144, 80, 145], h: 2 },
+      ],
+      movers: [{ slide: [[45, 144], [55, 144]], w: 3, h: 2, period: 3000 }],
+      trees: [[70, 60, 4], [34, 70, 4], [70, 130, 4], [34, 130, 4]],
+      items: [[50, 30], [60, 70], [12, 90], [50, 130], [12, 150], [40, 160]],
+      cps: [[12, 60], [50, 124], [12, 140]],
+    },
+    // 6-4 巨大ハーフパイプ湾曲コース
+    {
+      name: "メガ・ハーフパイプ", par: 4,
+      desc: "深さ 12 段の巨大ハーフパイプが途中で右へずれる。壁を駆け上がって曲がれ",
+      route: "安全：パイプの底を転がして進む ／ 近道：パイプのふち（尾根の細道）を一直線、ふちのジャンプ台で対岸へ",
+      size: [84, 214], wind: [0, 3], tee: [32, 8], cup: [52, 194],
+      heights: [
+        { set: 12, rect: [0, 0, 83, 213] },
+        { pipe: 12, axis: "x", c: 32, half: 22, rect: [0, 14, 83, 79] },
+        { pipe: 12, axis: "x", c: 32, c1: 52, half: 22, rect: [0, 80, 83, 129] },
+        { pipe: 12, axis: "x", c: 52, half: 22, rect: [0, 130, 83, 213] },
+        { set: 0, rect: [22, 0, 42, 13] },
+      ],
+      paint: [
+        { s: "fairway", rect: [2, 2, 81, 211] },
+        { s: "ice", path: [[14, 20], [14, 80], [34, 130], [34, 200]], w: 5 }, { s: "ice", path: [[50, 20], [50, 80], [70, 130], [70, 200]], w: 5 },
+        { s: "rough", path: [[78, 20], [78, 100]], w: 4 }, { s: "rough", path: [[4, 110], [4, 200]], w: 4 },
+        { s: "green", circle: [52, 193, 9] },
+        { s: "jump", rect: [74, 60, 77, 63], v: [-9, 15, 10] },
+        { s: "bunker", circle: [52, 160, 3] },
+      ],
+      bumpers: [{ circle: [32, 66, 1.5], h: 2 }, { circle: [42, 105, 1.5], h: 2 }, { circle: [52, 150, 1.5], h: 2 }],
+      items: [[32, 40], [78, 40], [32, 90], [52, 130], [4, 150], [70, 150]],
+      cps: [[32, 56], [52, 120], [52, 160]],
+    },
+    // 6-5 全ギミック総動員グランドフィナーレ超ロング
+    {
+      name: "グランドフィナーレ・オールスター", par: 5,
+      desc: "氷の坂 → 奈落のジャンプ → ピンボール → 2 階建て → 溶岩 → ハーフパイプ → 高台グリーン。全部入り！",
+      route: "安全：つり橋・下層・坂道を使って区間ごとに刻む ／ 近道：ジャンプ台と上層回廊で一気に駆け抜ける",
+      size: [90, 228], wind: [1, 5], tee: [45, 8], cup: [45, 206],
+      heights: [
+        { set: 6, rect: [0, 0, 89, 26] },
+        { ramp: [6, 0], path: [[45, 26], [45, 58]], w: 100 },
+        { set: 0, rect: [0, 59, 89, 170] },
+        { pipe: 5, axis: "x", c: 45, half: 18, rect: [0, 150, 89, 178], base: 0 },
+        { set: 8, circle: [45, 204, 14] },
+        { ramp: [0, 8], path: [[45, 178], [45, 192]], w: 10 },
+      ],
+      paint: [
+        { s: "fairway", rect: [2, 2, 87, 26] },
+        { s: "ice", rect: [2, 27, 87, 58] },
+        { s: "fairway", rect: [2, 59, 87, 64] },
+        { s: "jump", rect: [38, 60, 52, 63], v: [0, 13, 17] },
+        { s: "void", rect: [0, 66, 89, 86] },
+        { s: "fairway", rect: [2, 87, 87, 120] },
+        { s: "water", ellipse: [72, 104, 9, 9] },
+        { s: "rough", rect: [2, 121, 87, 149] },
+        { s: "fairway", path: [[16, 122], [74, 134], [16, 146]], w: 8 },
+        { s: "lava", circle: [50, 128, 3] }, { s: "lava", circle: [40, 140, 3] },
+        { s: "fairway", rect: [2, 150, 87, 190] },
+        { s: "rough", circle: [45, 204, 14] },
+        { s: "green", circle: [45, 204, 10] },
+        { s: "jump", rect: [70, 186, 73, 189], v: [-11.4, 17, 6.4] },
+      ],
+      decks: [
+        { rect: [6, 64, 9, 88], top: 0, s: "bridge" },
+        { rect: [43, 121, 47, 149], top: 5 },
+        { path: [[45, 113], [45, 120]], w: 5, ramp: [0, 5], s: "bridge" },
+        { path: [[45, 150], [45, 157]], w: 5, ramp: [5, 0], s: "bridge" },
+      ],
+      walls: [{ rect: [5, 66, 5, 86], h: 1, anchor: true }, { rect: [10, 66, 10, 86], h: 1, anchor: true }],
+      bumpers: [
+        { circle: [30, 38, 1.4], h: 2 }, { circle: [60, 46, 1.4], h: 2 },
+        { circle: [30, 100, 1.6], h: 2 }, { circle: [45, 108, 1.6], h: 2 }, { circle: [58, 96, 1.6], h: 2 },
+        // 高台グリーンの縁（南側の坂の入口だけ開いている）
+        { path: [[51.3, 192.1], [55.3, 195.3], [57.8, 199.8], [58.5, 204.9], [57.1, 209.9], [54, 214], [49.6, 216.7], [44.5, 217.5], [39.5, 216.3], [35.3, 213.4], [32.5, 209.1], [31.5, 204], [32.5, 198.9], [35.3, 194.6]], w: 1.2, h: 1 },
+      ],
+      movers: [{ spin: [24, 108], len: 5, arms: 2, h: 1, period: 4200 }],
+      items: [[45, 18], [8, 76], [30, 108], [45, 135], [74, 134], [74, 170]],
+      cps: [[45, 92], [16, 140], [45, 176]],
     },
   ],
 };

@@ -1,34 +1,47 @@
 // =====================================================================
-// 10_items.js  ―  バトルゴルフの全 15 種アイテム（BItems）
+// 10_items.js  ―  バトルゴルフの全 17 種アイテム（BItems）＋ アクション（クラブ殴り・ダイブ）
 //
-//  ・アイテムボックス：コース上に浮かぶ回転する光る箱（メッシュ）。触れるとランダムでアイテム 1 個
-//    順位が低い（カップまで遠い）ほど強いアイテムが出やすい重み付き抽選（CFG.ITEM_TIER_WEIGHT）
-//  ・所持：最大 4 個。ホットバー 6〜9 番（CFG.BATTLE.ITEM_SLOTS）に実在アイテムとして表示
-//    そのスロットを選んで右クリック（F / タップ）で使用
-//  ・爆発・レーザー・氷・竜巻・弾などの演出メッシュはすべて MeshMgr.createTemp（寿命付き）経由。
+//  ・アイテムボックス：コース上に浮かぶ回転する紫のスーツケース（メッシュ「?」）。触れるとアイテム 1 個
+//    カップまでの残り距離から順位を出し、後ろの人ほど強力な逆転アイテムが出やすい重み付き抽選（CFG.ITEM_TIER_WEIGHT）
+//  ・所持：最大 3 個。ホットバー 6〜8 番（CFG.BATTLE.ITEM_SLOTS）に実在アイテムとして表示
+//    そのスロットを選んで右クリック（F / タップ）で使用。Q（ドロップ）で捨てられる
+//  ・爆発・レーザー・氷・竜巻・弾・シールドなどの演出メッシュはすべて MeshMgr.createTemp（寿命付き）経由。
 //    ホール終了時は Core が "s<id>:fx" プレフィックスで一括 deleteEntity する。
-//  ・ゴーストマント中は全妨害（ノックバック・スタン・凍結・ボール吹き飛ばし・スワップ）を無効化
+//  ・防御：ゴーストマント = 全妨害無効 / 電磁シールド = アイテム攻撃を無効 / ダイブ中 = 飛び道具を回避
+//  ・相手をスタン・凍結させると KO ポイント（ホール終了時に加算）
 // =====================================================================
 
 const BItems = (() => {
   const F = CFG.ITEM_FX;
+  const B = CFG.BATTLE;
+  const NSLOT = B.ITEM_SLOTS.length;
   const now = () => U.nowMs();
   const DEF = {};
   for (const d of CFG.ITEMS) DEF[d.id] = d;
 
   function st(s) {
-    if (!s.data.it) s.data.it = { proj: [], mines: [], tornados: [], lasers: [], walls: [], boxes: [], ramCd: {}, accBox: 0, accFx: 0 };
+    if (!s.data.it) s.data.it = { proj: [], mines: [], tornados: [], lasers: [], walls: [], boxes: [], ramCd: {}, accBox: 0, accFx: 0, cps: [] };
     return s.data.it;
   }
   const fxTag = (s) => Core.tag(s, "fx");
   function fxOf(pl) { if (!pl.fx) pl.fx = {}; return pl.fx; }
-  function immune(pl) { return (fxOf(pl).ghostUntil || 0) > now(); }
+  function ghost(pl) { return (fxOf(pl).ghostUntil || 0) > now(); }
+  function shielded(pl) { return (fxOf(pl).shieldUntil || 0) > now(); }
+  function diving(pl) { return (fxOf(pl).diveUntil || 0) > now(); }
+  // kind: "item"（アイテム攻撃）/ "melee"（クラブ殴り・体当たり）
+  function protectedFrom(pl, kind) {
+    if (ghost(pl)) return "ゴースト";
+    if (kind === "item" && shielded(pl)) return "シールド";
+    if (kind === "item" && diving(pl)) return "ダイブ";
+    return null;
+  }
   function frozen(pl) { return (fxOf(pl).freezeUntil || 0) > now(); }
   function stunned(pl) { return (fxOf(pl).stunUntil || 0) > now(); }
   function posOf(pid) { const p = A.quiet("getPosition", pid); return p ? [p[0], p[1], p[2]] : null; }
   function hdist(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2); }
   function dist3(a, b) { return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2); }
   function meshY(cy, h) { return CFG.MESH_ORIGIN_CENTER ? cy : cy - h / 2; }
+  const enemies = (s, pid) => s.order.filter((p) => p !== pid && s.P[p]);
 
   function eyeAndDir(pid) {
     const fi = A.quiet("getPlayerFacingInfo", pid);
@@ -39,6 +52,7 @@ const BItems = (() => {
     const eye = fi && fi.camPos ? fi.camPos.slice() : [p[0], p[1] + 1.6, p[2]];
     return { eye, dir, pos: p };
   }
+  function heading(dir) { const l = Math.hypot(dir[0], dir[2]) || 1; return [dir[0] / l, dir[2] / l]; }
 
   // ---------------- セッション / ホール ----------------
   function initSession(s) { st(s); }
@@ -46,7 +60,7 @@ const BItems = (() => {
   function clearHole(s) {
     const t = st(s);
     removeAllWalls(s);
-    t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; // メッシュは Core が prefix で削除
+    t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; t.cps = []; // メッシュは Core が prefix で削除
   }
 
   function endSession(s) {
@@ -64,12 +78,12 @@ const BItems = (() => {
 
   function onLeave(s, pid) { if (s.P[pid]) resetFx(s, s.P[pid]); /* 設置物は寿命で消える */ }
 
-  // ---------------- アイテムボックス ----------------
+  // ---------------- アイテムボックス（紫のスーツケース） ----------------
   function spawnBoxes(s) {
     const t = st(s);
     t.boxes = [];
     for (const c of s.grid.items || []) {
-      const p = s.course.cellCenter(c[0], c[1]);
+      const p = s.course.cellTopCenter(c[0], c[1]);
       const box = { pos: [p[0], p[1] + 1.3, p[2]], mesh: null, respawnAt: 0 };
       makeBoxMesh(s, box);
       t.boxes.push(box);
@@ -77,19 +91,22 @@ const BItems = (() => {
   }
   function makeBoxMesh(s, box) {
     box.mesh = MeshMgr.create(Core.tag(s, "fxbox"), "Box", {
-      width: 0.8, height: 0.8, depth: 0.8, diffuseColor: [1, 0.75, 0.1], emissiveColor: [1, 0.65, 0.05], autoRotate: true,
-    }, [box.pos[0], meshY(box.pos[1], 0.8), box.pos[2]], "?");
+      width: 0.9, height: 0.7, depth: 0.5, diffuseColor: [0.62, 0.2, 0.95], emissiveColor: [0.45, 0.1, 0.8], autoRotate: true,
+    }, [box.pos[0], meshY(box.pos[1], 0.7), box.pos[2]], "?");
   }
 
-  function freeSlot(pl) { for (let k = 0; k < 4; k++) if (!pl.items[k]) return k; return -1; }
+  function freeSlot(pl) { for (let k = 0; k < NSLOT; k++) if (!pl.items[k]) return k; return -1; }
+  function count(pl) { let n = 0; for (let k = 0; k < NSLOT; k++) if (pl.items[k]) n++; return n; }
 
   function setSlotItem(pl, k) {
-    const slot = CFG.BATTLE.ITEM_SLOTS[k];
+    const slot = B.ITEM_SLOTS[k];
     const id = pl.items[k];
     if (!id) { A.quiet("setItemSlot", pl.pid, slot, "Air"); return; }
     const d = DEF[id];
+    const uses = (pl.itemUses && pl.itemUses[k]) || 1;
     A.call("setItemSlot", pl.pid, slot, Items.pick(d.items), 1, {
-      customDisplayName: (slot + 1) + ". ★" + d.name, customDescription: d.desc + "（選んで右クリックで使用）",
+      customDisplayName: (slot + 1) + ". ★" + d.name.replace(/×\d+$/, "") + (d.uses ? "（残り " + uses + "）" : ""),
+      customDescription: d.desc + "（選んで右クリックで使用 / Q で捨てる）",
     });
   }
 
@@ -97,7 +114,7 @@ const BItems = (() => {
   function draw(s, pl) {
     const r = MODES.battle.rankRatio(s, pl.pid);
     let tot = 0;
-    const w = CFG.ITEMS.map((d) => { const v = Math.max(0.02, CFG.ITEM_TIER_WEIGHT[d.tier](r)); tot += v; return v; });
+    const w = CFG.ITEMS.map((d) => { const v = Math.max(0.01, CFG.ITEM_TIER_WEIGHT[d.tier](r)); tot += v; return v; });
     let x = Math.random() * tot;
     for (let i = 0; i < w.length; i++) { x -= w[i]; if (x <= 0) return CFG.ITEMS[i].id; }
     return CFG.ITEMS[CFG.ITEMS.length - 1].id;
@@ -106,9 +123,27 @@ const BItems = (() => {
   function give(s, pl, id) {
     const k = freeSlot(pl);
     if (k < 0) return false;
+    if (!pl.itemUses) pl.itemUses = [];
     pl.items[k] = id;
+    pl.itemUses[k] = DEF[id].uses || 1;
     setSlotItem(pl, k);
     return true;
+  }
+  function discard(s, pl, k) {
+    if (!pl.items[k]) return false;
+    const id = pl.items[k];
+    pl.items[k] = null;
+    setSlotItem(pl, k);
+    UI.flying(pl.pid, "★ " + DEF[id].name + " を捨てた", 1000);
+    return true;
+  }
+
+  function pickupFx(s, pl, box, id) {
+    Fx.burst(box.pos, [190, 90, 255], 25, 4);
+    Fx.sound(pl.pid, CFG.SFX.item, 0.8, 1.3);
+    const slot = B.ITEM_SLOTS[pl.items.indexOf(id)];
+    UI.big(pl.pid, "★ " + DEF[id].name + "！", 1400, "#d28cff");
+    UI.msg(pl.pid, "★ " + DEF[id].name + " を入手（" + (slot + 1) + " 番）― " + DEF[id].desc, "#d28cff");
   }
 
   function boxTick(s) {
@@ -123,18 +158,14 @@ const BItems = (() => {
         const pl = s.P[pid];
         const p = posOf(pid);
         if (!p) continue;
-        if (hdist(p, box.pos) > CFG.BATTLE.BOX_TOUCH_R || Math.abs(p[1] + 0.9 - box.pos[1]) > 2) continue;
-        if (freeSlot(pl) < 0) { UI.flyingThrottled(pid, "アイテムがいっぱい（最大 4 個）"); continue; }
+        if (hdist(p, box.pos) > B.BOX_TOUCH_R || Math.abs(p[1] + 0.9 - box.pos[1]) > 2) continue;
+        if (freeSlot(pl) < 0) { UI.flyingThrottled(pid, "アイテムがいっぱい（最大 " + NSLOT + " 個・Q で捨てられる）"); continue; }
         const id = draw(s, pl);
         give(s, pl, id);
         MeshMgr.destroy(box.mesh);
         box.mesh = null;
-        box.respawnAt = T + CFG.BATTLE.BOX_RESPAWN_MS;
-        Fx.burst(box.pos, [255, 210, 60], 25, 4);
-        Fx.sound(pid, CFG.SFX.item, 0.8, 1.3);
-        const slot = CFG.BATTLE.ITEM_SLOTS[pl.items.indexOf(id)];
-        UI.big(pid, "★ " + DEF[id].name + "！", 1400, "#ffd84a");
-        UI.msg(pid, "★ " + DEF[id].name + " を入手（" + (slot + 1) + " 番）― " + DEF[id].desc, "#ffd84a");
+        box.respawnAt = T + B.BOX_RESPAWN_MS;
+        pickupFx(s, pl, box, id);
         break;
       }
     }
@@ -142,7 +173,7 @@ const BItems = (() => {
 
   // ---------------- 使用 ----------------
   function onSelectSlot(s, pl, slot) {
-    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    const k = B.ITEM_SLOTS.indexOf(slot);
     if (k < 0 || !pl.items[k]) return;
     UI.flying(pl.pid, "★ " + DEF[pl.items[k]].name + "：右クリックで使用", 1100);
   }
@@ -156,26 +187,38 @@ const BItems = (() => {
 
   function tryUse(s, pl) {
     const slot = Core.currentSlot(pl.pid);
-    const k = CFG.BATTLE.ITEM_SLOTS.indexOf(slot);
+    const k = B.ITEM_SLOTS.indexOf(slot);
     if (k < 0 || !pl.items[k]) return false;
-    if (s.phase !== "play") return true;
-    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今は使えない！"); return true; }
+    useSlot(s, pl, k);
+    return true;
+  }
+  function useSlot(s, pl, k) {
+    if (s.phase !== "play" || !pl.items[k]) return false;
+    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今は使えない！"); return false; }
     const id = pl.items[k];
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl);
     let ok = true;
     guard("item " + id, () => { ok = USE[id](s, pl) !== false; });
-    if (ok) {
-      pl.items[k] = null;
-      setSlotItem(pl, k);
-      Fx.sound(null, CFG.SFX.item, 0.6, 0.9, posOf(pl.pid) || undefined, 40);
-      for (const pid of s.order) if (pid !== pl.pid) UI.flyingThrottled(pid, pl.name + " が " + DEF[id].name + " を使った！");
-    }
+    if (!ok) return false;
+    if (!pl.itemUses) pl.itemUses = [];
+    pl.itemUses[k] = (pl.itemUses[k] || 1) - 1;
+    if (pl.itemUses[k] <= 0) pl.items[k] = null;
+    setSlotItem(pl, k);
+    Fx.sound(null, CFG.SFX.item, 0.6, 0.9, posOf(pl.pid) || undefined, 40);
+    for (const pid of s.order) if (pid !== pl.pid) UI.flyingThrottled(pid, pl.name + " が " + DEF[id].name.replace(/×\d+$/, "") + " を使った！");
     return true;
   }
 
   // ---------------- 共通効果 ----------------
-  function knock(s, pl, from, h, up) {
-    if (immune(pl)) return false;
+  // KO（スタン・凍結させた）を記録
+  function creditKo(s, by, victim) {
+    if (!by || by === victim.pid || !s.P[by]) return;
+    const a = s.P[by];
+    a.ko = (a.ko || 0) + 1;
+    UI.flyingThrottled(by, "KO！ " + victim.name + "（+" + B.KO_POINT + "pt）", 1000);
+  }
+  function knock(s, pl, from, h, up, kind) {
+    if (protectedFrom(pl, kind || "item")) return false;
     const p = posOf(pl.pid);
     if (!p) return false;
     let dx = p[0] - from[0], dz = p[2] - from[2];
@@ -185,29 +228,48 @@ const BItems = (() => {
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "妨害された！");
     return true;
   }
-  function stun(s, pl, ms) {
-    if (immune(pl)) return false;
+  function stun(s, pl, ms, by, kind) {
+    const pr = protectedFrom(pl, kind || "item");
+    if (pr) { blockedFx(s, pl, pr); return false; }
     const f = fxOf(pl);
+    const was = stunned(pl);
     f.stunUntil = Math.max(f.stunUntil || 0, now() + ms);
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "スタン！");
     UI.big(pl.pid, "💫 スタン！", Math.min(ms, 1500), "#ffee66");
+    applyMove(pl, true);
+    if (!was) creditKo(s, by, pl);
     return true;
   }
-  function freeze(s, pl) {
-    if (immune(pl)) return false;
+  function blockedFx(s, pl, how) {
+    const p = posOf(pl.pid);
+    if (p) Fx.ring([p[0], p[1] + 1, p[2]], how === "シールド" ? [120, 200, 255] : [230, 230, 255], 1.2);
+    UI.flyingThrottled(pl.pid, how + "で防いだ！", 900);
+  }
+  function freeze(s, pl, by) {
+    const pr = protectedFrom(pl, "item");
+    if (pr) { blockedFx(s, pl, pr); return false; }
     const f = fxOf(pl);
+    const was = frozen(pl) || stunned(pl);
     f.freezeUntil = now() + F.FREEZE_MS;
     A.quiet("setVelocity", pl.pid, 0, 0, 0);
     if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "凍った！");
     const p = posOf(pl.pid);
-    if (p) MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 2.2, depth: 1.3, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
-      [p[0], meshY(p[1] + 1.0, 2.2), p[2]], F.FREEZE_MS);
-    UI.big(pl.pid, "❄ 凍った！", 1500, "#99ddff");
+    if (p) {
+      // 氷ブロック（4 枚の板 + 天井で閉じ込める見た目）
+      const c = [p[0], p[1], p[2]];
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
+        [c[0], meshY(c[1] + 1.05, 2.3), c[2]], F.FREEZE_MS);
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
+        [c[0], meshY(c[1] + 2.3, 0.3), c[2]], F.FREEZE_MS);
+    }
+    UI.big(pl.pid, "❄ 氷漬け！", 1500, "#99ddff");
+    applyMove(pl, true);
+    if (!was) creditKo(s, by, pl);
     return true;
   }
   // ボールを吹き飛ばす（罰なし。池・OB に落ちたら元の位置に戻る）
   function pushBall(s, pl, v) {
-    if (pl.holed || immune(pl)) return false;
+    if (pl.holed || protectedFrom(pl, "item")) return false;
     const ball = pl.ball;
     if (!ball.moving) ball.preBlastPos = ball.pos.slice();
     else if (!ball.blasted) ball.preBlastPos = (pl.lastShotPos || ball.pos).slice();
@@ -228,18 +290,19 @@ const BItems = (() => {
       pushBall(s, pl, [dx * (3 + power * k), 4 + power * 0.6 * k, dz * (3 + power * k)]);
     }
   }
-  function explodeAt(s, p, r, ownerPid, power) {
+  // 爆発：範囲内の敵をスタン＋吹き飛ばし、ボールも飛ばす
+  function explodeAt(s, p, r, ownerPid, power, stunMs) {
     Fx.explosion(p, r, fxTag(s));
     A.quiet("shakePlayerCamera", ownerPid, 0.2, 200);
-    for (const pid of s.order) {
-      if (pid === ownerPid) continue;
+    for (const pid of enemies(s, ownerPid)) {
       const pl = s.P[pid];
       const q = posOf(pid);
       if (!q) continue;
       const d = dist3([q[0], q[1] + 0.9, q[2]], p);
       if (d > r) continue;
       const k = 1 - d / (r + 0.5);
-      if (knock(s, pl, p, 6 + power * k, 6 + power * 0.5 * k)) A.quiet("shakePlayerCamera", pid, 0.5, 400);
+      if (stunMs && !stun(s, pl, stunMs, ownerPid, "item")) continue;
+      if (knock(s, pl, p, 6 + power * k, 6 + power * 0.5 * k, "item")) A.quiet("shakePlayerCamera", pid, 0.5, 400);
     }
     blastBalls(s, p, r, power, ownerPid);
   }
@@ -248,8 +311,7 @@ const BItems = (() => {
   function aimedEnemy(s, pl, maxDeg, range) {
     const e = eyeAndDir(pl.pid);
     let best = null, bestScore = 1e9;
-    for (const pid of s.order) {
-      if (pid === pl.pid) continue;
+    for (const pid of enemies(s, pl.pid)) {
       const q = posOf(pid);
       if (!q) continue;
       const v = [q[0] - e.eye[0], q[1] + 1 - e.eye[1], q[2] - e.eye[2]];
@@ -263,21 +325,33 @@ const BItems = (() => {
     }
     return best;
   }
+  function nearestEnemy(s, pl, range) {
+    const p = posOf(pl.pid);
+    if (!p) return null;
+    let best = null, bd = range;
+    for (const pid of enemies(s, pl.pid)) {
+      const q = posOf(pid);
+      if (!q) continue;
+      const d = dist3(p, q);
+      if (d < bd) { bd = d; best = s.P[pid]; }
+    }
+    return best;
+  }
   function leaderOtherThan(s, pid, needNotHoled) {
     const r = MODES.battle.ranking(s);
-    for (const p of r) if (p !== pid && (!needNotHoled || !s.P[p].holed)) return s.P[p];
+    for (const p of r) if (p !== pid && s.P[p] && (!needNotHoled || !s.P[p].holed)) return s.P[p];
     return null;
   }
 
-  // ---------------- 投射物 ----------------
-  function launchProj(s, pl, kind, speed, up, gravity, color, size, range) {
+  // ---------------- 投射物（ロケット・投擲） ----------------
+  function launchProj(s, pl, kind, speed, up, gravity, color, size, range, target) {
     const e = eyeAndDir(pl.pid);
     let d = e.dir;
     if (up) { const h = Math.sqrt(d[0] * d[0] + d[2] * d[2]) || 1; d = [d[0] / h, Math.max(d[1], 0) + up, d[2] / h]; const l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); d = [d[0] / l, d[1] / l, d[2] / l]; }
     const p = [e.eye[0] + d[0] * 1.0, e.eye[1] + d[1] * 1.0 - 0.2, e.eye[2] + d[2] * 1.0];
     const ttl = Math.round((range / speed) * 1000) + 3000;
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, diffuseColor: color, emissiveColor: color }, p, ttl);
-    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], gravity, mesh, traveled: 0, range });
+    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size * (kind === "rocket" ? 2.2 : 1), diffuseColor: color, emissiveColor: color }, p, ttl);
+    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, traveled: 0, range, target: target || null });
   }
 
   function projTick(s, ms) {
@@ -286,6 +360,21 @@ const BItems = (() => {
     const keep = [];
     for (const pr of t.proj) {
       let hit = null;
+      // ホーミング：ロックオンした相手へ向きを変える
+      if (pr.kind === "rocket" && pr.target && s.P[pr.target]) {
+        const q = posOf(pr.target);
+        if (q) {
+          const want = [q[0] - pr.pos[0], q[1] + 0.9 - pr.pos[1], q[2] - pr.pos[2]];
+          const wl = Math.sqrt(want[0] ** 2 + want[1] ** 2 + want[2] ** 2) || 1;
+          const turn = Math.min(1, F.ROCKET_TURN * dt);
+          for (let k = 0; k < 3; k++) pr.vel[k] = pr.vel[k] * (1 - turn) + want[k] / wl * pr.speed * turn;
+          const vl = Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) || 1;
+          for (let k = 0; k < 3; k++) pr.vel[k] *= pr.speed / vl;
+          // シールドに当たると消える
+          const tp = s.P[pr.target];
+          if (wl < 2.6 && protectedFrom(tp, "item") === "シールド") { hit = "shield"; }
+        }
+      }
       const n = Math.max(1, Math.ceil(Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) * dt / 0.5));
       const h = dt / n;
       for (let k = 0; k < n && !hit; k++) {
@@ -294,11 +383,13 @@ const BItems = (() => {
         pr.traveled += dist3(np, pr.pos);
         pr.pos = np;
         const i = s.course.idx(np[0], np[2]);
-        if (i >= 0 && np[1] <= s.course.standY(np[0], np[2])) { hit = "ground"; pr.pos[1] = s.course.standY(np[0], np[2]) + 0.1; break; }
-        if (np[1] < CFG.BASE_Y - 6) { hit = "void"; break; }
+        if (i >= 0) {
+          const lv = s.course.level(i, np[1]);
+          if (lv.solid || np[1] <= lv.floor || np[1] >= lv.ceil) { hit = "ground"; pr.pos[1] = Math.max(np[1], lv.floor + 0.1); break; }
+        }
+        if (np[1] < CFG.BASE_Y + CFG.H_MIN - 6) { hit = "void"; break; }
         if (pr.kind === "rocket") {
-          for (const pid of s.order) {
-            if (pid === pr.owner) continue;
+          for (const pid of enemies(s, pr.owner)) {
             const q = posOf(pid);
             if (q && dist3([q[0], q[1] + 0.9, q[2]], np) < 1.3) { hit = "player"; break; }
           }
@@ -310,7 +401,8 @@ const BItems = (() => {
       if (!hit) { keep.push(pr); continue; }
       MeshMgr.destroy(pr.mesh);
       if (hit === "void") continue;
-      if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14);
+      if (hit === "shield") { Fx.burst(pr.pos, [120, 200, 255], 30, 5); UI.flyingThrottled(pr.target, "電磁シールドがロケットを防いだ！"); continue; }
+      if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14, F.STUN_ROCKET_MS);
       else if (pr.kind === "freeze") freezeAt(s, pr.pos, pr.owner);
       else if (pr.kind === "tornado") spawnTornado(s, pr.pos, pr.owner);
     }
@@ -326,16 +418,14 @@ const BItems = (() => {
     MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
       [p[0], meshY(p[1] + 0.08, 0.15), p[2]], F.FREEZE_MS);
     Fx.sound(null, CFG.SFX.freeze, 1, 0.8, p, 50);
-    for (const pid of s.order) {
-      if (pid === owner) continue;
+    for (const pid of enemies(s, owner)) {
       const q = posOf(pid);
-      if (q && dist3([q[0], q[1] + 0.9, q[2]], p) <= F.BLAST_R + 0.5) freeze(s, s.P[pid]);
+      if (q && dist3([q[0], q[1] + 0.9, q[2]], p) <= F.BLAST_R + 0.5) freeze(s, s.P[pid], owner);
     }
     // 範囲内の転がっているボールも止める
-    for (const pid of s.order) {
-      if (pid === owner) continue;
+    for (const pid of enemies(s, owner)) {
       const b = s.P[pid].ball;
-      if (b.moving && !immune(s.P[pid]) && dist3(b.pos, p) <= F.BLAST_R) { b.vel = [0, Math.min(0, b.vel[1]), 0]; }
+      if (b.moving && !protectedFrom(s.P[pid], "item") && dist3(b.pos, p) <= F.BLAST_R) { b.vel = [0, Math.min(0, b.vel[1]), 0]; }
     }
   }
 
@@ -346,6 +436,7 @@ const BItems = (() => {
     st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, mesh, hitAt: {}, ballAt: {} });
     Fx.sound(null, CFG.SFX.horn, 0.8, 0.6, p, 50);
   }
+  function randDir() { const a = Math.random() * Math.PI * 2; return [Math.cos(a), Math.sin(a)]; }
   function tornadoTick(s) {
     const t = st(s);
     const T = now();
@@ -360,86 +451,84 @@ const BItems = (() => {
             colors: [{ timeFraction: 0, minColor: [180, 180, 190, 0.9], maxColor: [230, 230, 240, 0.9] }] });
         }
       }
-      for (const pid of s.order) {
-        if (pid === tn.owner) continue;
+      for (const pid of enemies(s, tn.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
-        if (q && hdist(q, p) <= F.TORNADO_R && T - (tn.hitAt[pid] || 0) > 450 && !immune(pl)) {
+        if (q && hdist(q, p) <= F.TORNADO_R && T - (tn.hitAt[pid] || 0) > 450 && !protectedFrom(pl, "item")) {
           tn.hitAt[pid] = T;
-          let dx = q[0] - p[0], dz = q[2] - p[2];
-          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
-          A.quiet("applyImpulse", pid, -dz * 7 + dx * 3, 9, dx * 7 + dz * 3); // 回転しながら上へ
+          const r = randDir(); // ランダムな方向へ吹き飛ばす
+          A.quiet("applyImpulse", pid, r[0] * 10, 10, r[1] * 10);
           if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "竜巻に巻き込まれた！");
         }
         const b = pl.ball;
         if (!pl.holed && hdist(b.pos, p) <= F.TORNADO_R && T - (tn.ballAt[pid] || 0) > 900) {
           tn.ballAt[pid] = T;
-          let dx = b.pos[0] - p[0], dz = b.pos[2] - p[2];
-          const l = Math.sqrt(dx * dx + dz * dz) || 1; dx /= l; dz /= l;
-          pushBall(s, pl, [-dz * 6 + dx * 5, 10, dx * 6 + dz * 5]);
+          const r = randDir();
+          pushBall(s, pl, [r[0] * 8, 10, r[1] * 8]);
         }
       }
       return true;
     });
   }
 
-  // ---------------- 地雷 ----------------
+  // ---------------- 地雷（しゃがみ歩きで近づくと解除できる） ----------------
   function mineTick(s) {
     const t = st(s);
     const T = now();
     t.mines = t.mines.filter((m) => {
-      if (!MeshMgr.exists(m.mesh) && m.mesh !== null) return false;
-      if (m.mesh === null && T > m.expire) return false;
+      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) return false;
+      if (T > m.expire) { MeshMgr.destroy(m.mesh); return false; }
       if (T < m.armAt) return true;
-      for (const pid of s.order) {
-        if (pid === m.owner) continue;
+      for (const pid of enemies(s, m.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
-        if (!q || immune(pl)) continue;
-        if (hdist(q, m.pos) <= F.MINE_R && Math.abs(q[1] - m.pos[1]) < 1.8) {
+        if (!q || Math.abs(q[1] - m.pos[1]) > 1.8) continue;
+        const d = hdist(q, m.pos);
+        if (d <= F.MINE_DISARM_R && A.quiet("isPlayerCrouching", pid) === true) {
           MeshMgr.destroy(m.mesh);
-          Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
-          A.quiet("setVelocity", pid, U.rand(-2, 2), 26, U.rand(-2, 2));
-          A.quiet("shakePlayerCamera", pid, 0.6, 500);
-          if (pl.shot.state !== "idle") Core.cancelShot(s, pl, "地雷を踏んだ！");
-          UI.big(pid, "💥 地雷！", 1200, "#ff6644");
-          blastBalls(s, m.pos, 2.5, 8, m.owner);
+          Fx.burst([m.pos[0], m.pos[1] + 0.3, m.pos[2]], [200, 200, 200], 15, 2);
+          UI.big(pid, "🔧 地雷を解除した！", 1200, "#aaffaa");
           return false;
         }
+        if (d > F.MINE_R || ghost(pl)) continue;
+        MeshMgr.destroy(m.mesh);
+        Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
+        if (!protectedFrom(pl, "item")) {
+          A.quiet("setVelocity", pid, U.rand(-2, 2), 24, U.rand(-2, 2));
+          A.quiet("shakePlayerCamera", pid, 0.6, 500);
+          stun(s, pl, F.STUN_MINE_MS, m.owner, "item");
+          UI.big(pid, "💥 地雷！", 1200, "#ff6644");
+        } else blockedFx(s, pl, protectedFrom(pl, "item"));
+        blastBalls(s, m.pos, 2.5, 8, m.owner);
+        return false;
       }
       return true;
     });
   }
 
-  // ---------------- 軌道レーザー ----------------
+  // ---------------- 軌道レーザー（指定地点へ上空から爆撃） ----------------
   function laserTick(s) {
     const t = st(s);
     const T = now();
     t.lasers = t.lasers.filter((lz) => {
-      const tgt = s.P[lz.target];
-      if (tgt && T < lz.at - 400) { // 着弾 0.4 秒前まで標的を追尾
-        const q = posOf(lz.target);
-        if (q) { lz.pos = [q[0], q[1], q[2]]; MeshMgr.move(lz.warn, [q[0], meshY(q[1] + 15, 30), q[2]]); }
-      }
       if (T < lz.at) {
-        Fx.ring(lz.pos, [255, 60, 60], F.LASER_R);
+        if ((t.accFx | 0) % 2 === 0) Fx.ring(lz.pos, [255, 60, 60], F.LASER_R);
         return true;
       }
       MeshMgr.destroy(lz.warn);
       const p = lz.pos;
       MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 2, height: 40, depth: F.LASER_R * 2, diffuseColor: [1, 0.2, 0.9], emissiveColor: [1, 0.3, 1] },
-        [p[0], meshY(p[1] + 20, 40), p[2]], 550);
+        [p[0], meshY(p[1] + 20, 40), p[2]], 600);
       MeshMgr.createTemp(fxTag(s), "Box", { width: F.LASER_R * 0.8, height: 40.5, depth: F.LASER_R * 0.8, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] },
-        [p[0], meshY(p[1] + 20, 40.5), p[2]], 550);
+        [p[0], meshY(p[1] + 20, 40.5), p[2]], 600);
       Fx.burst([p[0], p[1] + 0.5, p[2]], [255, 80, 255], 70, 9);
       Fx.sound(null, CFG.SFX.laser, 1, 0.8, p, 70);
       Fx.sound(null, CFG.SFX.boom, 1, 0.7, p, 70);
-      for (const pid of s.order) {
-        if (pid === lz.owner) continue;
+      for (const pid of enemies(s, lz.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
         if (!q || hdist(q, p) > F.LASER_R + 0.6) continue;
-        if (stun(s, pl, F.STUN_LASER_MS)) knock(s, pl, p, 10, 12);
+        if (stun(s, pl, F.STUN_LASER_MS, lz.owner, "item")) knock(s, pl, p, 10, 12, "item");
       }
       blastBalls(s, [p[0], p[1], p[2]], F.LASER_R + 0.5, 12, lz.owner);
       return false;
@@ -452,9 +541,9 @@ const BItems = (() => {
     let speed = 1, jump = 8;
     if ((f.freezeUntil || 0) > T || (f.stunUntil || 0) > T) { speed = 0.02; jump = 0; }
     else {
-      if ((f.cartUntil || 0) > T) speed = F.CART_SPEED;
-      else if ((f.coffeeUntil || 0) > T) speed = F.COFFEE_SPEED;
-      if ((f.bootsUntil || 0) > T) jump = F.BOOTS_JUMP;
+      if ((f.cartUntil || 0) > T) speed = Math.max(speed, F.CART_SPEED);
+      if ((f.coffeeUntil || 0) > T) speed = Math.max(speed, F.COFFEE_SPEED);
+      if ((f.boostUntil || 0) > T) speed = Math.max(speed, B.CLUB_BOOST);
     }
     const key = speed + "/" + jump;
     if (!force && f.moveKey === key) return;
@@ -470,28 +559,98 @@ const BItems = (() => {
       const f = fxOf(pl);
       applyMove(pl, false);
       if (f.ghostOn && (f.ghostUntil || 0) <= T) { f.ghostOn = false; A.quiet("setPlayerOpacity", pid, 1); UI.flying(pid, "ゴーストマントが切れた"); }
-      // カート：メッシュを追従させ、近くの敵に体当たり
+      // カート：メッシュを追従させ、近くの敵に体当たり（スタン）
       if ((f.cartUntil || 0) > T) {
         const p = posOf(pid);
         if (p) {
           if (MeshMgr.exists(f.cartMesh)) MeshMgr.move(f.cartMesh, [p[0], meshY(p[1] + 0.35, 0.7), p[2]]);
-          for (const qid of s.order) {
-            if (qid === pid) continue;
+          for (const qid of enemies(s, pid)) {
             const q = posOf(qid);
             const key = pid + ">" + qid;
-            if (q && hdist(p, q) < 1.7 && Math.abs(p[1] - q[1]) < 1.5 && T - (t.ramCd[key] || 0) > 900) {
+            if (q && hdist(p, q) < 1.8 && Math.abs(p[1] - q[1]) < 1.5 && T - (t.ramCd[key] || 0) > 900) {
               t.ramCd[key] = T;
-              if (knock(s, s.P[qid], p, 16, 8)) { Fx.burst([q[0], q[1] + 1, q[2]], [255, 255, 255], 20, 5); Fx.sound(null, CFG.SFX.land, 1, 0.6, q, 30); }
+              const v = s.P[qid];
+              if (protectedFrom(v, "melee")) continue;
+              stun(s, v, F.STUN_CART_MS, pid, "melee");
+              if (knock(s, v, p, 16, 8, "melee")) { Fx.burst([q[0], q[1] + 1, q[2]], [255, 255, 255], 20, 5); Fx.sound(null, CFG.SFX.land, 1, 0.6, q, 30); }
             }
           }
         }
       } else if (f.cartMesh !== undefined && f.cartMesh !== null) { MeshMgr.destroy(f.cartMesh); f.cartMesh = null; }
+      // ダイブ中：ぶつかった敵からアイテムを奪う
+      if (diving(pl) && !f.stoleThisDive) {
+        const p = posOf(pid);
+        if (p) for (const qid of enemies(s, pid)) {
+          const q = posOf(qid);
+          if (!q || dist3(p, q) > 1.7) continue;
+          f.stoleThisDive = true;
+          steal(s, pl, s.P[qid]);
+          break;
+        }
+      }
       if ((t.accFx | 0) === 0) {
-        const p = (stunned(pl) || (f.coffeeUntil || 0) > T || immune(pl)) ? posOf(pid) : null;
+        const p = (stunned(pl) || (f.coffeeUntil || 0) > T || ghost(pl) || shielded(pl) || (f.boostUntil || 0) > T) ? posOf(pid) : null;
         if (p && stunned(pl)) Fx.ring([p[0], p[1] + 1.8, p[2]], [255, 240, 80], 0.5);
-        if (p && (f.coffeeUntil || 0) > T && !stunned(pl)) Fx.dot([p[0], p[1] + 0.2, p[2]], [150, 90, 40], 0.5);
+        if (p && shielded(pl)) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.3);
+        if (p && ((f.coffeeUntil || 0) > T || (f.boostUntil || 0) > T) && !stunned(pl)) Fx.dot([p[0], p[1] + 0.2, p[2]], [255, 200, 80], 0.5);
       }
     }
+  }
+
+  function steal(s, pl, victim) {
+    if (protectedFrom(victim, "melee")) { blockedFx(s, victim, protectedFrom(victim, "melee")); return false; }
+    const ks = [];
+    for (let k = 0; k < NSLOT; k++) if (victim.items[k]) ks.push(k);
+    const free = freeSlot(pl);
+    if (!ks.length || free < 0) { knock(s, victim, posOf(pl.pid) || victim.ball.pos, 7, 4, "melee"); return false; }
+    const k = ks[U.randInt(0, ks.length - 1)];
+    const id = victim.items[k], uses = (victim.itemUses && victim.itemUses[k]) || 1;
+    victim.items[k] = null; setSlotItem(victim, k);
+    pl.items[free] = id; if (!pl.itemUses) pl.itemUses = []; pl.itemUses[free] = uses; setSlotItem(pl, free);
+    UI.big(pl.pid, "🤸 ダイブで " + DEF[id].name + " を奪った！", 1400, "#d28cff");
+    UI.big(victim.pid, "🤸 " + pl.name + " に " + DEF[id].name + " を奪われた！", 1400, "#ff8888");
+    return true;
+  }
+
+  // ---------------- アクション：ダイブ（V キー） ----------------
+  function dive(s, pl) {
+    if (s.phase !== "play" || pl.holed) return false;
+    const f = fxOf(pl), T = now();
+    if (frozen(pl) || stunned(pl)) { UI.flyingThrottled(pl.pid, "今はダイブできない！"); return false; }
+    if ((f.diveCdUntil || 0) > T) { UI.flyingThrottled(pl.pid, "ダイブはあと " + Math.ceil((f.diveCdUntil - T) / 1000) + " 秒"); return false; }
+    const e = eyeAndDir(pl.pid);
+    const h = heading(e.dir);
+    if (pl.shot.state !== "idle") Core.cancelShot(s, pl);
+    A.quiet("setVelocity", pl.pid, h[0] * B.DIVE_SPEED, B.DIVE_UP, h[1] * B.DIVE_SPEED);
+    f.diveUntil = T + B.DIVE_IFRAME_MS;
+    f.diveCdUntil = T + B.DIVE_CD_MS;
+    f.stoleThisDive = false;
+    Fx.particles({ texture: "pixel_puff_6", pos1: [e.pos[0] - 0.3, e.pos[1], e.pos[2] - 0.3], pos2: [e.pos[0] + 0.3, e.pos[1] + 0.5, e.pos[2] + 0.3],
+      life0: 0.3, life1: 0.6, pow0: 0.5, pow1: 1.5, size0: 0.3, size1: 0.5, gravity: [0, 1, 0], count: 10,
+      colors: [{ timeFraction: 0, minColor: [230, 230, 230, 0.8], maxColor: [255, 255, 255, 0.8] }] });
+    UI.flying(pl.pid, "ダイブ！", 600);
+    return true;
+  }
+
+  // ---------------- アクション：クラブ殴り（相手をスタン＋自分にスピードブースト） ----------------
+  function clubHit(s, att, vic) {
+    if (s.phase !== "play" || !att || !vic || att === vic) return false;
+    const f = fxOf(att), T = now();
+    if ((f.clubCdUntil || 0) > T || frozen(att) || stunned(att)) return false;
+    f.clubCdUntil = T + B.CLUB_CD_MS;
+    const pr = protectedFrom(vic, "melee");
+    if (pr) { blockedFx(s, vic, pr); return false; }
+    const ap = posOf(att.pid) || att.ball.pos;
+    stun(s, vic, B.CLUB_STUN_MS, att.pid, "melee");
+    knock(s, vic, ap, 8, 5, "melee");
+    f.boostUntil = T + B.CLUB_BOOST_MS;
+    applyMove(att, true);
+    const q = posOf(vic.pid);
+    if (q) Fx.burst([q[0], q[1] + 1.2, q[2]], [255, 230, 120], 18, 4);
+    Fx.sound(null, CFG.SFX.shot, 1, 0.7, q || ap, 40);
+    UI.big(att.pid, "💥 クラブヒット！ スピード UP", 1100, "#ffd84a");
+    UI.big(vic.pid, "💫 " + att.name + " に殴られた！", 1200, "#ffee66");
+    return true;
   }
 
   // ---------------- tick ----------------
@@ -520,14 +679,14 @@ const BItems = (() => {
     for (let k = -1; k <= 1; k++) {
       const x = Math.floor(cx + fz * k), z = Math.floor(cz - fx * k);
       const i = s.course.idx(x + 0.5, z + 0.5);
-      const y0 = Math.floor(i >= 0 ? s.course.standY(x + 0.5, z + 0.5) : p[1]);
+      const y0 = Math.floor(i >= 0 ? s.course.standY(x + 0.5, z + 0.5, p[1]) : p[1]);
       for (let y = y0; y < y0 + 3; y++) {
         const b = A.quiet("getBlock", x, y, z);
         if (b !== "Air") continue;
         A.call("setBlock", x, y, z, blk);
         placed.push([x, y, z]);
       }
-      if (i >= 0) { s.course.setDyn(i, y0 + 3); cells.push(i); }
+      if (i >= 0 && !s.course.hasDeck(i)) { s.course.setDyn(i, y0 + 3); cells.push(i); }
     }
     if (!placed.length) return false;
     st(s).walls.push({ placed, cells, until: now() + F.WALL_MS, blk });
@@ -549,37 +708,61 @@ const BItems = (() => {
     t.walls = [];
   }
 
-  // ---------------- 全 15 種の効果 ----------------
+  // ヒットスキャン（ピストル・エレファントガン）
+  function hitscan(s, pl, range, maxDeg) {
+    const e = eyeAndDir(pl.pid);
+    const tgt = aimedEnemy(s, pl, maxDeg, range);
+    if (!tgt) {
+      Fx.line(e.eye, [e.eye[0] + e.dir[0] * 20, e.eye[1] + e.dir[1] * 20, e.eye[2] + e.dir[2] * 20], [255, 255, 150], 12);
+      return { e, tgt: null };
+    }
+    const q = posOf(tgt.pid);
+    Fx.line(e.eye, [q[0], q[1] + 1.2, q[2]], [255, 255, 150], 14);
+    return { e, tgt, q };
+  }
+
+  // ---------------- 全 17 種の効果 ----------------
   const USE = {
-    // 1. ロケットランチャー：向いた方向へ直進、敵 or 地面に当たると爆発
+    // 1. ロケットランチャー：照準の近く（いなければ最寄り）の敵をロックオンして追尾ミサイル
     rocket(s, pl) {
-      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.45, F.ROCKET_RANGE);
+      const tgt = aimedEnemy(s, pl, F.ROCKET_LOCK_DEG, F.ROCKET_RANGE) || nearestEnemy(s, pl, 50);
+      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.4, F.ROCKET_RANGE, tgt ? tgt.pid : null);
       Fx.sound(null, CFG.SFX.boom, 0.5, 1.6, posOf(pl.pid) || undefined, 40);
+      if (tgt) { UI.flying(pl.pid, "🎯 " + tgt.name + " をロックオン！"); UI.big(tgt.pid, "⚠ ロケットに狙われている！ ダイブで避けろ！", 1500, "#ff5544"); }
     },
-    // 2. エアホーン：周囲の敵のショットを妨害（一定時間打てない）＋ノックバック
+    // 2. エアホーン：構えている敵はパワー暴走で打ちすぎ。構えていない敵は集中を乱す
     airhorn(s, pl) {
       const p = posOf(pl.pid);
       Fx.ring(p, [255, 255, 255], 2); Fx.ring(p, [255, 220, 120], F.AIRHORN_R * 0.6); Fx.ring(p, [255, 180, 80], F.AIRHORN_R);
       Fx.sound(null, CFG.SFX.horn, 1, 1, p, 60);
-      for (const pid of s.order) {
-        if (pid === pl.pid) continue;
+      for (const pid of enemies(s, pl.pid)) {
         const q = posOf(pid);
         const o = s.P[pid];
-        if (!q || dist3(p, q) > F.AIRHORN_R || immune(o)) continue;
-        fxOf(o).jamUntil = now() + F.JAM_MS;
-        knock(s, o, p, 11, 5);
-        UI.big(pid, "📯 エアホーン！ 集中できない…", 1300, "#ffcc66");
+        if (!q || dist3(p, q) > F.AIRHORN_R) continue;
+        const pr = protectedFrom(o, "item");
+        if (pr) { blockedFx(s, o, pr); continue; }
+        if (!o.ball.moving && !o.holed && (o.shot.state === "aim" || o.shot.state === "power")) {
+          Core.forceFire(s, o, F.AIRHORN_OVERSHOOT);
+          UI.flying(pl.pid, o.name + " のパワーを暴走させた！");
+        } else {
+          fxOf(o).jamUntil = now() + F.JAM_MS;
+          knock(s, o, p, 9, 4, "item");
+          UI.big(pid, "📯 エアホーン！ 集中できない…", 1300, "#ffcc66");
+        }
       }
     },
-    // 3. 地雷：足元に設置。起動後に踏んだ敵を空へ打ち上げる
+    // 3. 地雷：足元に設置（同時に最大 3 個。3 回使える）
     mine(s, pl) {
       const p = posOf(pl.pid);
+      const t = st(s);
+      const mine = t.mines.filter((m) => m.owner === pl.pid);
+      if (mine.length >= F.MINE_MAX) { const old = mine[0]; MeshMgr.destroy(old.mesh); t.mines = t.mines.filter((m) => m !== old); }
       const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.14, depth: 0.7, diffuseColor: [0.6, 0.1, 0.1], emissiveColor: [0.5, 0.05, 0.05] },
         [p[0], meshY(p[1] + 0.08, 0.14), p[2]], F.MINE_TTL_MS);
-      st(s).mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
+      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
       UI.flying(pl.pid, "地雷を設置（" + (F.MINE_ARM_MS / 1000) + " 秒後に起動）");
     },
-    // 4. ゴルフカート：高速移動＋体当たりで吹き飛ばし
+    // 4. ゴルフカート：超高速の突進。体当たりで敵をスタン
     cart(s, pl) {
       const f = fxOf(pl);
       f.cartUntil = now() + F.CART_MS;
@@ -588,75 +771,108 @@ const BItems = (() => {
       f.cartMesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 0.7, depth: 1.8, diffuseColor: [1, 1, 1], emissiveColor: [0.3, 0.6, 0.3] },
         [p[0], meshY(p[1] + 0.35, 0.7), p[2]], F.CART_MS);
       applyMove(pl, true);
-      UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりで吹き飛ばせ", 1500, "#aaffaa");
+      UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりでスタンさせろ", 1500, "#aaffaa");
     },
-    // 5. 軌道レーザー：狙った敵（いなければ先頭）の頭上から極太レーザー
+    // 5. 軌道レーザー：見ている地点（ブロック）に上空から極太レーザー。地点が無ければ狙った敵 → 1 位
     laser(s, pl) {
-      const tgt = aimedEnemy(s, pl, 14, 140) || leaderOtherThan(s, pl.pid, false);
-      if (!tgt) { UI.flying(pl.pid, "標的がいない…"); return false; }
-      const q = posOf(tgt.pid) || tgt.ball.pos;
-      const warn = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.25, height: 30, depth: 0.25, diffuseColor: [1, 0.1, 0.1], emissiveColor: [1, 0, 0] },
+      let q = null;
+      const ti = A.quiet("getPlayerTargetInfo", pl.pid);
+      const me = posOf(pl.pid) || pl.ball.pos;
+      if (ti && ti.position && s.course.idx(ti.position[0] + 0.5, ti.position[2] + 0.5) >= 0 && hdist(ti.position, me) <= F.LASER_RANGE) {
+        q = [ti.position[0] + 0.5, ti.position[1] + 1, ti.position[2] + 0.5];
+      }
+      if (!q) {
+        const tgt = aimedEnemy(s, pl, 14, F.LASER_RANGE) || leaderOtherThan(s, pl.pid, false);
+        if (!tgt) { UI.flying(pl.pid, "標的がいない…"); return false; }
+        q = posOf(tgt.pid) || tgt.ball.pos.slice();
+      }
+      const warn = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.3, height: 30, depth: 0.3, diffuseColor: [1, 0.1, 0.1], emissiveColor: [1, 0, 0] },
         [q[0], meshY(q[1] + 15, 30), q[2]], F.LASER_WARN_MS + 800);
-      st(s).lasers.push({ owner: pl.pid, target: tgt.pid, pos: q.slice(), at: now() + F.LASER_WARN_MS, warn });
-      UI.big(tgt.pid, "⚠ 軌道レーザーに狙われている！ 逃げろ！", F.LASER_WARN_MS, "#ff4444");
-      UI.flying(pl.pid, tgt.name + " を軌道レーザーで狙った！");
+      st(s).lasers.push({ owner: pl.pid, pos: q.slice(), at: now() + F.LASER_WARN_MS, warn });
+      for (const pid of enemies(s, pl.pid)) {
+        const o = posOf(pid);
+        if (o && hdist(o, q) < F.LASER_R + 8) UI.big(pid, "⚠ 軌道レーザーが降ってくる！ 赤い輪から逃げろ！", F.LASER_WARN_MS, "#ff4444");
+      }
+      UI.flying(pl.pid, "軌道レーザー照射！");
       Fx.sound(null, CFG.SFX.laser, 0.8, 1.4, q, 60);
     },
-    // 6. スプリングブーツ：ハイジャンプ
-    boots(s, pl) { fxOf(pl).bootsUntil = now() + F.BOOTS_MS; applyMove(pl, true); UI.big(pl.pid, "🦘 スーパージャンプ！", 1200, "#aaffaa"); },
-    // 7. 決闘ピストル：照準先の敵をスタン＋ノックバック（遠距離）
-    pistol(s, pl) {
-      const e = eyeAndDir(pl.pid);
-      const tgt = aimedEnemy(s, pl, 9, F.PISTOL_RANGE);
-      Fx.sound(null, CFG.SFX.shot, 1, 1.8, e.pos, 60);
-      if (!tgt) {
-        Fx.line(e.eye, [e.eye[0] + e.dir[0] * 20, e.eye[1] + e.dir[1] * 20, e.eye[2] + e.dir[2] * 20], [255, 255, 150], 12);
-        UI.flying(pl.pid, "外れた！（敵に照準を合わせて撃とう）");
-        return;
-      }
-      const q = posOf(tgt.pid);
-      Fx.line(e.eye, [q[0], q[1] + 1.2, q[2]], [255, 255, 150], 14);
-      if (stun(s, tgt, F.STUN_PISTOL_MS)) { knock(s, tgt, e.pos, 14, 6); Fx.burst([q[0], q[1] + 1.2, q[2]], [255, 255, 120], 20, 4); UI.flying(pl.pid, "命中！ " + tgt.name + " をスタン"); }
-      else UI.flying(pl.pid, tgt.name + " には効かない（ゴースト中）");
+    // 6. スプリングブーツ：前方へ大ジャンプ
+    boots(s, pl) {
+      const e = eyeAndDir(pl.pid); const h = heading(e.dir);
+      A.quiet("setVelocity", pl.pid, h[0] * F.BOOTS_H, F.BOOTS_V, h[1] * F.BOOTS_H);
+      Fx.burst([e.pos[0], e.pos[1] + 0.2, e.pos[2]], [160, 255, 160], 18, 3);
+      UI.big(pl.pid, "🦘 スプリングジャンプ！", 1000, "#aaffaa");
     },
-    // 8. コーヒー：移動速度＆パワー溜め速度 UP
+    // 7. 決闘ピストル：単発の高速弾。照準先の敵をスタン
+    pistol(s, pl) {
+      const r = hitscan(s, pl, F.PISTOL_RANGE, 8);
+      Fx.sound(null, CFG.SFX.shot, 1, 1.8, r.e.pos, 60);
+      if (!r.tgt) { UI.flying(pl.pid, "外れた！（敵に照準を合わせて撃とう）"); return; }
+      if (stun(s, r.tgt, F.STUN_PISTOL_MS, pl.pid, "item")) { knock(s, r.tgt, r.e.pos, 12, 5, "item"); Fx.burst([r.q[0], r.q[1] + 1.2, r.q[2]], [255, 255, 120], 20, 4); UI.flying(pl.pid, "命中！ " + r.tgt.name + " をスタン"); }
+      else UI.flying(pl.pid, r.tgt.name + " に防がれた");
+    },
+    // 8. コーヒー：10 秒間 移動速度＆パワー溜め速度 UP
     coffee(s, pl) { fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true); UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88"); },
-    // 9. フリーズボム：投げて着弾範囲の敵を凍らせる
+    // 9. エレファントガン（2 発）：強烈な一撃＋自分に大反動。下を向いて撃つと前方へ吹っ飛ぶ
+    egun(s, pl) {
+      const r = hitscan(s, pl, F.EGUN_RANGE, 10);
+      Fx.sound(null, CFG.SFX.boom, 1, 1.3, r.e.pos, 70);
+      A.quiet("shakePlayerCamera", pl.pid, 0.6, 350);
+      const h = heading(r.e.dir);
+      if (r.e.dir[1] < -0.55) {
+        // 下向き発射 → 反動で前方へ大ジャンプ（高速移動テクニック）
+        A.quiet("setVelocity", pl.pid, h[0] * F.EGUN_LEAP_H, F.EGUN_LEAP_V, h[1] * F.EGUN_LEAP_H);
+        Fx.burst([r.e.pos[0], r.e.pos[1], r.e.pos[2]], [255, 200, 120], 25, 5);
+        UI.flying(pl.pid, "反動ジャンプ！", 700);
+      } else {
+        A.quiet("setVelocity", pl.pid, -r.e.dir[0] * F.EGUN_RECOIL, 4 - r.e.dir[1] * F.EGUN_RECOIL * 0.5, -r.e.dir[2] * F.EGUN_RECOIL);
+      }
+      if (r.tgt) {
+        if (stun(s, r.tgt, F.STUN_EGUN_MS, pl.pid, "item")) { knock(s, r.tgt, r.e.pos, 20, 9, "item"); Fx.burst([r.q[0], r.q[1] + 1.2, r.q[2]], [255, 160, 80], 30, 6); UI.flying(pl.pid, "命中！ " + r.tgt.name + " を吹き飛ばした"); }
+        else UI.flying(pl.pid, r.tgt.name + " に防がれた");
+      }
+    },
+    // 10. 電磁シールド：飛び道具・アイテム攻撃を完全ブロック
+    shield(s, pl) {
+      fxOf(pl).shieldUntil = now() + F.SHIELD_MS;
+      const p = posOf(pl.pid);
+      if (p) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.4);
+      UI.big(pl.pid, "🛡 電磁シールド展開（" + (F.SHIELD_MS / 1000) + " 秒）", 1400, "#88ccff");
+    },
+    // 11. フリーズボム：投げて着弾範囲の敵を氷漬け
     freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.4, 80); },
-    // 10. ロケットドライバー：次の 1 打が超飛距離＋着弾爆発
+    // 12. ロケットドライバー：次の 1 打が超飛距離＋着弾地点で爆発
     rdriver(s, pl) { fxOf(pl).rdriver = true; UI.big(pl.pid, "🚀 次のショットが超強化！", 1500, "#ffaa44"); },
-    // 11. トルネードボム：着弾地点に竜巻。敵とボールを巻き上げる
+    // 13. トルネードボム：着弾地点に竜巻。敵とボールをランダムな方向へ吹き飛ばす
     tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.4, 80); },
-    // 12. カップマグネット：10 秒間、カップ 3 ブロック以内のボールを吸い込む
+    // 14. カップマグネット：10 秒間、カップ 3 ブロック以内の自分のボールを吸い込む
     magnet(s, pl) {
       fxOf(pl).magnetUntil = now() + F.MAGNET_MS;
       Fx.ring(s.course.cupPos(), [255, 80, 80], F.MAGNET_R);
       UI.big(pl.pid, "🧲 カップマグネット ON（" + (F.MAGNET_MS / 1000) + " 秒）", 1500, "#ff8888");
     },
-    // 13. バリアウォール：背後に 3×3 の壁を一時的に出す
+    // 15. バリアウォール：背後に 3×3 の壁を一時的に出す
     wall(s, pl) {
       if (!placeWall(s, pl)) { UI.flying(pl.pid, "ここには壁を置けない"); return false; }
       UI.flying(pl.pid, "背後にバリアウォール！（" + (F.WALL_MS / 1000) + " 秒）");
     },
-    // 14. スワップオーブ：1 位のプレイヤーと位置（ボールごと）を入れ替える
+    // 16. スワップオーブ：1 位のプレイヤーと立ち位置を入れ替える（ボールはそのまま）
     swap(s, pl) {
       const tgt = leaderOtherThan(s, pl.pid, true);
       if (!tgt || pl.holed) { UI.flying(pl.pid, "入れ替える相手がいない"); return false; }
       const r = MODES.battle.ranking(s);
       if (r.indexOf(pl.pid) < r.indexOf(tgt.pid)) { UI.flying(pl.pid, "あなたがトップです！（使用せず保持）"); return false; }
-      if (immune(tgt)) { UI.flying(pl.pid, tgt.name + " はゴースト中で入れ替えられない"); return false; }
+      const pr = protectedFrom(tgt, "item");
+      if (pr) { UI.flying(pl.pid, tgt.name + " は" + pr + "中で入れ替えられない"); return false; }
       const a = posOf(pl.pid), b = posOf(tgt.pid);
+      if (!a || !b) return false;
       Core.cancelShot(s, tgt, "スワップされた！");
-      const tb = pl.ball; pl.ball = tgt.ball; tgt.ball = tb;
-      const tl = pl.lastShotPos; pl.lastShotPos = tgt.lastShotPos; tgt.lastShotPos = tl;
-      Core.syncBallMesh(s, pl); Core.syncBallMesh(s, tgt);
-      if (a && b) { A.call("setPosition", pl.pid, b[0], b[1], b[2]); A.call("setPosition", tgt.pid, a[0], a[1], a[2]); }
-      for (const q of [a, b]) if (q) Fx.burst([q[0], q[1] + 1, q[2]], [190, 80, 255], 40, 5);
-      MODES.battle.onBallMoved(s, pl); MODES.battle.onBallMoved(s, tgt);
+      A.call("setPosition", pl.pid, b[0], b[1], b[2]); A.call("setPosition", tgt.pid, a[0], a[1], a[2]);
+      for (const q of [a, b]) Fx.burst([q[0], q[1] + 1, q[2]], [190, 80, 255], 40, 5);
       UI.big(pl.pid, "🔄 " + tgt.name + " と入れ替わった！", 1500, "#cc88ff");
-      UI.big(tgt.pid, "🔄 " + pl.name + " にスワップされた！", 1500, "#cc88ff");
+      UI.big(tgt.pid, "🔄 " + pl.name + " と位置を入れ替えられた！", 1500, "#cc88ff");
     },
-    // 15. ゴーストマント：透明化＋全妨害無効
+    // 17. ゴーストマント：透明化＋全妨害無効
     ghost(s, pl) {
       const f = fxOf(pl);
       f.ghostUntil = now() + F.GHOST_MS; f.ghostOn = true;
@@ -682,7 +898,7 @@ const BItems = (() => {
   function onLand(s, pl) {
     if (!pl.lastShot || pl.lastShot.special !== "rdriver" || pl.ball.blasted) return;
     pl.lastShot.special = null;
-    explodeAt(s, pl.ball.pos.slice(), F.BLAST_R + 1, pl.pid, 12);
+    explodeAt(s, pl.ball.pos.slice(), F.BLAST_R + 1, pl.pid, 12, F.STUN_RDRIVER_MS);
   }
   function magnet(s, pl) { return (fxOf(pl).magnetUntil || 0) > now(); }
 
@@ -691,18 +907,25 @@ const BItems = (() => {
     const T = now();
     const f = fxOf(pl);
     const items = pl.items || [];
-    for (let k = 0; k < 4; k++) out.push([(CFG.BATTLE.ITEM_SLOTS[k] + 1) + ". ", items[k] ? "★" + DEF[items[k]].name : "―", items[k] ? "#ffd84a" : "#666666"]);
+    for (let k = 0; k < NSLOT; k++) {
+      const id = items[k];
+      const uses = id && DEF[id].uses ? "（" + ((pl.itemUses && pl.itemUses[k]) || 1) + "）" : "";
+      out.push([(B.ITEM_SLOTS[k] + 1) + ". ", id ? "★" + DEF[id].name.replace(/×\d+$/, "") + uses : "―", id ? "#d28cff" : "#666666"]);
+    }
     const eff = [];
     const add = (until, label) => { if ((until || 0) > T) eff.push(label + Math.ceil((until - T) / 1000) + "s"); };
-    add(f.cartUntil, "🚗"); add(f.bootsUntil, "🦘"); add(f.coffeeUntil, "☕"); add(f.magnetUntil, "🧲"); add(f.ghostUntil, "👻");
+    add(f.cartUntil, "🚗"); add(f.coffeeUntil, "☕"); add(f.boostUntil, "⚡"); add(f.magnetUntil, "🧲"); add(f.ghostUntil, "👻"); add(f.shieldUntil, "🛡");
     add(f.freezeUntil, "❄"); add(f.stunUntil, "💫"); add(f.jamUntil, "📯");
     if (f.rdriver) eff.push("🚀次打");
     if (eff.length) out.push(["効果 ", eff.join(" "), "#aaffff"]);
+    const dcd = (f.diveCdUntil || 0) - T;
+    out.push(["ダイブ ", dcd > 0 ? "あと " + Math.ceil(dcd / 1000) + "s" : "OK（V）", dcd > 0 ? "#888888" : "#aaffaa"]);
     return out;
   }
 
   return {
-    initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, onSelectSlot, blocked,
-    gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, draw, DEF, USE,
+    initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, useSlot, onSelectSlot, blocked,
+    gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, discard, draw, count, freeSlot, dive, clubHit, stun,
+    protectedFrom, DEF, USE, NSLOT,
   };
 })();

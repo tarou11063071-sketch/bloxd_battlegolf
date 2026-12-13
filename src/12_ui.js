@@ -66,9 +66,10 @@ const UI = (() => {
       const sh = pl.shot;
       const carry = sh.pred ? U.yards(U.hyp2(sh.pred.carry[0] - pl.ball.pos[0], sh.pred.carry[2] - pl.ball.pos[2])) : 0;
       const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
-      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠" + s.course.hazardName() : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
-      setLower(pid, [st("① 方向指定  " + sh.club.name + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
-        st("   ←/→ で調整・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id);
+      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠ハザード" : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
+      const tj = sh.club.putter ? "" : "［" + Core.trajOf(pl).name + "］";
+      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
+        st("   ←/→ で調整・T で弾道・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj);
       return;
     }
     const ok = s.rules.canShoot(s, pl);
@@ -146,7 +147,7 @@ const UI = (() => {
     out.push(st(hole.name + "\n", "#bbbbbb"));
     if (s.mode === "battle" && s.phase === "play" && s.data.deadline) {
       const sec = Math.max(0, Math.ceil((s.data.deadline - U.nowMs()) / 1000));
-      out.push(st("⏱ 残り " + Math.floor(sec / 60) + ":" + U.pad(sec % 60, 2) + "\n", sec <= 10 ? "#ff6644" : "#ffcc66"));
+      out.push(st((s.data.overtime ? "⏰ OVERTIME " : "⏱ 残り ") + Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60) + "\n", sec <= 10 || s.data.overtime ? "#ff6644" : "#ffcc66"));
     }
     out.push(SEP());
     if (pl && s.course) {
@@ -166,6 +167,11 @@ const UI = (() => {
         const club = Core.clubBySlot(Core.currentSlot(pid));
         if (club) line(out, "クラブ ", club.name + "（最大 " + U.yards(BallPhysics.estimate(club, 1).total) + "y）", "#ffff88");
         else line(out, "クラブ ", "1〜4 番で選択", "#ff9999");
+        if (!club || !club.putter) line(out, "弾道   ", Core.trajOf(pl).name + "（T で切替）", "#cceeff");
+        if (s.mode === "battle" && s.data.cps && s.data.cps.length) {
+          let n = 0; for (const k in (pl.cpPassed || {})) n++;
+          line(out, "CP     ", n + "/" + s.data.cps.length + (pl.cpLast >= 0 ? "（復帰: CP" + (pl.cpLast + 1) + "）" : ""), "#88ff99");
+        }
       }
       if (s.mode === "battle") {
         out.push(SEP());
@@ -224,7 +230,7 @@ const UI = (() => {
       out.push(st("白いパッド / !home でホームへ\n", "#aaaaaa"));
     }
     out.push(SEP());
-    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\n", "#dddddd"));
+    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\nT: 弾道切替  V: ダイブ（バトル）\n", "#dddddd"));
     out.push(st("コイン " + Coins.get(pid) + "\n", "#ffd84a"));
     return out;
   }
@@ -241,7 +247,12 @@ const UI = (() => {
       "   ③ もう一度押す → ショット！ 上昇中の金色ゾーンで止めるとナイスショット",
       "・X キーでショットをキャンセル。ラフ=飛距離減 / バンカー=減速 / 池・OB=1 打罰",
       "・スコアアタック：R キー / 9 番（時計）/ !retry で即リトライ、!restart で最初から",
-      "・バトル：自分のボールまで走って打つ。光る箱でアイテム、6〜9 番を選んで右クリックで使用",
+      "・T キーで弾道切替（標準 / 高弾道＝障害物越え / 低弾道＝転がし）",
+      "・バトル：打順なしの乱戦。自分のボールまで走って打つ（2.5 ブロック以内）。紫のスーツケースでアイテム（最大 3 個・6〜8 番を選んで右クリック、Q で捨てる）",
+      "   クラブで相手を殴るとスタン＋自分がスピード UP / V でダイブ（飛び道具を避ける・ぶつかった相手のアイテムを奪う）",
+      "   赤いチェックポイントを通ると緑に。池・溶岩・奈落に落ちたら最後のチェックポイントから復帰",
+      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム。1 人なら CPU が相手",
+      "・地形：オレンジ＝ジャンプ台 / 水色＝氷床（よく滑る）/ ピンク＝バンパー（強く跳ね返る）/ 溶岩＝1 打罰",
       "・コマンド: !home !golf !score !battle !join !start !stage N !retry !restart !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");

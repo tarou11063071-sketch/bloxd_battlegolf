@@ -46,17 +46,35 @@ const Log = (() => {
   return { err, info };
 })();
 
+// ---------------------------------------------------------------------
+// 仮想プレイヤー（CPU ライバル）。id は "cpu:" で始まる文字列。
+// A.call / A.quiet の第 1 引数が仮想プレイヤーなら api を呼ばずに handler（Cpu モジュール）へ回す
+// → ゲームロジック側はプレイヤーと CPU を区別せずに getPosition / applyImpulse などを呼べる
+// ---------------------------------------------------------------------
+const Virt = (() => {
+  const ents = {};
+  let handler = null;
+  function has(id) { return typeof id === "string" && id.indexOf("cpu:") === 0 && !!ents[id]; }
+  function add(id) { ents[id] = true; }
+  function remove(id) { delete ents[id]; }
+  function setHandler(fn) { handler = fn; }
+  function handle(name, args) { return handler ? handler(name, args) : undefined; }
+  return { has, add, remove, setHandler, handle };
+})();
+
 // api.xxx を「存在すれば・例外を握りつぶして」呼ぶ
 const A = (() => {
   function has(name) {
     try { return typeof api !== "undefined" && typeof api[name] === "function"; } catch (e) { return false; }
   }
   function call(name, ...args) {
+    if (Virt.has(args[0])) { try { return Virt.handle(name, args); } catch (e) { Log.err("virt." + name, e); return undefined; } }
     if (!has(name)) return undefined;
     try { return api[name](...args); } catch (e) { Log.err("api." + name, e); return undefined; }
   }
   // 失敗を静かに無視する版（効果音など、無くても困らないもの）
   function quiet(name, ...args) {
+    if (Virt.has(args[0])) { try { return Virt.handle(name, args); } catch (e) { return undefined; } }
     if (!has(name)) return undefined;
     try { return api[name](...args); } catch (e) { return undefined; }
   }
