@@ -75,6 +75,8 @@ function createMockApi(opts) {
     },
     setBlockRect: (p1, p2, name) => {
       checkBlock(name);
+      const vol = (Math.abs(p1[0] - p2[0]) + 1) * (Math.abs(p1[1] - p2[1]) + 1) * (Math.abs(p1[2] - p2[2]) + 1);
+      if (vol > 360) throw new Error("ApiError: setBlockRect region contains " + vol + " blocks, but 360 is the max");
       for (let x = Math.min(p1[0], p2[0]); x <= Math.max(p1[0], p2[0]); x++)
         for (let y = Math.min(p1[1], p2[1]); y <= Math.max(p1[1], p2[1]); y++)
           for (let z = Math.min(p1[2], p2[2]); z <= Math.max(p1[2], p2[2]); z++) {

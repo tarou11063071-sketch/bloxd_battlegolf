@@ -1006,7 +1006,13 @@ function makeBuilder(arena) {
   let runs = {};
   function flushRun(r) {
     if (r.x0 === r.x1 && r.y1 === r.y2) api.setBlock(r.x0, r.y1, r.z, r.name);
-    else api.setBlockRect([r.x0, r.y1, r.z], [r.x1, r.y2, r.z], r.name);
+    else {
+      // setBlockRect は 1 回 360 ブロックまで（超えると ApiError）→ 分割
+      const MAX = CFG.RECT_MAX || 360, h = r.y2 - r.y1 + 1;
+      if (h > MAX) { for (let x = r.x0; x <= r.x1; x++) for (let y = r.y1; y <= r.y2; y += MAX) api.setBlockRect([x, y, r.z], [x, Math.min(r.y2, y + MAX - 1), r.z], r.name); return; }
+      const step = Math.max(1, Math.floor(MAX / h));
+      for (let x = r.x0; x <= r.x1; x += step) api.setBlockRect([x, r.y1, r.z], [Math.min(r.x1, x + step - 1), r.y2, r.z], r.name);
+    }
   }
   function addColumn(wx, wz) {
     for (const k in runs) { const r = runs[k]; if (r.z !== wz || r.x1 !== wx - 1) { flushRun(r); delete runs[k]; } }

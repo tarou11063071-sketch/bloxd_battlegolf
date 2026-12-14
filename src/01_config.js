@@ -50,6 +50,7 @@ const CFG = {
   STRIPES: true,           // フェアウェイ・グリーンに芝刈りの縞模様をつける（ブロック候補 fairway2 / green2）
 
   // ---- 生成エンジン -------------------------------------------------
+  RECT_MAX: 360,                 // setBlockRect 1 回の上限（実機の ApiError より）
   BUILD_BUDGET_PER_TICK: 30000,  // 1tick あたりに設置する最大ブロック数（setBlock は大量設置向けに最適化済み）
   BUILD_MS_PER_TICK: 22,         // 1tick あたりに生成へ使う最大時間（ms）。重いサーバーでも tick を止めない
   BUILD_BG_BUDGET_PER_TICK: 6000, // プレイ中に裏で景色を作る時の 1tick の量（プレイを重くしない）
