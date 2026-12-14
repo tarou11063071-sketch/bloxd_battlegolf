@@ -228,6 +228,10 @@ function createMockApi(opts) {
     api,
     console: { log: (...a) => { state.logs.push(a.join(" ")); if (!opts.quiet) console.log(...a); } },
     Math, Date, JSON, Object, Array, String, Number, Boolean, Error, Map, Set, Infinity, NaN, isNaN, parseInt, parseFloat,
+
+    // Bloxd のワールドコードのエンジンには型付き配列が無い（"Uint8Array is not available" で起動失敗する）→ モックでも使えなくする
+    Uint8Array: undefined, Uint8ClampedArray: undefined, Int8Array: undefined, Uint16Array: undefined, Int16Array: undefined,
+    Uint32Array: undefined, Int32Array: undefined, Float32Array: undefined, Float64Array: undefined, ArrayBuffer: undefined, DataView: undefined,
   };
 
   function addPlayer(id, name) {

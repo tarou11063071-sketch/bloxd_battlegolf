@@ -88,6 +88,7 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - バトルの妨害：`applyImpulse`（ノックバック）、`setVelocity`（地雷・凍結・ジャンプ台）、`setClientOptions {speedMultiplier, jumpAmount}`（カート・コーヒー・ブーツ・スタン・凍結）、`setPlayerOpacity`（ゴースト）。
 - スコアアタック記録：`getPlayerDbValue` / `setPlayerDbValue`（キー `sa_best_<holeId>` / `sa_best_total` / `sa_hio_<holeId>` / `sa_hio_total` / `sa_plays`）。
 - アイテムの見た目は**右クリックしても何も起きない素材アイテム**（`Siege Core` `Choir Bell` `Frost Shard` …）を使う。食べ物（食べて消える）・乗り物（設置される）・投擲物・武器・ブロックは使わない。
+- **型付き配列（`Uint8Array` `Float64Array` `ArrayBuffer` など）は Bloxd のエンジンに無い**（起動時に "is not available" で止まる）。普通の配列 `new Array(n).fill(0)` を使う。build.js が検出してエラーにし、モックでも undefined にしてある。
 - 見えない壁：`Invisible Solid`（公式リストで確認済み）。ホーム・各待機部屋の外周に高さ `CFG.WALL_HEIGHT`。
 - **人型・アニメーション**（MESH_ENTITY_DOCS.md / SKINS_AND_POSES.md / README の AnimationSchema）：
   - CPU：`attemptCreateMeshEntity("Person", {size, pose:"standing", textures:{head:"general"}})`（NPC スキンは head に指定）、`lockHeadToBody` で体ごと `setEntityRotation(eId, 0, yaw, 0)`。

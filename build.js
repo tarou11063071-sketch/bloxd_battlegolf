@@ -54,6 +54,12 @@ try {
   process.exit(1);
 }
 
+// Bloxd のエンジンに無いもの（使うと "… is not available" で起動しない）
+{
+  const banned = out.match(/\b(Uint8Array|Uint8ClampedArray|Int8Array|Uint16Array|Int16Array|Uint32Array|Int32Array|Float32Array|Float64Array|ArrayBuffer|DataView)\b/);
+  if (banned) { console.error("✘ " + banned[1] + " is not available in the Bloxd world code engine"); process.exit(1); }
+}
+
 // ---- 2) 起動チェック（モック api 上でトップレベル実行 → コールバックが定義されるか） ----
 const { createMockApi } = require("./test/mock_api.js");
 const mock = createMockApi({ quiet: true });

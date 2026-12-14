@@ -1438,7 +1438,7 @@ function makeBuilder(arena) {
   const RW = MW + 2 * M, RL = ML + 2 * M;
   // 列ごとの記録（ワールドに残っている非 Air の範囲）。known=false の列は中身不明（全掃除が必要）
   //   sig = 景色の列の中身（同じなら書き込みゼロ）
-  const rec = { known: new Uint8Array(RW * RL), lo: new Int16Array(RW * RL), hi: new Int16Array(RW * RL), top: new Int16Array(RW * RL), soil: new Array(RW * RL).fill(null), sig: new Array(RW * RL).fill(null) };
+  const rec = { known: new Array(RW * RL).fill(0), lo: new Array(RW * RL).fill(0), hi: new Array(RW * RL).fill(0), top: new Array(RW * RL).fill(0), soil: new Array(RW * RL).fill(null), sig: new Array(RW * RL).fill(null) };
   let lastExtent = [MW, ML]; // 起動直後は最大範囲が不明
 
   function floorY() { return BuilderStatic.floorY(); }
@@ -5667,8 +5667,8 @@ const CpuWalk = (() => {
   function graph(course) {
     if (course._walkG) return course._walkG;
     const g = course.grid, W = g.W, L = g.L, N = W * L;
-    const H = new Float32Array(2 * N).fill(NaN);
-    const cost = new Float32Array(2 * N).fill(1);
+    const H = new Array(2 * N).fill(NaN);
+    const cost = new Array(2 * N).fill(1);
     for (let i = 0; i < N; i++) {
       const sc = g.s[i];
       const hasDeck = g.deckH[i] !== NO_DECK;
@@ -5736,7 +5736,7 @@ const CpuWalk = (() => {
   function field(course, target, from) {
     const gr = graph(course);
     const W = gr.W, L = gr.L, N = gr.N;
-    const dist = new Float64Array(2 * N).fill(1e9);
+    const dist = new Array(2 * N).fill(1e9);
     const heap = [];
     const push = (d, i) => {
       heap.push([d, i]);

@@ -299,8 +299,8 @@ const CpuWalk = (() => {
   function graph(course) {
     if (course._walkG) return course._walkG;
     const g = course.grid, W = g.W, L = g.L, N = W * L;
-    const H = new Float32Array(2 * N).fill(NaN);
-    const cost = new Float32Array(2 * N).fill(1);
+    const H = new Array(2 * N).fill(NaN);
+    const cost = new Array(2 * N).fill(1);
     for (let i = 0; i < N; i++) {
       const sc = g.s[i];
       const hasDeck = g.deckH[i] !== NO_DECK;
@@ -368,7 +368,7 @@ const CpuWalk = (() => {
   function field(course, target, from) {
     const gr = graph(course);
     const W = gr.W, L = gr.L, N = gr.N;
-    const dist = new Float64Array(2 * N).fill(1e9);
+    const dist = new Array(2 * N).fill(1e9);
     const heap = [];
     const push = (d, i) => {
       heap.push([d, i]);
