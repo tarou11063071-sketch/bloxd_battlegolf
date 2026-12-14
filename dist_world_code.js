@@ -213,7 +213,7 @@ const CFG = {
   MAX_HOLE_L: 330,
   // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
   //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
-  SCENERY: { ON: true, MARGIN: 22 },
+  SCENERY: { ON: true, MARGIN: 14 },
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
@@ -227,6 +227,13 @@ const CFG = {
   LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
   ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
+  // バトルの自動の地形・構造物（ラフに丘・塔・家・アーチ・柱。ホールごとに決まった形）
+  AUTO_DECOR: {
+    ON: true, MAX: 5, PER_LEN: 70, LINE_CLEAR: 12, GAP: 6,
+    DEFAULT: { mound: 4, kinds: ["tower", "house", "arch"], towerH: [5, 9] },
+  },
+  MINIGAME: { ON: true, PLATFORM_R: 5, MAX_STARS: 6, WIN_COINS: 5 }, // 生成待ちのミニゲーム（見学台の半径・スターの数・勝者のコイン）
+  MINIMAP: { ON: true, W: 12, H: 16 },   // 右 HUD のミニマップ（■ の数：横 W・縦 H まで。ホールの形に合わせて縮尺）
   STRIPES: true,           // フェアウェイ・グリーンに芝刈りの縞模様をつける（ブロック候補 fairway2 / green2）
 
   // ---- 生成エンジン -------------------------------------------------
@@ -329,9 +336,18 @@ const CFG = {
   ],
 
   // ---- パワーゲージ -------------------------------------------------
+  // ---- 打ちやすさの補助（難しければ数字を上げる / 下げる） ----
+  ASSIST: {
+    GAUGE_SLOW: 1.6,   // ゲージの速さを 1/1.6 に（ゆっくり）
+    DISP: 0.35,        // ジャスト以外の曲がり（フック/スライス）を 35% に
+    FALLING_DISP: 1.25,// 下降中に止めた時の曲がり倍率（元 1.9）
+    PIN_SNAP: 0.07,    // ゲージの ⛳（カップまでの強さ）にこれ以内で止めたら ⛳ ぴったりに吸い付く
+    AUTO_CLUB: true,   // 構えた時におすすめクラブに自動で持ち替える（1〜4 で変更可）
+  },
+
   GAUGE: {
-    JUST_LO: 0.86,         // ジャストゾーン（上昇中にここで止めるとナイスショット）
-    JUST_HI: 0.96,
+    JUST_LO: 0.80,         // ジャストゾーン（上昇中にここで止めるとナイスショット）
+    JUST_HI: 0.97,
     JUST_BONUS: 1.05,      // ナイスショット時の飛距離ボーナス
     FALLING_DISP: 1.9,     // 下降中に止めた時の曲がり倍率
     BAR_SEGMENTS: 24,
@@ -352,7 +368,7 @@ const CFG = {
   AIM: {
     ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
     TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
-    SNAP_DEG: 30,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
+    SNAP_DEG: 60,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
     MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
     MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
     PREDICT_INTERVAL_MS: 120,
@@ -368,7 +384,7 @@ const CFG = {
 
   // ---- バトルゴルフ ----
   BATTLE: {
-    REACH: 2.5,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
+    REACH: 4,                   // 自分のボールからこの距離以内なら打てる（走って近づく）
     HOLE_TIME_MS: 170000,       // 1 ホールの制限時間（最低）。長いホールは下の式で延びる
     HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
     HOLE_TIME_PER_PAR_MS: 25000,
@@ -383,7 +399,7 @@ const CFG = {
     ITEM_SLOTS: [5, 6, 7],      // ホットバー 6〜8 番にアイテム（最大 3 個）
     BOX_TOUCH_R: 1.5,
     BOX_RESPAWN_MS: 8000,
-    GAUGE_MUL: 0.85,            // バトルはゲージが少し速い
+    GAUGE_MUL: 1,               // バトルのゲージ速度倍率
     DEFAULT_STAGE: 1,
     CP_R: 2.6,                  // チェックポイント通過判定の半径
     CLUB_STUN_MS: 1300,         // クラブ殴り：相手のスタン時間
@@ -495,8 +511,8 @@ const CFG = {
 
   // テーマ（バトルの 6 ステージ）：ブロック候補とサーフェス挙動の上書き
   THEMES: {
-    meadow: { name: "草原" },
-    desert: { name: "砂漠",
+    meadow: { name: "草原", decor: { mound: 4, kinds: ["house", "tower", "arch", "house"], towerH: [5, 8] } },
+    desert: { name: "砂漠", decor: { mound: 5, kinds: ["pillars", "arch", "tower"], towerH: [6, 11] },
       blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
         leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Sand", "Red Sand"], wall: ["Sandstone Bricks", "Sandstone"],
@@ -504,7 +520,7 @@ const CFG = {
         scGround: ["Sand", "Red Sand"], scSoil: ["Sandstone", "Sand"], scRock: ["Red Sandstone", "Sandstone"], scRock2: ["Sandstone", "Smooth Sandstone"],
         scSnow: ["Smooth Sandstone", "Sandstone"], scTrunk: ["Cactus", "Green Concrete"], scLeaves: ["Cactus", "Green Concrete"], scFlower: ["Dead Bush", "Sand"],
         scFlower2: ["Dead Bush", "Sand"], scAccent: ["Red Sand", "Sand"], scTrunk2: ["Palm Log", "Maple Log"], scLeaves2: ["Fruity Palm Leaves", "Maple Leaves"] } },
-    ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
+    ice: { name: "氷雪", decor: { mound: 5, kinds: ["tower", "pillars", "arch"], towerH: [6, 12] }, surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
       blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
         ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
         bunker: ["Sand", "Light Blue Wool"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"],
@@ -512,7 +528,7 @@ const CFG = {
         scGround: ["Snow", "White Wool"], scSoil: ["Packed Snow", "White Wool", "Dirt"], scRock: ["Snowy Messy Stone", "Stone"], scRock2: ["Stone", "Andesite"],
         scSnow: ["Snow", "White Wool"], scTrunk: ["Pine Log", "Maple Log"], scLeaves: ["Pine Leaves", "Pine Cone Leaves", "Green Wool"], scFlower: ["Snow", "White Wool"],
         scFlower2: ["Snow", "White Wool"], scAccent: ["Ice", "Ice Bricks", "Light Blue Concrete"], scTrunk2: ["Pine Log", "Maple Log"], scLeaves2: ["Pine Cone Leaves", "Pine Leaves"] } },
-    lava: { name: "溶岩", hazardName: "溶岩",
+    lava: { name: "溶岩", decor: { mound: 3, kinds: ["tower", "tower", "house", "pillars"], towerH: [6, 12] }, hazardName: "溶岩",
       blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
         trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Dark Red Brick", "Obsidian", "Stone Bricks"],
@@ -520,11 +536,11 @@ const CFG = {
         scGround: ["Black Concrete", "Stone"], scSoil: ["Stone", "Dirt"], scRock: ["Black Concrete", "Stone"], scRock2: ["Dark Red Brick", "Stone"],
         scSnow: ["Magma", "Red Concrete"], scTrunk: ["Obsidian", "Black Concrete"], scLeaves: ["Magma", "Red Concrete"], scFlower: ["Gravel", "Stone"],
         scFlower2: ["Magma", "Red Concrete"], scAccent: ["Magma", "Red Concrete"], scTrunk2: ["Obsidian", "Black Concrete"], scLeaves2: ["Magma", "Red Concrete"] } },
-    sky: { name: "空中島",
+    sky: { name: "空中島", decor: { mound: 3, kinds: ["arch", "pillars", "tower"], towerH: [5, 9] },
       blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"],
         deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"],
         scSoil: ["Dirt"], scRock: ["Stone", "Dirt"] } },
-    neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
+    neon: { name: "ネオン立体", decor: { mound: 2, kinds: ["tower", "tower", "house", "arch"], towerH: [8, 16] }, surf: { 2: { roll: 0.8 } },
       blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
         ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
         bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
@@ -701,6 +717,86 @@ const CourseGen = (() => {
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const dx = px - (ax + vx * t), dz = pz - (az + vz * t);
     return Math.sqrt(dx * dx + dz * dz);
+  }
+
+  // ---- 自動の地形と構造物（バトル用）----
+  //   ラフにこんもりした丘（高低差）と、テーマ別の塔・家・見張り台・アーチを置く。
+  //   打つライン（ティー→カップ）・ティー・カップ・チェックポイント・アイテムの近くには置かない。
+  function autoDecor(d, W, L, s, h, tx, tz) {
+    let seed = 0;
+    for (const ch of String(d.id || d.name || "x")) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const A = CFG.AUTO_DECOR;
+    const cup = d.cup, keep = [[tx, tz, 16], [cup[0], cup[1], 20]];
+    for (const p of d.cps || []) keep.push([p[0], p[1], 8]);
+    for (const p of d.items || []) keep.push([p[0], p[1], 6]);
+    for (const wp of d.warps || []) { keep.push([wp.at[0], wp.at[1], 6]); keep.push([wp.to[0], wp.to[1], 6]); }
+    // ティー→カップの線（折れ線にはできないので直線）からの距離
+    const lx = cup[0] - tx, lz = cup[1] - tz, ll = Math.hypot(lx, lz) || 1;
+    const offLine = (x, z) => Math.abs((x - tx) * lz - (z - tz) * lx) / ll;
+    const roughOnly = (x, z, r) => {
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        const xx = x + dx, zz = z + dz;
+        if (xx < 1 || zz < 1 || xx >= W - 1 || zz >= L - 1) return false;
+        if (s[zz * W + xx] !== SURF.ROUGH) return false;
+      }
+      return true;
+    };
+    const ok = (x, z, r, used) => {
+      if (offLine(x, z) < A.LINE_CLEAR) return false;
+      for (const k of keep) if (Math.hypot(x - k[0], z - k[1]) < k[2] + r) return false;
+      for (const u of used) if (Math.hypot(x - u[0], z - u[1]) < u[2] + r + A.GAP) return false;
+      return roughOnly(x, z, r);
+    };
+    const cands = [];
+    for (let z = 4; z < L - 4; z += 3) for (let x = 4; x < W - 4; x += 3) cands.push([x, z, rnd()]);
+    cands.sort((a, b) => a[2] - b[2]);
+    const used = [], walls = [], decks = [];
+    const th = (CFG.THEMES[d.theme] || {}).decor || A.DEFAULT;
+    const nMax = Math.min(A.MAX, 1 + Math.floor(L / A.PER_LEN));
+    let nMound = 0, nStruct = 0;
+    for (const c of cands) {
+      if (nMound >= nMax && nStruct >= nMax) break;
+      const x = c[0], z = c[1];
+      // こんもりした丘（ラフだけ持ち上げる＝フェアウェイ脇の土手・高台）
+      if (nMound < nMax && th.mound && ok(x, z, 6, used)) {
+        const r = 5 + Math.floor(rnd() * 4), H = 2 + Math.floor(rnd() * (th.mound - 1));
+        for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx, zz = z + dz;
+          if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
+          const i = zz * W + xx;
+          if (s[i] !== SURF.ROUGH) continue;
+          const q = 1 - (dx * dx + dz * dz) / (r * r);
+          if (q > 0) h[i] += Math.round(H * q);
+        }
+        used.push([x, z, r]); nMound++;
+        continue;
+      }
+      if (nStruct < nMax && ok(x, z, 4, used)) {
+        const kind = th.kinds[Math.floor(rnd() * th.kinds.length)];
+        const g = h[z * W + x];
+        if (kind === "tower") {
+          const r = 1.5 + rnd() * 1.2, hh = th.towerH[0] + Math.floor(rnd() * (th.towerH[1] - th.towerH[0] + 1));
+          walls.push({ circle: [x + 0.5, z + 0.5, r], h: hh });
+          if (rnd() < 0.5) decks.push({ circle: [x + 0.5, z + 0.5, r + 1.6], top: g + hh + 1, t: 1 }); // 見張り台（ボールが乗る）
+        } else if (kind === "house") {
+          const hw = 2 + Math.floor(rnd() * 2), hd = 2 + Math.floor(rnd() * 2), hh = 3 + Math.floor(rnd() * 2);
+          walls.push({ rect: [x - hw, z - hd, x + hw, z + hd], h: hh });
+          decks.push({ rect: [x - hw - 1, z - hd - 1, x + hw + 1, z + hd + 1], top: g + hh + 1, t: 1, s: "rough" }); // 屋根（ひさし）
+        } else if (kind === "arch") {
+          const ang = rnd() * Math.PI, ex = Math.cos(ang) * 4, ez = Math.sin(ang) * 4, hh = 4 + Math.floor(rnd() * 3);
+          walls.push({ circle: [x + 0.5 + ex, z + 0.5 + ez, 1.1], h: hh }, { circle: [x + 0.5 - ex, z + 0.5 - ez, 1.1], h: hh });
+          decks.push({ path: [[x + 0.5 + ex, z + 0.5 + ez], [x + 0.5 - ex, z + 0.5 - ez]], w: 2.4, top: g + hh + 1, t: 1, s: "bridge" });
+        } else if (kind === "pillars") {
+          for (let k = 0; k < 3; k++) {
+            const a = k / 3 * Math.PI * 2 + rnd();
+            walls.push({ circle: [x + 0.5 + Math.cos(a) * 3, z + 0.5 + Math.sin(a) * 3, 0.9], h: th.towerH[0] + Math.floor(rnd() * 4) });
+          }
+        }
+        used.push([x, z, 4]); nStruct++;
+      }
+    }
+    return { walls, decks };
   }
 
   // セル中心 (px,pz) が図形に含まれるか
@@ -884,6 +980,8 @@ const CourseGen = (() => {
 
     // 整数高さ
     for (let i = 0; i < N; i++) h[i] = Math.round(hf[i]);
+    // 自動の地形・構造物（バトル：d.auto）。ホール id のハッシュで決まるので毎回同じ形になる
+    const auto = d.auto ? autoDecor(d, W, L, s, h, tx, tz) : null;
     const cupX = d.cup[0], cupZ = d.cup[1];
     const greenH = Math.round(hf[cupZ * W + cupX]) + (d.greenRaise || 0);
     const teeH = Math.round(hf[tz * W + tx]) + (d.teeRaise || 0);
@@ -942,10 +1040,10 @@ const CourseGen = (() => {
         }
       }
     };
-    solid(d.walls, OBST.WALL);
+    solid(auto ? (d.walls || []).concat(auto.walls) : d.walls, OBST.WALL);
     solid(d.bumpers, OBST.BUMPER);
     // 浮いた床（橋・アーチ・トンネルの天井・上層）
-    for (const dk of d.decks || []) {
+    for (const dk of auto ? (d.decks || []).concat(auto.decks) : (d.decks || [])) {
       const code = SURF_BY_KEY[dk.s || "fairway"];
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (!inShape(dk, x + 0.5, z + 0.5)) continue;
@@ -1571,12 +1669,39 @@ function makeBuilder(arena) {
     return ok;
   }
 
-  function rect(x, y1, z, y2, name) {
+  // ---- 1 列の中身をいったん集めて（後に書いた方が勝つ）、隣の列と同じ区間はまとめて 1 回の setBlockRect にする ----
+  let col = [];
+  function put(y1, y2, name) {
     if (y2 < y1) return 0;
-    if (y1 === y2) { api.setBlock(x, y1, z, name); return 1; }
-    api.setBlockRect([x, y1, z], [x, y2, z], name);
+    const out = [];
+    for (const g of col) {
+      if (g[1] < y1 || g[0] > y2) { out.push(g); continue; }
+      if (g[0] < y1) out.push([g[0], y1 - 1, g[2]]);
+      if (g[1] > y2) out.push([y2 + 1, g[1], g[2]]);
+    }
+    out.push([y1, y2, name]);
+    col = out;
     return y2 - y1 + 1;
   }
+  function rect(x, y1, z, y2, name) { return put(y1, y2, name); }
+  function put1(y, name) { put(y, y, name); }
+  // x 方向に続く同じ区間（y1, y2, ブロック）をまとめる
+  let runs = {};
+  function flushRun(r) {
+    if (r.x0 === r.x1 && r.y1 === r.y2) api.setBlock(r.x0, r.y1, r.z, r.name);
+    else api.setBlockRect([r.x0, r.y1, r.z], [r.x1, r.y2, r.z], r.name);
+  }
+  function addColumn(wx, wz) {
+    for (const k in runs) { const r = runs[k]; if (r.z !== wz || r.x1 !== wx - 1) { flushRun(r); delete runs[k]; } }
+    for (const g of col) {
+      const k = g[0] + "|" + g[1] + "|" + g[2];
+      const r = runs[k];
+      if (r) r.x1 = wx;
+      else runs[k] = { x0: wx, x1: wx, z: wz, y1: g[0], y2: g[1], name: g[2] };
+    }
+    col = [];
+  }
+  function flushAll() { for (const k in runs) flushRun(runs[k]); runs = {}; }
 
   // 地表の y（void は null）
   function topAt(g, x, z) {
@@ -1636,7 +1761,7 @@ function makeBuilder(arena) {
       if (!hasDeck) { save(0, -1, 0, null); return n; }
       const dTop = CFG.BASE_Y + g.deckH[i], dBot = Math.max(fy, dTop - g.deckT[i] + 1);
       n += rect(wx, dBot, wz, Math.min(cy, dTop - 1), job.blocks.deck);
-      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      if (dTop <= cy) { put1(dTop, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
       save(dBot, Math.min(cy, dTop), 0, null);
       return n;
     }
@@ -1660,7 +1785,7 @@ function makeBuilder(arena) {
       n += rect(wx, lo, wz, top - 1, soil);
     }
     const isCup = x === g.cup[0] && z === g.cup[1];
-    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc, i)); n++;
+    put1(top, isCup ? "Air" : surfBlock(sc, i)); n++;
     // 上空：前回置いた一番上まで掃除
     if (pHi > top) n += rect(wx, top + 1, wz, Math.min(cy, pHi), "Air");
     let hi = top;
@@ -1677,7 +1802,7 @@ function makeBuilder(arena) {
     if (g.leafHi[i] >= g.leafLo[i]) {
       for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
         if (ot > -9999 && y < ot) continue;
-        api.setBlock(wx, y, wz, job.blocks.leaves); n++;
+        put1(y, job.blocks.leaves); n++;
         if (y > hi) hi = y;
       }
     }
@@ -1686,7 +1811,7 @@ function makeBuilder(arena) {
       const dTop = CFG.BASE_Y + g.deckH[i];
       const dBot = dTop - g.deckT[i] + 1;
       n += rect(wx, Math.max(fy, dBot), wz, Math.min(cy, dTop - 1), job.blocks.deck);
-      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      if (dTop <= cy) { put1(dTop, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
       hi = Math.max(hi, Math.min(cy, dTop));
       lo = Math.min(lo, Math.max(fy, dBot));
     }
@@ -1707,7 +1832,8 @@ function makeBuilder(arena) {
     const tryCol = (ci) => {
       const xz = colXZ(ci);
       if (!force && !chunkLoaded(arena.x + xz[0], arena.z + xz[1])) return false;
-      try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
+      col = [];
+      try { used += buildColumn(ci); addColumn(arena.x + xz[0], arena.z + xz[1]); } catch (e) { col = []; Log.err("buildColumn", e); used += 20; }
       return true;
     };
     let k = 0;
@@ -1725,6 +1851,7 @@ function makeBuilder(arena) {
       }
       job.deferred = keep;
     }
+    flushAll();
     const remaining = (job.total - job.next) + job.deferred.length;
     const progress = 1 - remaining / job.total;
     if (remaining === 0) {
@@ -2886,23 +3013,87 @@ const Core = (() => {
   }
 
   // 見学台（ガラス 3x3）：生成中にプレイヤーを置いてチャンクをロードさせる
+  // 生成待ちの見学台（MINIGAME.PLATFORM_R の広い台＋見えない壁）。待っている間は「スター集め」ミニゲーム
   function placeViewer(s, x, z) {
-    removeViewer(s);
+    removeViewer(s, true);
     const y = BuilderStatic.clearTop() + 4;
     const bx = Math.floor(x), bz = Math.floor(z);
-    const blk = Blocks.get("viewer");
+    const R = CFG.MINIGAME.ON ? CFG.MINIGAME.PLATFORM_R : 1;
+    const blk = Blocks.get("viewer"), wall = Blocks.get("invisWall");
     const cells = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      A.call("setBlock", bx + dx, y, bz + dz, blk);
-      cells.push([bx + dx, y, bz + dz]);
+    A.call("setBlockRect", [bx - R, y, bz - R], [bx + R, y, bz + R], blk);
+    cells.push([[bx - R, y, bz - R], [bx + R, y, bz + R]]);
+    if (R > 1) {
+      for (const w of [[[bx - R - 1, bz - R - 1], [bx + R + 1, bz - R - 1]], [[bx - R - 1, bz + R + 1], [bx + R + 1, bz + R + 1]],
+        [[bx - R - 1, bz - R], [bx - R - 1, bz + R]], [[bx + R + 1, bz - R], [bx + R + 1, bz + R]]]) {
+        const a = [w[0][0], y, w[0][1]], b = [w[1][0], y + 4, w[1][1]];
+        A.call("setBlockRect", a, b, wall);
+        cells.push([a, b]);
+      }
     }
     s.viewer = { x: bx, y, z: bz, cells, movedAt: U.nowMs() };
-    for (const pid of s.order) A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5);
+    for (const pid of s.order) {
+      if (Virt.has(pid)) { A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5); continue; }
+      A.call("setPosition", pid, bx + 0.5 + U.rand(-R + 1, R - 1), y + 1.1, bz + 0.5 + U.rand(-R + 1, R - 1));
+    }
+    if (CFG.MINIGAME.ON) miniStart(s);
   }
-  function removeViewer(s) {
+  function removeViewer(s, moving) {
     if (!s.viewer) return;
-    for (const c of s.viewer.cells) A.quiet("setBlock", c[0], c[1], c[2], "Air");
+    for (const c of s.viewer.cells) A.quiet("setBlockRect", c[0], c[1], "Air");
     s.viewer = null;
+    if (!moving) miniEnd(s);
+  }
+
+  // ---- ミニゲーム「スター集め」：台の上に浮かぶスターに触れると +1。ジャンプしないと届かないスターもある ----
+  function miniStart(s) {
+    if (!s.mini) s.mini = { score: {}, stars: [], startedAt: U.nowMs() };
+    for (const st of s.mini.stars) MeshMgr.destroy(st.id);
+    s.mini.stars = [];
+    const humans = s.order.filter((p) => !Virt.has(p)).length;
+    const n = Math.min(CFG.MINIGAME.MAX_STARS, 2 + humans);
+    for (let k = 0; k < n; k++) miniSpawn(s);
+    if (!s.mini.told) {
+      s.mini.told = true;
+      for (const pid of s.order) if (!Virt.has(pid)) UI.msg(pid, "⭐ 生成を待つ間にミニゲーム！ 浮かんでいるスターに触れて集めよう（ジャンプで高いスターも）", "#ffe066");
+    }
+  }
+  function miniSpawn(s) {
+    const v = s.viewer; if (!v) return;
+    const R = CFG.MINIGAME.PLATFORM_R - 1;
+    const pos = [v.x + 0.5 + U.rand(-R, R), v.y + 1 + U.rand(0.6, 2.4), v.z + 0.5 + U.rand(-R, R)];
+    const id = MeshMgr.create(tag(s, "mini"), "Box", { width: 0.6, height: 0.6, depth: 0.6, diffuseColor: [1, 0.9, 0.2], emissiveColor: [1, 0.8, 0] }, pos);
+    if (id !== null) s.mini.stars.push({ id, pos });
+  }
+  function miniTick(s) {
+    const m = s.mini; if (!m || !s.viewer) return;
+    for (const pid of s.order) {
+      if (Virt.has(pid)) continue;
+      const p = A.quiet("getPosition", pid); if (!p) continue;
+      for (let k = m.stars.length - 1; k >= 0; k--) {
+        const st = m.stars[k];
+        const dx = st.pos[0] - p[0], dz = st.pos[2] - p[2], dy = st.pos[1] - (p[1] + 0.9);
+        if (dx * dx + dz * dz < 1.1 && Math.abs(dy) < 1.3) {
+          MeshMgr.destroy(st.id); m.stars.splice(k, 1);
+          m.score[pid] = (m.score[pid] || 0) + 1;
+          Fx.sound(pid, CFG.SFX.nice, 0.5, 1.6);
+          Fx.burst(st.pos, [255, 220, 60], 10, 2);
+          UI.flying(pid, "⭐ +1（" + m.score[pid] + "）", 600);
+          miniSpawn(s);
+        }
+      }
+    }
+  }
+  function miniEnd(s) {
+    const m = s.mini; if (!m) return;
+    MeshMgr.destroyTag(tag(s, "mini"));
+    const ranked = Object.keys(m.score).sort((a, b) => m.score[b] - m.score[a]);
+    if (ranked.length) {
+      const w = ranked[0];
+      for (const pid of s.order) if (!Virt.has(pid)) UI.msg(pid, "⭐ ミニゲーム結果：" + ranked.map((p) => s.P[p].name + " " + m.score[p]).join(" / ") + "  🏆 " + s.P[w].name + "（+" + CFG.MINIGAME.WIN_COINS + " コイン）", "#ffe066");
+      Coins.add(w, CFG.MINIGAME.WIN_COINS);
+    }
+    s.mini = null;
   }
 
   function buildTick(s) {
@@ -3080,7 +3271,12 @@ const Core = (() => {
 
   function enterAim(s, pl) {
     const pid = pl.pid;
-    const club = shotClub(pid, pl, s);
+    let club = shotClub(pid, pl, s);
+    if (CFG.ASSIST.AUTO_CLUB && !Virt.has(pid)) {
+      club = suggestClub(s, pl);
+      A.quiet("setSelectedInventorySlotI", pid, club.slot);
+      pl.selectedSlot = club.slot;
+    }
     // 向いている方向で構える。カップの方をだいたい向いていれば（AIM.SNAP_DEG 以内）カップへぴったり合わせる
     const toCup = dirTo(pl.ball.pos, s.course.cupPos());
     const face = facingDir(pid);
@@ -3089,7 +3285,7 @@ const Core = (() => {
     const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
     const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
     const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
-    pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
+    pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
     updatePrediction(s, pl, 1);
     updateMapCamera(s, pl, true);
     Anim.address(animEnt(pid));
@@ -3107,7 +3303,7 @@ const Core = (() => {
     sh.state = "power";
     sh.pinGauge = undefined;
     sh.start = U.nowMs();
-    sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
+    sh.gaugeMs = club.gaugeMs * CFG.ASSIST.GAUGE_SLOW * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
     Anim.backswing(animEnt(pid), club.putter, 1); // テークバック → トップで止まる
     // 打つ方向を後ろから見るカメラ
@@ -3221,7 +3417,7 @@ const Core = (() => {
       if (f) sh.yaw = f;
     }
     const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id) { sh.club = club; changed = true; }
+    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { sh.club = club; changed = true; }
     const now = U.nowMs();
     if ((changed || sh.dirty) && now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { sh.dirty = false; updatePrediction(s, pl, 1); updateMapCamera(s, pl, false); }
     else if (changed) sh.dirty = true;
@@ -3236,7 +3432,7 @@ const Core = (() => {
   function powerTick(s, pl) {
     const sh = pl.shot;
     const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id) { // パワー中に持ち替え → 方向指定に戻る
+    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { // パワー中に持ち替え → 方向指定に戻る
       sh.state = "aim"; sh.club = club; sh.dirty = true; UI.clearGauge(pl.pid); updateMapCamera(s, pl, true);
       UI.flying(pl.pid, "クラブ変更：方向指定に戻ります");
       return;
@@ -3277,6 +3473,9 @@ const Core = (() => {
     gaugeVal = U.clamp(gaugeVal, 0, 1);
     const over = sh.overshoot || 0; // エアホーンで暴走：最大パワー以上で打ってしまう
     if (over) { gaugeVal = 1; rising = false; }
+    // ⛳（カップまでの強さ）の近くで止めたら吸い付く（人のショットだけ）
+    let snapped = false;
+    if (!over && sh.pinGauge !== undefined && sh.pinGauge !== null && Math.abs(gaugeVal - sh.pinGauge) <= CFG.ASSIST.PIN_SNAP) { gaugeVal = sh.pinGauge; rising = true; snapped = true; }
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
     const lie = lieOf(s, pl);
     const lieDef = s.course.surfDef(lie).lie;
@@ -3287,7 +3486,7 @@ const Core = (() => {
     let dir = dir0, angleErr = 0, curve = 0;
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
     else if (!just) {
-      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
+      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : CFG.ASSIST.FALLING_DISP) * (sh.dispMul === undefined ? CFG.ASSIST.DISP : 1) * (snapped ? 0.5 : 1);
       const dm = sh.dispMul === undefined ? 1 : sh.dispMul; // CPU の腕前（曲がりにくさ）
       curve = U.randn() * disp * club.curveMax * dm;
       angleErr = U.randn() * disp * 0.035 * dm;
@@ -3305,6 +3504,7 @@ const Core = (() => {
     const p = pl.lastShotPos;
     if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
     Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
+    if (snapped && !just) UI.flying(pid, "⛳ ピッタリ！", 900);
     if (just) {
       Fx.niceShot(p);
       Fx.sound(pid, CFG.SFX.nice, 0.8, 1.2);
@@ -3732,7 +3932,7 @@ const Core = (() => {
     }
     for (const s of all()) {
       guard("session " + s.mode, () => {
-        if (s.phase === "build") buildTick(s);
+        if (s.phase === "build") { buildTick(s); if (s.phase === "build") miniTick(s); }
         if (s.phase === "intro" || s.phase === "play" || s.phase === "holeEnd") moverTick(s);
         if (s.phase === "play") {
           s.terrainAcc = (s.terrainAcc || 0) + ms;
@@ -7110,6 +7310,72 @@ const UI = (() => {
   function line(arr, label, value, color) { arr.push(st(label, "#aaaaaa"), st(value + "\n", color || "#ffffff")); }
   const SEP = () => st("━━━━━━━━━━━━━━\n", "#555555");
 
+  // ---------------- ミニマップ（右 HUD。■ の色で地面、カップ・自分・ボール・ライバルを重ねる） ----------------
+  const MM_COL = {
+    0: "#1b1d2a", 1: "#2e7d32", 2: "#66bb6a", 3: "#b2ff59", 4: "#e6d690", 5: "#4fc3f7", 6: "#4a4a4a",
+    7: "#9ccc65", 8: "#b3e5fc", 9: "#ff80ab", 10: "#ff7043", 11: "#ffee58", 12: "#ce93d8",
+  };
+  function minimapBase(s) {
+    if (s._mm && s._mm.course === s.course) return s._mm;
+    const c = s.course, g = c.grid, M = CFG.MINIMAP;
+    const scale = Math.max(g.W / M.W, g.L / M.H);
+    const cols = Math.max(1, Math.ceil(g.W / scale)), rows = Math.max(1, Math.ceil(g.L / scale));
+    const cells = [];
+    for (let r = 0; r < rows; r++) {
+      const row = [];
+      for (let q = 0; q < cols; q++) {
+        // ブロックの中を 3x3 で見て、一番多い地面（橋があれば橋）
+        const cnt = {};
+        let best = 0, bestK = "0";
+        for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) {
+          const x = Math.min(g.W - 1, Math.floor((q + (a + 0.5) / 3) * scale));
+          const z = Math.min(g.L - 1, Math.floor((rows - 1 - r + (b + 0.5) / 3) * scale));
+          const i = z * g.W + x;
+          const k = g.s[i] === SURF.VOID && g.deckH[i] !== NO_DECK ? "deck" : String(g.s[i]);
+          cnt[k] = (cnt[k] || 0) + 1;
+          if (cnt[k] > best) { best = cnt[k]; bestK = k; }
+        }
+        row.push(bestK === "deck" ? "#a1887f" : MM_COL[bestK] || "#2e7d32");
+      }
+      cells.push(row);
+    }
+    s._mm = { course: c, scale, cols, rows, cells };
+    return s._mm;
+  }
+  function minimap(s, pid) {
+    const mm = minimapBase(s), c = s.course;
+    const at = (p) => {
+      const q = Math.floor((p[0] - c.ox) / mm.scale), r = mm.rows - 1 - Math.floor((p[2] - c.oz) / mm.scale);
+      return q >= 0 && r >= 0 && q < mm.cols && r < mm.rows ? r * mm.cols + q : -1;
+    };
+    const over = {};
+    for (const p of s.order) {
+      const q = s.P[p];
+      if (!q || q.holed) continue;
+      if (p !== pid) { const k = at(q.ball.pos); if (k >= 0) over[k] = "#ff6ec7"; }
+    }
+    const me = s.P[pid];
+    if (me && !me.holed) { const k = at(me.ball.pos); if (k >= 0) over[k] = "#ffff00"; }
+    const pp = A.quiet("getPosition", pid);
+    if (pp) { const k = at(pp); if (k >= 0) over[k] = "#00e5ff"; }
+    const kc = at(c.cupPos()); if (kc >= 0) over[kc] = "#ff1744";
+    const out = [];
+    let cur = null;
+    for (let r = 0; r < mm.rows; r++) {
+      for (let q = 0; q < mm.cols; q++) {
+        const k = r * mm.cols + q;
+        const color = over[k] || mm.cells[r][q];
+        if (cur && cur.style.color === color) cur.str += "■";
+        else { cur = st("■", color); out.push(cur); }
+      }
+      if (cur) cur.str += "\n"; else out.push(st("\n", "#ffffff"));
+    }
+    out.push(st("■", "#ff1744"), st("カップ ", "#aaaaaa"), st("■", "#ffff00"), st("ボール ", "#aaaaaa"), st("■", "#00e5ff"), st("自分", "#aaaaaa"));
+    if (s.order.length > 1) out.push(st(" ■", "#ff6ec7"), st("他", "#aaaaaa"));
+    out.push(st("\n", "#ffffff"));
+    return out;
+  }
+
   function sessionHud(s, pid) {
     const R = s.rules;
     const out = [st("⛳ " + CFG.TITLE + "  " + R.title + "\n", R.color)];
@@ -7140,6 +7406,7 @@ const UI = (() => {
       const sec = Math.max(0, Math.ceil((s.data.deadline - U.nowMs()) / 1000));
       out.push(st((s.data.overtime ? "⏰ OVERTIME " : "⏱ 残り ") + Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60) + "\n", sec <= 10 || s.data.overtime ? "#ff6644" : "#ffcc66"));
     }
+    if (CFG.MINIMAP.ON && s.course && (s.phase === "play" || s.phase === "intro")) { out.push(SEP()); for (const x of minimap(s, pid)) out.push(x); }
     out.push(SEP());
     if (pl && s.course) {
       const toPar = Core.totalToPar(s, pl);
@@ -7491,7 +7758,7 @@ const BattleCourses = (() => {
     if (cache) return cache;
     const raw = [STAGE_MEADOW, STAGE_DESERT, STAGE_ICE, STAGE_LAVA, STAGE_SKY, STAGE_NEON];
     cache = raw.map((st, k) => {
-      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1), teeHalfW: CFG.BATTLE.TEE_HALF_W }, h));
+      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1), teeHalfW: CFG.BATTLE.TEE_HALF_W, auto: CFG.AUTO_DECOR.ON }, h));
       return Object.assign({}, st, { no: k + 1, holes });
     });
     return cache;

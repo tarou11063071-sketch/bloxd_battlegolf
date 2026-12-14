@@ -26,7 +26,7 @@ const CFG = {
   MAX_HOLE_L: 330,
   // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
   //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
-  SCENERY: { ON: true, MARGIN: 22 },
+  SCENERY: { ON: true, MARGIN: 14 },
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
@@ -40,6 +40,13 @@ const CFG = {
   LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
   ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
+  // バトルの自動の地形・構造物（ラフに丘・塔・家・アーチ・柱。ホールごとに決まった形）
+  AUTO_DECOR: {
+    ON: true, MAX: 5, PER_LEN: 70, LINE_CLEAR: 12, GAP: 6,
+    DEFAULT: { mound: 4, kinds: ["tower", "house", "arch"], towerH: [5, 9] },
+  },
+  MINIGAME: { ON: true, PLATFORM_R: 5, MAX_STARS: 6, WIN_COINS: 5 }, // 生成待ちのミニゲーム（見学台の半径・スターの数・勝者のコイン）
+  MINIMAP: { ON: true, W: 12, H: 16 },   // 右 HUD のミニマップ（■ の数：横 W・縦 H まで。ホールの形に合わせて縮尺）
   STRIPES: true,           // フェアウェイ・グリーンに芝刈りの縞模様をつける（ブロック候補 fairway2 / green2）
 
   // ---- 生成エンジン -------------------------------------------------
@@ -142,9 +149,18 @@ const CFG = {
   ],
 
   // ---- パワーゲージ -------------------------------------------------
+  // ---- 打ちやすさの補助（難しければ数字を上げる / 下げる） ----
+  ASSIST: {
+    GAUGE_SLOW: 1.6,   // ゲージの速さを 1/1.6 に（ゆっくり）
+    DISP: 0.35,        // ジャスト以外の曲がり（フック/スライス）を 35% に
+    FALLING_DISP: 1.25,// 下降中に止めた時の曲がり倍率（元 1.9）
+    PIN_SNAP: 0.07,    // ゲージの ⛳（カップまでの強さ）にこれ以内で止めたら ⛳ ぴったりに吸い付く
+    AUTO_CLUB: true,   // 構えた時におすすめクラブに自動で持ち替える（1〜4 で変更可）
+  },
+
   GAUGE: {
-    JUST_LO: 0.86,         // ジャストゾーン（上昇中にここで止めるとナイスショット）
-    JUST_HI: 0.96,
+    JUST_LO: 0.80,         // ジャストゾーン（上昇中にここで止めるとナイスショット）
+    JUST_HI: 0.97,
     JUST_BONUS: 1.05,      // ナイスショット時の飛距離ボーナス
     FALLING_DISP: 1.9,     // 下降中に止めた時の曲がり倍率
     BAR_SEGMENTS: 24,
@@ -165,7 +181,7 @@ const CFG = {
   AIM: {
     ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
     TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
-    SNAP_DEG: 30,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
+    SNAP_DEG: 60,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
     MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
     MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
     PREDICT_INTERVAL_MS: 120,
@@ -181,7 +197,7 @@ const CFG = {
 
   // ---- バトルゴルフ ----
   BATTLE: {
-    REACH: 2.5,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
+    REACH: 4,                   // 自分のボールからこの距離以内なら打てる（走って近づく）
     HOLE_TIME_MS: 170000,       // 1 ホールの制限時間（最低）。長いホールは下の式で延びる
     HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
     HOLE_TIME_PER_PAR_MS: 25000,
@@ -196,7 +212,7 @@ const CFG = {
     ITEM_SLOTS: [5, 6, 7],      // ホットバー 6〜8 番にアイテム（最大 3 個）
     BOX_TOUCH_R: 1.5,
     BOX_RESPAWN_MS: 8000,
-    GAUGE_MUL: 0.85,            // バトルはゲージが少し速い
+    GAUGE_MUL: 1,               // バトルのゲージ速度倍率
     DEFAULT_STAGE: 1,
     CP_R: 2.6,                  // チェックポイント通過判定の半径
     CLUB_STUN_MS: 1300,         // クラブ殴り：相手のスタン時間
@@ -308,8 +324,8 @@ const CFG = {
 
   // テーマ（バトルの 6 ステージ）：ブロック候補とサーフェス挙動の上書き
   THEMES: {
-    meadow: { name: "草原" },
-    desert: { name: "砂漠",
+    meadow: { name: "草原", decor: { mound: 4, kinds: ["house", "tower", "arch", "house"], towerH: [5, 8] } },
+    desert: { name: "砂漠", decor: { mound: 5, kinds: ["pillars", "arch", "tower"], towerH: [6, 11] },
       blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
         leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Sand", "Red Sand"], wall: ["Sandstone Bricks", "Sandstone"],
@@ -317,7 +333,7 @@ const CFG = {
         scGround: ["Sand", "Red Sand"], scSoil: ["Sandstone", "Sand"], scRock: ["Red Sandstone", "Sandstone"], scRock2: ["Sandstone", "Smooth Sandstone"],
         scSnow: ["Smooth Sandstone", "Sandstone"], scTrunk: ["Cactus", "Green Concrete"], scLeaves: ["Cactus", "Green Concrete"], scFlower: ["Dead Bush", "Sand"],
         scFlower2: ["Dead Bush", "Sand"], scAccent: ["Red Sand", "Sand"], scTrunk2: ["Palm Log", "Maple Log"], scLeaves2: ["Fruity Palm Leaves", "Maple Leaves"] } },
-    ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
+    ice: { name: "氷雪", decor: { mound: 5, kinds: ["tower", "pillars", "arch"], towerH: [6, 12] }, surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
       blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
         ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
         bunker: ["Sand", "Light Blue Wool"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"],
@@ -325,7 +341,7 @@ const CFG = {
         scGround: ["Snow", "White Wool"], scSoil: ["Packed Snow", "White Wool", "Dirt"], scRock: ["Snowy Messy Stone", "Stone"], scRock2: ["Stone", "Andesite"],
         scSnow: ["Snow", "White Wool"], scTrunk: ["Pine Log", "Maple Log"], scLeaves: ["Pine Leaves", "Pine Cone Leaves", "Green Wool"], scFlower: ["Snow", "White Wool"],
         scFlower2: ["Snow", "White Wool"], scAccent: ["Ice", "Ice Bricks", "Light Blue Concrete"], scTrunk2: ["Pine Log", "Maple Log"], scLeaves2: ["Pine Cone Leaves", "Pine Leaves"] } },
-    lava: { name: "溶岩", hazardName: "溶岩",
+    lava: { name: "溶岩", decor: { mound: 3, kinds: ["tower", "tower", "house", "pillars"], towerH: [6, 12] }, hazardName: "溶岩",
       blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
         trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Dark Red Brick", "Obsidian", "Stone Bricks"],
@@ -333,11 +349,11 @@ const CFG = {
         scGround: ["Black Concrete", "Stone"], scSoil: ["Stone", "Dirt"], scRock: ["Black Concrete", "Stone"], scRock2: ["Dark Red Brick", "Stone"],
         scSnow: ["Magma", "Red Concrete"], scTrunk: ["Obsidian", "Black Concrete"], scLeaves: ["Magma", "Red Concrete"], scFlower: ["Gravel", "Stone"],
         scFlower2: ["Magma", "Red Concrete"], scAccent: ["Magma", "Red Concrete"], scTrunk2: ["Obsidian", "Black Concrete"], scLeaves2: ["Magma", "Red Concrete"] } },
-    sky: { name: "空中島",
+    sky: { name: "空中島", decor: { mound: 3, kinds: ["arch", "pillars", "tower"], towerH: [5, 9] },
       blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"],
         deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"],
         scSoil: ["Dirt"], scRock: ["Stone", "Dirt"] } },
-    neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
+    neon: { name: "ネオン立体", decor: { mound: 2, kinds: ["tower", "tower", "house", "arch"], towerH: [8, 16] }, surf: { 2: { roll: 0.8 } },
       blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
         ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
         bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],

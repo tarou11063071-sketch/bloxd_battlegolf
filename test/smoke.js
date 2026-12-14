@@ -274,7 +274,14 @@ function scenario(code, cfg) {
           retryDone = 2; stats.retries++;
         }
       }
-      if (SG(g.mode, "s.phase") === "build") checks.buildTicks = (checks.buildTicks || 0) + 1; // 生成待ちの tick 数
+      if (SG(g.mode, "s.phase") === "build") {
+        checks.buildTicks = (checks.buildTicks || 0) + 1; // 生成待ちの tick 数
+        // ミニゲーム：1 人目のボットをスターの位置へ動かして集めさせる
+        const star = SG(g.mode, "s.mini && s.mini.stars[0] ? s.mini.stars[0].pos : null");
+        if (star && st.players[g.pids[0]]) st.players[g.pids[0]].pos = [star[0], star[1] - 0.9, star[2]];
+        const got = SG(g.mode, "s.mini ? Object.values(s.mini.score).reduce((a, b) => a + b, 0) : 0");
+        checks.miniStars = Math.max(checks.miniStars || 0, got || 0);
+      }
       if (g.mode === "battle" && cfg.items) feedItem(g);
       // CPU の打数（全ホールの合計の最大値を記録）
       if (g.mode === "battle" && ticks % 20 === 0) {
@@ -302,7 +309,7 @@ function scenario(code, cfg) {
   const holes = {};
   for (const k in stats.holes) holes[k] = stats.holes[k].size;
   return {
-    name: cfg.name, ticks, stats, holes, activeLeft, checks, allMessages: st.messages,
+    name: cfg.name, ticks, stats, holes, activeLeft, checks, allMessages: st.messages, blockCalls: (st.calls.setBlock || 0) + (st.calls.setBlockRect || 0),
     meshesLeft: Object.keys(st.meshes).length - G("MeshMgr.countTag('hub')"), // ホームの常設メッシュ以外が残っていないか
     visuals: { created: st.created, animations: st.animations, vehicles: st.vehicles, rides: st.rides, attachments: st.attachments },
     maxMeshes: st.maxMeshes, errors, setBlocks: st.setBlockCount, impulses: st.impulses, db: st.db,
@@ -317,7 +324,7 @@ function runSmoke(code, opts) {
   const sharedDb = {};
   const scenarios = [
     { name: "normal solo + legacy lobby", players: 1, legacy: true, groups: [{ mode: "normal", pids: ["p1"] }], expect: { normal: 5 },
-      check: (r) => r.checks.legacyLeft === null },
+      check: (r) => r.checks.legacyLeft === null && r.checks.miniStars > 0 }, // 生成待ちのミニゲームでスターを集められる
     { name: "restart mid-round (orphan flags)", players: 2, groups: [{ mode: "normal", pids: ["p1", "p2"] }], restartAt: { mode: "normal", hole: 1 }, expect: { normal: 5 },
       check: (r) => !!r.checks.restart },
     { name: "normal 3p + leave", players: 3, groups: [{ mode: "normal", pids: ["p1", "p2", "p3"] }], leaveAt: { mode: "normal", hole: 1, pid: "p2" }, expect: { normal: 5 } },
@@ -355,7 +362,7 @@ function runSmoke(code, opts) {
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
       (r.visuals.animations ? " anim=" + r.visuals.animations : "") + (r.visuals.created.Person ? " npc=" + r.visuals.created.Person : "") +
-      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") + (r.checks.cpuShots ? " cpuShots=" + r.checks.cpuShots : "") + (r.checks.buildTicks ? " buildSec=" + (r.checks.buildTicks / 20).toFixed(1) : "") +
+      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") + (r.checks.cpuShots ? " cpuShots=" + r.checks.cpuShots : "") + (r.checks.buildTicks ? " buildSec=" + (r.checks.buildTicks / 20).toFixed(1) : "") + " blockCalls=" + r.blockCalls + " stars=" + (r.checks.miniStars || 0) +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
       (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
     if (opts.verbose || !pass) {

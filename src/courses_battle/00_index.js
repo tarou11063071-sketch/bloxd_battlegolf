@@ -18,7 +18,7 @@ const BattleCourses = (() => {
     if (cache) return cache;
     const raw = [STAGE_MEADOW, STAGE_DESERT, STAGE_ICE, STAGE_LAVA, STAGE_SKY, STAGE_NEON];
     cache = raw.map((st, k) => {
-      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1), teeHalfW: CFG.BATTLE.TEE_HALF_W }, h));
+      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1), teeHalfW: CFG.BATTLE.TEE_HALF_W, auto: CFG.AUTO_DECOR.ON }, h));
       return Object.assign({}, st, { no: k + 1, holes });
     });
     return cache;

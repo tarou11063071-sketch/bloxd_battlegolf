@@ -71,7 +71,11 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
 - **景色**（`Scenery`）：コースの外側 `CFG.SCENERY.MARGIN` 列（既定 22）にテーマ別の地形・木・メサ・雪山・尖塔・雲・ビル街を置く。ワールド座標基準のノイズなので同じテーマのホールが続けば景色はほぼ同じ → 列ごとの中身（実ブロック名の区間）を記録して、変わらない列は書かない。アリーナで使う範囲は `BuilderStatic.extent()`（保護・残骸掃除・smoke の片付け検査もこれを使う）。アリーナ間隔 200 なので MARGIN は 50 未満に。
+- **生成の書き込み**：1 列の中身をいったん集め（後勝ち）、x 方向に続く同じ区間（y1, y2, ブロック）を 1 回の `setBlockRect` にまとめる（api 呼び出しは従来の約 1/7。smoke の `blockCalls`）。
 - **生成の順番**：コースの列（+1 の縁）を先に作り、できたらすぐプレイ開始。景色・はみ出しの掃除はプレイ中に裏で `BUILD_BG_BUDGET_PER_TICK` ずつ。1 tick の生成は `BUILD_BUDGET_PER_TICK` ブロックかつ `BUILD_MS_PER_TICK` ms まで。未ロードのチャンクは `BUILD_GIVEUP_MS` で強制設置。
+- **生成待ちのミニゲーム**（`CFG.MINIGAME`）：見学台を半径 `PLATFORM_R` の広い台＋見えない壁にして、浮かぶスター（メッシュ）に触れると +1。ホール開始で結果発表・1 位にコイン。
+- **ミニマップ**（`CFG.MINIMAP`）：右 HUD に ■ の色でホールの形（地面・橋）とカップ・自分・自分のボール・ライバルのボール。
+- **自動の地形・構造物**（バトル。`CFG.AUTO_DECOR`・テーマの `decor`）：ラフにこんもりした丘、塔（見張り台つき）・家（屋根）・アーチ・柱。ホール id のハッシュで決まり、打つライン・ティー・カップ・CP・アイテムの近くは避ける（`02_course_gen.js` の `autoDecor`）。
 - フェアウェイ・グリーンは芝刈りの縞（`CFG.STRIPES`、ブロック候補 `fairway2` / `green2`。テーマが地面を上書きしていれば縞なし）。
 - **生成は差分方式**（`makeBuilder`）：列ごとに前回置いた非 Air の範囲・地表・土を記録し、次のホールでは変わった所だけ書く（上空の Air 掃除は前回の一番上まで、土は地表の下 `SOIL_SKIN` 段＋崖の側面だけ）。記録が無い（再起動直後の）最初の 1 回だけ全範囲を掃除する。1 ホールの書き込み量は従来の 1/5〜1/40。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
@@ -136,6 +140,8 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - **ホールを足す・直すとき**：同じ形式で設計図を追加 → `node build.js` が全ホールのコンパイル（カップがグリーン上か・ティーが void でないか・サイズ上限）と、バトルは CPU がクリアできるか・歩いてカップまで行けるか（チェックポイントからも。島に閉じ込められないように橋を渡す）まで検査する。目安：パー4 は直線 220〜260、パー5 は 260〜300 ブロック。水・溶岩はコース端に接しないように置く（溶岩の海の外周は `anchor` 付きの壁でふさぐ）。
 
 ## 物理・操作感の調整ポイント（`CFG`）
+
+- **打ちやすさ**（`CFG.ASSIST`）：ゲージを `GAUGE_SLOW` 倍ゆっくり、ジャスト以外の曲がりを `DISP` 倍、⛳（カップまでの強さ）に `PIN_SNAP` 以内で止めると吸い付く、構えた時におすすめクラブへ自動持ち替え（`AUTO_CLUB`）、カップを `AIM.SNAP_DEG` 以内で向いていれば自動でカップへ。バトルの `REACH` は 4。
 
 - 飛距離（平地・無風・100%）：ドライバー ≈95 / アイアン ≈67 / ウェッジ ≈35 / パター ≈23（グリーン上）ブロック。表示は `YARDS_PER_BLOCK=2.5` でヤード換算。クラブ性能を変えたら smoke の結果（パー前後になるか）を確認。
 - `SURFACES[*]`：`e` 反発、`keep` 着地時の横速度保持、`roll` 転がり減速、`lin` 速度比例減衰、`lie` そこから打つ時の補正。

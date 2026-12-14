@@ -184,23 +184,87 @@ const Core = (() => {
   }
 
   // 見学台（ガラス 3x3）：生成中にプレイヤーを置いてチャンクをロードさせる
+  // 生成待ちの見学台（MINIGAME.PLATFORM_R の広い台＋見えない壁）。待っている間は「スター集め」ミニゲーム
   function placeViewer(s, x, z) {
-    removeViewer(s);
+    removeViewer(s, true);
     const y = BuilderStatic.clearTop() + 4;
     const bx = Math.floor(x), bz = Math.floor(z);
-    const blk = Blocks.get("viewer");
+    const R = CFG.MINIGAME.ON ? CFG.MINIGAME.PLATFORM_R : 1;
+    const blk = Blocks.get("viewer"), wall = Blocks.get("invisWall");
     const cells = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      A.call("setBlock", bx + dx, y, bz + dz, blk);
-      cells.push([bx + dx, y, bz + dz]);
+    A.call("setBlockRect", [bx - R, y, bz - R], [bx + R, y, bz + R], blk);
+    cells.push([[bx - R, y, bz - R], [bx + R, y, bz + R]]);
+    if (R > 1) {
+      for (const w of [[[bx - R - 1, bz - R - 1], [bx + R + 1, bz - R - 1]], [[bx - R - 1, bz + R + 1], [bx + R + 1, bz + R + 1]],
+        [[bx - R - 1, bz - R], [bx - R - 1, bz + R]], [[bx + R + 1, bz - R], [bx + R + 1, bz + R]]]) {
+        const a = [w[0][0], y, w[0][1]], b = [w[1][0], y + 4, w[1][1]];
+        A.call("setBlockRect", a, b, wall);
+        cells.push([a, b]);
+      }
     }
     s.viewer = { x: bx, y, z: bz, cells, movedAt: U.nowMs() };
-    for (const pid of s.order) A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5);
+    for (const pid of s.order) {
+      if (Virt.has(pid)) { A.call("setPosition", pid, bx + 0.5, y + 1.1, bz + 0.5); continue; }
+      A.call("setPosition", pid, bx + 0.5 + U.rand(-R + 1, R - 1), y + 1.1, bz + 0.5 + U.rand(-R + 1, R - 1));
+    }
+    if (CFG.MINIGAME.ON) miniStart(s);
   }
-  function removeViewer(s) {
+  function removeViewer(s, moving) {
     if (!s.viewer) return;
-    for (const c of s.viewer.cells) A.quiet("setBlock", c[0], c[1], c[2], "Air");
+    for (const c of s.viewer.cells) A.quiet("setBlockRect", c[0], c[1], "Air");
     s.viewer = null;
+    if (!moving) miniEnd(s);
+  }
+
+  // ---- ミニゲーム「スター集め」：台の上に浮かぶスターに触れると +1。ジャンプしないと届かないスターもある ----
+  function miniStart(s) {
+    if (!s.mini) s.mini = { score: {}, stars: [], startedAt: U.nowMs() };
+    for (const st of s.mini.stars) MeshMgr.destroy(st.id);
+    s.mini.stars = [];
+    const humans = s.order.filter((p) => !Virt.has(p)).length;
+    const n = Math.min(CFG.MINIGAME.MAX_STARS, 2 + humans);
+    for (let k = 0; k < n; k++) miniSpawn(s);
+    if (!s.mini.told) {
+      s.mini.told = true;
+      for (const pid of s.order) if (!Virt.has(pid)) UI.msg(pid, "⭐ 生成を待つ間にミニゲーム！ 浮かんでいるスターに触れて集めよう（ジャンプで高いスターも）", "#ffe066");
+    }
+  }
+  function miniSpawn(s) {
+    const v = s.viewer; if (!v) return;
+    const R = CFG.MINIGAME.PLATFORM_R - 1;
+    const pos = [v.x + 0.5 + U.rand(-R, R), v.y + 1 + U.rand(0.6, 2.4), v.z + 0.5 + U.rand(-R, R)];
+    const id = MeshMgr.create(tag(s, "mini"), "Box", { width: 0.6, height: 0.6, depth: 0.6, diffuseColor: [1, 0.9, 0.2], emissiveColor: [1, 0.8, 0] }, pos);
+    if (id !== null) s.mini.stars.push({ id, pos });
+  }
+  function miniTick(s) {
+    const m = s.mini; if (!m || !s.viewer) return;
+    for (const pid of s.order) {
+      if (Virt.has(pid)) continue;
+      const p = A.quiet("getPosition", pid); if (!p) continue;
+      for (let k = m.stars.length - 1; k >= 0; k--) {
+        const st = m.stars[k];
+        const dx = st.pos[0] - p[0], dz = st.pos[2] - p[2], dy = st.pos[1] - (p[1] + 0.9);
+        if (dx * dx + dz * dz < 1.1 && Math.abs(dy) < 1.3) {
+          MeshMgr.destroy(st.id); m.stars.splice(k, 1);
+          m.score[pid] = (m.score[pid] || 0) + 1;
+          Fx.sound(pid, CFG.SFX.nice, 0.5, 1.6);
+          Fx.burst(st.pos, [255, 220, 60], 10, 2);
+          UI.flying(pid, "⭐ +1（" + m.score[pid] + "）", 600);
+          miniSpawn(s);
+        }
+      }
+    }
+  }
+  function miniEnd(s) {
+    const m = s.mini; if (!m) return;
+    MeshMgr.destroyTag(tag(s, "mini"));
+    const ranked = Object.keys(m.score).sort((a, b) => m.score[b] - m.score[a]);
+    if (ranked.length) {
+      const w = ranked[0];
+      for (const pid of s.order) if (!Virt.has(pid)) UI.msg(pid, "⭐ ミニゲーム結果：" + ranked.map((p) => s.P[p].name + " " + m.score[p]).join(" / ") + "  🏆 " + s.P[w].name + "（+" + CFG.MINIGAME.WIN_COINS + " コイン）", "#ffe066");
+      Coins.add(w, CFG.MINIGAME.WIN_COINS);
+    }
+    s.mini = null;
   }
 
   function buildTick(s) {
@@ -378,7 +442,12 @@ const Core = (() => {
 
   function enterAim(s, pl) {
     const pid = pl.pid;
-    const club = shotClub(pid, pl, s);
+    let club = shotClub(pid, pl, s);
+    if (CFG.ASSIST.AUTO_CLUB && !Virt.has(pid)) {
+      club = suggestClub(s, pl);
+      A.quiet("setSelectedInventorySlotI", pid, club.slot);
+      pl.selectedSlot = club.slot;
+    }
     // 向いている方向で構える。カップの方をだいたい向いていれば（AIM.SNAP_DEG 以内）カップへぴったり合わせる
     const toCup = dirTo(pl.ball.pos, s.course.cupPos());
     const face = facingDir(pid);
@@ -387,7 +456,7 @@ const Core = (() => {
     const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
     const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
     const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
-    pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
+    pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
     updatePrediction(s, pl, 1);
     updateMapCamera(s, pl, true);
     Anim.address(animEnt(pid));
@@ -405,7 +474,7 @@ const Core = (() => {
     sh.state = "power";
     sh.pinGauge = undefined;
     sh.start = U.nowMs();
-    sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
+    sh.gaugeMs = club.gaugeMs * CFG.ASSIST.GAUGE_SLOW * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
     Anim.backswing(animEnt(pid), club.putter, 1); // テークバック → トップで止まる
     // 打つ方向を後ろから見るカメラ
@@ -519,7 +588,7 @@ const Core = (() => {
       if (f) sh.yaw = f;
     }
     const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id) { sh.club = club; changed = true; }
+    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { sh.club = club; changed = true; }
     const now = U.nowMs();
     if ((changed || sh.dirty) && now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { sh.dirty = false; updatePrediction(s, pl, 1); updateMapCamera(s, pl, false); }
     else if (changed) sh.dirty = true;
@@ -534,7 +603,7 @@ const Core = (() => {
   function powerTick(s, pl) {
     const sh = pl.shot;
     const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id) { // パワー中に持ち替え → 方向指定に戻る
+    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { // パワー中に持ち替え → 方向指定に戻る
       sh.state = "aim"; sh.club = club; sh.dirty = true; UI.clearGauge(pl.pid); updateMapCamera(s, pl, true);
       UI.flying(pl.pid, "クラブ変更：方向指定に戻ります");
       return;
@@ -575,6 +644,9 @@ const Core = (() => {
     gaugeVal = U.clamp(gaugeVal, 0, 1);
     const over = sh.overshoot || 0; // エアホーンで暴走：最大パワー以上で打ってしまう
     if (over) { gaugeVal = 1; rising = false; }
+    // ⛳（カップまでの強さ）の近くで止めたら吸い付く（人のショットだけ）
+    let snapped = false;
+    if (!over && sh.pinGauge !== undefined && sh.pinGauge !== null && Math.abs(gaugeVal - sh.pinGauge) <= CFG.ASSIST.PIN_SNAP) { gaugeVal = sh.pinGauge; rising = true; snapped = true; }
     const power = U.clamp(Math.pow(gaugeVal, club.gaugeCurve || 1), 0.02, 1);
     const lie = lieOf(s, pl);
     const lieDef = s.course.surfDef(lie).lie;
@@ -585,7 +657,7 @@ const Core = (() => {
     let dir = dir0, angleErr = 0, curve = 0;
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
     else if (!just) {
-      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
+      const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : CFG.ASSIST.FALLING_DISP) * (sh.dispMul === undefined ? CFG.ASSIST.DISP : 1) * (snapped ? 0.5 : 1);
       const dm = sh.dispMul === undefined ? 1 : sh.dispMul; // CPU の腕前（曲がりにくさ）
       curve = U.randn() * disp * club.curveMax * dm;
       angleErr = U.randn() * disp * 0.035 * dm;
@@ -603,6 +675,7 @@ const Core = (() => {
     const p = pl.lastShotPos;
     if (lie === SURF.BUNKER) Fx.sandPuff(p); else if (!club.putter) Fx.turfPuff(p);
     Fx.sound(null, club.putter ? CFG.SFX.putt : CFG.SFX.shot, club.putter ? 0.6 : 1, club.putter ? 1.4 : U.rand(0.9, 1.1), p, 50);
+    if (snapped && !just) UI.flying(pid, "⛳ ピッタリ！", 900);
     if (just) {
       Fx.niceShot(p);
       Fx.sound(pid, CFG.SFX.nice, 0.8, 1.2);
@@ -1030,7 +1103,7 @@ const Core = (() => {
     }
     for (const s of all()) {
       guard("session " + s.mode, () => {
-        if (s.phase === "build") buildTick(s);
+        if (s.phase === "build") { buildTick(s); if (s.phase === "build") miniTick(s); }
         if (s.phase === "intro" || s.phase === "play" || s.phase === "holeEnd") moverTick(s);
         if (s.phase === "play") {
           s.terrainAcc = (s.terrainAcc || 0) + ms;

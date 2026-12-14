@@ -127,6 +127,72 @@ const UI = (() => {
   function line(arr, label, value, color) { arr.push(st(label, "#aaaaaa"), st(value + "\n", color || "#ffffff")); }
   const SEP = () => st("━━━━━━━━━━━━━━\n", "#555555");
 
+  // ---------------- ミニマップ（右 HUD。■ の色で地面、カップ・自分・ボール・ライバルを重ねる） ----------------
+  const MM_COL = {
+    0: "#1b1d2a", 1: "#2e7d32", 2: "#66bb6a", 3: "#b2ff59", 4: "#e6d690", 5: "#4fc3f7", 6: "#4a4a4a",
+    7: "#9ccc65", 8: "#b3e5fc", 9: "#ff80ab", 10: "#ff7043", 11: "#ffee58", 12: "#ce93d8",
+  };
+  function minimapBase(s) {
+    if (s._mm && s._mm.course === s.course) return s._mm;
+    const c = s.course, g = c.grid, M = CFG.MINIMAP;
+    const scale = Math.max(g.W / M.W, g.L / M.H);
+    const cols = Math.max(1, Math.ceil(g.W / scale)), rows = Math.max(1, Math.ceil(g.L / scale));
+    const cells = [];
+    for (let r = 0; r < rows; r++) {
+      const row = [];
+      for (let q = 0; q < cols; q++) {
+        // ブロックの中を 3x3 で見て、一番多い地面（橋があれば橋）
+        const cnt = {};
+        let best = 0, bestK = "0";
+        for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) {
+          const x = Math.min(g.W - 1, Math.floor((q + (a + 0.5) / 3) * scale));
+          const z = Math.min(g.L - 1, Math.floor((rows - 1 - r + (b + 0.5) / 3) * scale));
+          const i = z * g.W + x;
+          const k = g.s[i] === SURF.VOID && g.deckH[i] !== NO_DECK ? "deck" : String(g.s[i]);
+          cnt[k] = (cnt[k] || 0) + 1;
+          if (cnt[k] > best) { best = cnt[k]; bestK = k; }
+        }
+        row.push(bestK === "deck" ? "#a1887f" : MM_COL[bestK] || "#2e7d32");
+      }
+      cells.push(row);
+    }
+    s._mm = { course: c, scale, cols, rows, cells };
+    return s._mm;
+  }
+  function minimap(s, pid) {
+    const mm = minimapBase(s), c = s.course;
+    const at = (p) => {
+      const q = Math.floor((p[0] - c.ox) / mm.scale), r = mm.rows - 1 - Math.floor((p[2] - c.oz) / mm.scale);
+      return q >= 0 && r >= 0 && q < mm.cols && r < mm.rows ? r * mm.cols + q : -1;
+    };
+    const over = {};
+    for (const p of s.order) {
+      const q = s.P[p];
+      if (!q || q.holed) continue;
+      if (p !== pid) { const k = at(q.ball.pos); if (k >= 0) over[k] = "#ff6ec7"; }
+    }
+    const me = s.P[pid];
+    if (me && !me.holed) { const k = at(me.ball.pos); if (k >= 0) over[k] = "#ffff00"; }
+    const pp = A.quiet("getPosition", pid);
+    if (pp) { const k = at(pp); if (k >= 0) over[k] = "#00e5ff"; }
+    const kc = at(c.cupPos()); if (kc >= 0) over[kc] = "#ff1744";
+    const out = [];
+    let cur = null;
+    for (let r = 0; r < mm.rows; r++) {
+      for (let q = 0; q < mm.cols; q++) {
+        const k = r * mm.cols + q;
+        const color = over[k] || mm.cells[r][q];
+        if (cur && cur.style.color === color) cur.str += "■";
+        else { cur = st("■", color); out.push(cur); }
+      }
+      if (cur) cur.str += "\n"; else out.push(st("\n", "#ffffff"));
+    }
+    out.push(st("■", "#ff1744"), st("カップ ", "#aaaaaa"), st("■", "#ffff00"), st("ボール ", "#aaaaaa"), st("■", "#00e5ff"), st("自分", "#aaaaaa"));
+    if (s.order.length > 1) out.push(st(" ■", "#ff6ec7"), st("他", "#aaaaaa"));
+    out.push(st("\n", "#ffffff"));
+    return out;
+  }
+
   function sessionHud(s, pid) {
     const R = s.rules;
     const out = [st("⛳ " + CFG.TITLE + "  " + R.title + "\n", R.color)];
@@ -157,6 +223,7 @@ const UI = (() => {
       const sec = Math.max(0, Math.ceil((s.data.deadline - U.nowMs()) / 1000));
       out.push(st((s.data.overtime ? "⏰ OVERTIME " : "⏱ 残り ") + Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60) + "\n", sec <= 10 || s.data.overtime ? "#ff6644" : "#ffcc66"));
     }
+    if (CFG.MINIMAP.ON && s.course && (s.phase === "play" || s.phase === "intro")) { out.push(SEP()); for (const x of minimap(s, pid)) out.push(x); }
     out.push(SEP());
     if (pl && s.course) {
       const toPar = Core.totalToPar(s, pl);

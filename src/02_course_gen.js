@@ -36,6 +36,86 @@ const CourseGen = (() => {
     return Math.sqrt(dx * dx + dz * dz);
   }
 
+  // ---- 自動の地形と構造物（バトル用）----
+  //   ラフにこんもりした丘（高低差）と、テーマ別の塔・家・見張り台・アーチを置く。
+  //   打つライン（ティー→カップ）・ティー・カップ・チェックポイント・アイテムの近くには置かない。
+  function autoDecor(d, W, L, s, h, tx, tz) {
+    let seed = 0;
+    for (const ch of String(d.id || d.name || "x")) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const A = CFG.AUTO_DECOR;
+    const cup = d.cup, keep = [[tx, tz, 16], [cup[0], cup[1], 20]];
+    for (const p of d.cps || []) keep.push([p[0], p[1], 8]);
+    for (const p of d.items || []) keep.push([p[0], p[1], 6]);
+    for (const wp of d.warps || []) { keep.push([wp.at[0], wp.at[1], 6]); keep.push([wp.to[0], wp.to[1], 6]); }
+    // ティー→カップの線（折れ線にはできないので直線）からの距離
+    const lx = cup[0] - tx, lz = cup[1] - tz, ll = Math.hypot(lx, lz) || 1;
+    const offLine = (x, z) => Math.abs((x - tx) * lz - (z - tz) * lx) / ll;
+    const roughOnly = (x, z, r) => {
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        const xx = x + dx, zz = z + dz;
+        if (xx < 1 || zz < 1 || xx >= W - 1 || zz >= L - 1) return false;
+        if (s[zz * W + xx] !== SURF.ROUGH) return false;
+      }
+      return true;
+    };
+    const ok = (x, z, r, used) => {
+      if (offLine(x, z) < A.LINE_CLEAR) return false;
+      for (const k of keep) if (Math.hypot(x - k[0], z - k[1]) < k[2] + r) return false;
+      for (const u of used) if (Math.hypot(x - u[0], z - u[1]) < u[2] + r + A.GAP) return false;
+      return roughOnly(x, z, r);
+    };
+    const cands = [];
+    for (let z = 4; z < L - 4; z += 3) for (let x = 4; x < W - 4; x += 3) cands.push([x, z, rnd()]);
+    cands.sort((a, b) => a[2] - b[2]);
+    const used = [], walls = [], decks = [];
+    const th = (CFG.THEMES[d.theme] || {}).decor || A.DEFAULT;
+    const nMax = Math.min(A.MAX, 1 + Math.floor(L / A.PER_LEN));
+    let nMound = 0, nStruct = 0;
+    for (const c of cands) {
+      if (nMound >= nMax && nStruct >= nMax) break;
+      const x = c[0], z = c[1];
+      // こんもりした丘（ラフだけ持ち上げる＝フェアウェイ脇の土手・高台）
+      if (nMound < nMax && th.mound && ok(x, z, 6, used)) {
+        const r = 5 + Math.floor(rnd() * 4), H = 2 + Math.floor(rnd() * (th.mound - 1));
+        for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx, zz = z + dz;
+          if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
+          const i = zz * W + xx;
+          if (s[i] !== SURF.ROUGH) continue;
+          const q = 1 - (dx * dx + dz * dz) / (r * r);
+          if (q > 0) h[i] += Math.round(H * q);
+        }
+        used.push([x, z, r]); nMound++;
+        continue;
+      }
+      if (nStruct < nMax && ok(x, z, 4, used)) {
+        const kind = th.kinds[Math.floor(rnd() * th.kinds.length)];
+        const g = h[z * W + x];
+        if (kind === "tower") {
+          const r = 1.5 + rnd() * 1.2, hh = th.towerH[0] + Math.floor(rnd() * (th.towerH[1] - th.towerH[0] + 1));
+          walls.push({ circle: [x + 0.5, z + 0.5, r], h: hh });
+          if (rnd() < 0.5) decks.push({ circle: [x + 0.5, z + 0.5, r + 1.6], top: g + hh + 1, t: 1 }); // 見張り台（ボールが乗る）
+        } else if (kind === "house") {
+          const hw = 2 + Math.floor(rnd() * 2), hd = 2 + Math.floor(rnd() * 2), hh = 3 + Math.floor(rnd() * 2);
+          walls.push({ rect: [x - hw, z - hd, x + hw, z + hd], h: hh });
+          decks.push({ rect: [x - hw - 1, z - hd - 1, x + hw + 1, z + hd + 1], top: g + hh + 1, t: 1, s: "rough" }); // 屋根（ひさし）
+        } else if (kind === "arch") {
+          const ang = rnd() * Math.PI, ex = Math.cos(ang) * 4, ez = Math.sin(ang) * 4, hh = 4 + Math.floor(rnd() * 3);
+          walls.push({ circle: [x + 0.5 + ex, z + 0.5 + ez, 1.1], h: hh }, { circle: [x + 0.5 - ex, z + 0.5 - ez, 1.1], h: hh });
+          decks.push({ path: [[x + 0.5 + ex, z + 0.5 + ez], [x + 0.5 - ex, z + 0.5 - ez]], w: 2.4, top: g + hh + 1, t: 1, s: "bridge" });
+        } else if (kind === "pillars") {
+          for (let k = 0; k < 3; k++) {
+            const a = k / 3 * Math.PI * 2 + rnd();
+            walls.push({ circle: [x + 0.5 + Math.cos(a) * 3, z + 0.5 + Math.sin(a) * 3, 0.9], h: th.towerH[0] + Math.floor(rnd() * 4) });
+          }
+        }
+        used.push([x, z, 4]); nStruct++;
+      }
+    }
+    return { walls, decks };
+  }
+
   // セル中心 (px,pz) が図形に含まれるか
   function inShape(sh, px, pz) {
     if (sh.rect) {
@@ -217,6 +297,8 @@ const CourseGen = (() => {
 
     // 整数高さ
     for (let i = 0; i < N; i++) h[i] = Math.round(hf[i]);
+    // 自動の地形・構造物（バトル：d.auto）。ホール id のハッシュで決まるので毎回同じ形になる
+    const auto = d.auto ? autoDecor(d, W, L, s, h, tx, tz) : null;
     const cupX = d.cup[0], cupZ = d.cup[1];
     const greenH = Math.round(hf[cupZ * W + cupX]) + (d.greenRaise || 0);
     const teeH = Math.round(hf[tz * W + tx]) + (d.teeRaise || 0);
@@ -275,10 +357,10 @@ const CourseGen = (() => {
         }
       }
     };
-    solid(d.walls, OBST.WALL);
+    solid(auto ? (d.walls || []).concat(auto.walls) : d.walls, OBST.WALL);
     solid(d.bumpers, OBST.BUMPER);
     // 浮いた床（橋・アーチ・トンネルの天井・上層）
-    for (const dk of d.decks || []) {
+    for (const dk of auto ? (d.decks || []).concat(auto.decks) : (d.decks || [])) {
       const code = SURF_BY_KEY[dk.s || "fairway"];
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (!inShape(dk, x + 0.5, z + 0.5)) continue;
@@ -904,12 +986,39 @@ function makeBuilder(arena) {
     return ok;
   }
 
-  function rect(x, y1, z, y2, name) {
+  // ---- 1 列の中身をいったん集めて（後に書いた方が勝つ）、隣の列と同じ区間はまとめて 1 回の setBlockRect にする ----
+  let col = [];
+  function put(y1, y2, name) {
     if (y2 < y1) return 0;
-    if (y1 === y2) { api.setBlock(x, y1, z, name); return 1; }
-    api.setBlockRect([x, y1, z], [x, y2, z], name);
+    const out = [];
+    for (const g of col) {
+      if (g[1] < y1 || g[0] > y2) { out.push(g); continue; }
+      if (g[0] < y1) out.push([g[0], y1 - 1, g[2]]);
+      if (g[1] > y2) out.push([y2 + 1, g[1], g[2]]);
+    }
+    out.push([y1, y2, name]);
+    col = out;
     return y2 - y1 + 1;
   }
+  function rect(x, y1, z, y2, name) { return put(y1, y2, name); }
+  function put1(y, name) { put(y, y, name); }
+  // x 方向に続く同じ区間（y1, y2, ブロック）をまとめる
+  let runs = {};
+  function flushRun(r) {
+    if (r.x0 === r.x1 && r.y1 === r.y2) api.setBlock(r.x0, r.y1, r.z, r.name);
+    else api.setBlockRect([r.x0, r.y1, r.z], [r.x1, r.y2, r.z], r.name);
+  }
+  function addColumn(wx, wz) {
+    for (const k in runs) { const r = runs[k]; if (r.z !== wz || r.x1 !== wx - 1) { flushRun(r); delete runs[k]; } }
+    for (const g of col) {
+      const k = g[0] + "|" + g[1] + "|" + g[2];
+      const r = runs[k];
+      if (r) r.x1 = wx;
+      else runs[k] = { x0: wx, x1: wx, z: wz, y1: g[0], y2: g[1], name: g[2] };
+    }
+    col = [];
+  }
+  function flushAll() { for (const k in runs) flushRun(runs[k]); runs = {}; }
 
   // 地表の y（void は null）
   function topAt(g, x, z) {
@@ -969,7 +1078,7 @@ function makeBuilder(arena) {
       if (!hasDeck) { save(0, -1, 0, null); return n; }
       const dTop = CFG.BASE_Y + g.deckH[i], dBot = Math.max(fy, dTop - g.deckT[i] + 1);
       n += rect(wx, dBot, wz, Math.min(cy, dTop - 1), job.blocks.deck);
-      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      if (dTop <= cy) { put1(dTop, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
       save(dBot, Math.min(cy, dTop), 0, null);
       return n;
     }
@@ -993,7 +1102,7 @@ function makeBuilder(arena) {
       n += rect(wx, lo, wz, top - 1, soil);
     }
     const isCup = x === g.cup[0] && z === g.cup[1];
-    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc, i)); n++;
+    put1(top, isCup ? "Air" : surfBlock(sc, i)); n++;
     // 上空：前回置いた一番上まで掃除
     if (pHi > top) n += rect(wx, top + 1, wz, Math.min(cy, pHi), "Air");
     let hi = top;
@@ -1010,7 +1119,7 @@ function makeBuilder(arena) {
     if (g.leafHi[i] >= g.leafLo[i]) {
       for (let y = Math.max(top + 1, g.leafLo[i]); y <= Math.min(cy, g.leafHi[i]); y++) {
         if (ot > -9999 && y < ot) continue;
-        api.setBlock(wx, y, wz, job.blocks.leaves); n++;
+        put1(y, job.blocks.leaves); n++;
         if (y > hi) hi = y;
       }
     }
@@ -1019,7 +1128,7 @@ function makeBuilder(arena) {
       const dTop = CFG.BASE_Y + g.deckH[i];
       const dBot = dTop - g.deckT[i] + 1;
       n += rect(wx, Math.max(fy, dBot), wz, Math.min(cy, dTop - 1), job.blocks.deck);
-      if (dTop <= cy) { api.setBlock(wx, dTop, wz, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
+      if (dTop <= cy) { put1(dTop, g.deckB[i] === "bridge" ? job.blocks.bridge : surfBlock(g.deckS[i])); n++; }
       hi = Math.max(hi, Math.min(cy, dTop));
       lo = Math.min(lo, Math.max(fy, dBot));
     }
@@ -1040,7 +1149,8 @@ function makeBuilder(arena) {
     const tryCol = (ci) => {
       const xz = colXZ(ci);
       if (!force && !chunkLoaded(arena.x + xz[0], arena.z + xz[1])) return false;
-      try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
+      col = [];
+      try { used += buildColumn(ci); addColumn(arena.x + xz[0], arena.z + xz[1]); } catch (e) { col = []; Log.err("buildColumn", e); used += 20; }
       return true;
     };
     let k = 0;
@@ -1058,6 +1168,7 @@ function makeBuilder(arena) {
       }
       job.deferred = keep;
     }
+    flushAll();
     const remaining = (job.total - job.next) + job.deferred.length;
     const progress = 1 - remaining / job.total;
     if (remaining === 0) {
