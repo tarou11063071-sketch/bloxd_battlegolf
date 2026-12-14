@@ -11,14 +11,16 @@
 // 地形ギミック（設計図のキー。詳しい書式は 03_courses_normal.js 先頭と courses_battle/00_index.js）
 //   heights : 高さの加工（set / add / ramp / pipe / cone / pyramid）→ 急斜面・段差・高台・螺旋・ハーフパイプ
 //   paint s : ice（氷床）/ jump（ジャンプ台。v:[vx,vy,vz] で打ち出し速度）/ lava（溶岩）/ void（奈落）
+//             boost（ダッシュパネル。v:[vx,vz] = 転がるボールをこの向き・速さまで加速。人も押し出す）
+//   warps   : [{ at:[x,z], r?, to:[x,z], v?:[vx,vy,vz] }] ワープホール。at の円に入ったボール・人が to へ飛ぶ（出口で速度 v）
 //   bumpers : 跳ね返りブロック（ボールを加速して反射・プレイヤーを弾く）
 //   decks   : 宙に浮いた床（橋・アーチ・トンネルの天井・2 階建ての上層）。下をくぐれる
 //   movers  : 動くバンパー（回転バー spin / 往復ブロック slide）
 //   cps     : チェックポイント（バトル）
 // =====================================================================
 
-const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7, ICE: 8, JUMP: 9, LAVA: 10 };
-const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7, ice: 8, jump: 9, lava: 10 };
+const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7, ICE: 8, JUMP: 9, LAVA: 10, BOOST: 11, WARP: 12 };
+const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7, ice: 8, jump: 9, lava: 10, boost: 11, warp: 12 };
 const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3, BUMPER: 4 };
 const NO_DECK = -9999;
 const isHazard = (code) => code === SURF.WATER || code === SURF.LAVA;
@@ -168,6 +170,8 @@ const CourseGen = (() => {
       if (code === undefined) continue;
       let pi = -1;
       if (code === SURF.JUMP) { pi = pads.length; pads.push({ v: p.v || [0, 14, 9], keep: !!p.keep }); }
+      else if (code === SURF.BOOST) { pi = pads.length; pads.push({ boost: p.v || [0, 16] }); }
+      else if (code === SURF.WARP) continue; // ワープは warps で置く
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (!inShape(p, x + 0.5, z + 0.5)) continue;
         const i = z * W + x;
@@ -187,6 +191,25 @@ const CourseGen = (() => {
     const tx = d.tee[0], tz = d.tee[1];
     for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
       if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) { s[z * W + x] = SURF.TEE; padIdx[z * W + x] = -1; }
+    }
+
+    // ワープホール（入口の円）。出口は to のセル
+    const warps = [];
+    for (const w of d.warps || []) {
+      const r = w.r || 1.6;
+      const ex = Math.floor(w.to[0]), ez = Math.floor(w.to[1]);
+      if (ex < 0 || ez < 0 || ex >= W || ez >= L) throw new Error("warp exit out of hole: " + d.id);
+      const pi = pads.length;
+      const wp = { warp: true, k: warps.length, at: w.at.slice(), r, to: [ex, ez], v: w.v || [0, 7, 0], cells: [] };
+      pads.push(wp);
+      warps.push(wp);
+      for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
+        const dx = x + 0.5 - w.at[0], dz = z + 0.5 - w.at[1];
+        if (dx * dx + dz * dz > r * r) continue;
+        const i = z * W + x;
+        if (s[i] === SURF.VOID) continue;
+        s[i] = SURF.WARP; padIdx[i] = pi; wp.cells.push(i);
+      }
     }
 
     // 整数高さ
@@ -297,6 +320,11 @@ const CourseGen = (() => {
 
     if (s[cupZ * W + cupX] !== SURF.GREEN) throw new Error("cup is not on green: " + d.id);
     if (s[tz * W + tx] !== SURF.TEE) throw new Error("tee is on void: " + d.id);
+    for (const wp of warps) {
+      const j = wp.to[1] * W + wp.to[0];
+      if ((s[j] === SURF.VOID && deckH[j] === NO_DECK) || isHazard(s[j]) || s[j] === SURF.WARP) throw new Error("warp exit must be on solid ground: " + d.id);
+      if (!wp.cells.length) throw new Error("warp entrance is empty: " + d.id);
+    }
 
     // 斜面の傾き（転がるボールに加える）：周囲 ±2 セルの高さの差
     const sx = new Array(N).fill(0), sz = new Array(N).fill(0);
@@ -330,7 +358,7 @@ const CourseGen = (() => {
 
     return {
       id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4], windDir: d.windDir,
-      theme: d.theme || "meadow", items, cps, route: d.route || "", movers: (d.movers || []).slice(),
+      theme: d.theme || "meadow", items, cps, route: d.route || "", movers: (d.movers || []).slice(), warps,
       W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks, padIdx, pads, deckH, deckT, deckS, deckB, sx, sz,
       tee: [tx, tz], cup: [cupX, cupZ],
     };
@@ -767,8 +795,23 @@ function makeBuilder(arena) {
   function floorY() { return BuilderStatic.floorY(); }
   function clearTop() { return BuilderStatic.clearTop(); }
 
-  function surfBlock(code) {
+  function surfBlock(code, i) {
     const B = (k) => Blocks.theme(job.grid.theme, k);
+    const g = job.grid;
+    if ((code === SURF.BOOST || code === SURF.WARP) && i !== undefined && i >= 0) {
+      const pd = g.padIdx[i] >= 0 ? g.pads[g.padIdx[i]] : null;
+      const x = i % g.W + 0.5, z = Math.floor(i / g.W) + 0.5;
+      if (code === SURF.BOOST && pd && pd.boost) {
+        // 進行方向に向いた「く」の字の矢印模様
+        const l = Math.hypot(pd.boost[0], pd.boost[1]) || 1, ux = pd.boost[0] / l, uz = pd.boost[1] / l;
+        const along = x * ux + z * uz, perp = Math.abs(-x * uz + z * ux);
+        return ((Math.floor(along - perp * 0.9) % 4) + 4) % 4 < 2 ? B("boost") : B("boost2");
+      }
+      if (code === SURF.WARP && pd && pd.warp) {
+        const d = Math.hypot(x - pd.at[0], z - pd.at[1]);
+        return d > pd.r - 0.75 ? B("warpEdge") : B("warp");
+      }
+    }
     switch (code) {
       case SURF.FAIRWAY: return B("fairway");
       case SURF.GREEN: return B("green");
@@ -779,6 +822,8 @@ function makeBuilder(arena) {
       case SURF.ICE: return B("ice");
       case SURF.JUMP: return B("jump");
       case SURF.LAVA: return B("lava");
+      case SURF.BOOST: return B("boost");
+      case SURF.WARP: return B("warp");
       default: return B("rough");
     }
   }
@@ -906,7 +951,7 @@ function makeBuilder(arena) {
       n += rect(wx, lo, wz, top - 1, soil);
     }
     const isCup = x === g.cup[0] && z === g.cup[1];
-    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
+    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc, i)); n++;
     // 上空：前回置いた一番上まで掃除
     if (pHi > top) n += rect(wx, top + 1, wz, Math.min(cy, pHi), "Air");
     let hi = top;

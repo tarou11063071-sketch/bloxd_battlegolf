@@ -210,6 +210,8 @@ const UI = (() => {
         const stg = BattleCourses.stage(inf.stage);
         out.push(st("STAGE " + inf.stage + "「" + stg.name + "」" + stg.theme + "\n", "#ffaa88"));
         out.push(st("!stage 1〜" + BattleCourses.count() + " で変更\n", "#aaaaaa"));
+        out.push(st("🤖 " + inf.cpu + "\n", "#c8b4ff"));
+        out.push(st("!cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix\n", "#aaaaaa"));
       }
       if (s) out.push(st("ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）\n", "#ffcc66"));
       if (m === "score") {
@@ -251,9 +253,11 @@ const UI = (() => {
       "・バトル：打順なしの乱戦。自分のボールまで走って打つ（2.5 ブロック以内）。紫のスーツケースでアイテム（最大 3 個・6〜8 番を選んで右クリック、Q で捨てる）",
       "   クラブで相手を殴るとスタン＋自分がスピード UP / V でダイブ（飛び道具を避ける・ぶつかった相手のアイテムを奪う）",
       "   赤いチェックポイントを通ると緑に。池・溶岩・奈落に落ちたら最後のチェックポイントから復帰",
-      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム。1 人なら CPU が相手",
+      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム",
+      "   CPU：待機部屋の CPU パッドか !cpu 0〜" + CFG.BATTLE.CPU_MAX + "（人数）/ !cpu easy|normal|hard|mix（強さ）。キャラごとに性格が違う",
       "・地形：オレンジ＝ジャンプ台 / 水色＝氷床（よく滑る）/ ピンク＝バンパー（強く跳ね返る）/ 溶岩＝1 打罰",
-      "・コマンド: !home !golf !score !battle !join !start !stage N !retry !restart !score !quit",
+      "   黄色の矢印＝ダッシュパネル（転がる球と人を加速）/ 紫の渦＝ワープ（球も人も出口へ）",
+      "・コマンド: !home !golf !score !battle !join !start !stage N !cpu N !retry !restart !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");
   }

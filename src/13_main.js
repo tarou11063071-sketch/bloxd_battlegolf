@@ -95,6 +95,7 @@ const Main = (() => {
         return false;
       }
       case "!stage": Hub.setStage(pid, parts[1]); return false;
+      case "!cpu": Hub.cpuCommand(pid, parts.slice(1)); return false;
       case "!retry": if (s && s.rules.onRetry) s.rules.onRetry(s, s.P[pid]); return false;
       case "!restart": if (s && s.rules.restart) s.rules.restart(s); return false;
       case "!end": case "!quit":

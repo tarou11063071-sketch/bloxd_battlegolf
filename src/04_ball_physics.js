@@ -221,6 +221,19 @@ const BallPhysics = (() => {
       }
     }
 
+    // ---- ワープホール：触れたら出口へ（出口で速度 v）----
+    if (sNew === SURF.WARP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0 && course.cellTopCenter) {
+      const pd = course.pad(ni);
+      if (pd && pd.warp) {
+        const ex = course.cellTopCenter(pd.to[0], pd.to[1]);
+        pos[0] = ex[0]; pos[1] = ex[1] + R + 0.3; pos[2] = ex[2];
+        vel[0] = pd.v[0]; vel[1] = pd.v[1]; vel[2] = pd.v[2];
+        ball.onGround = false;
+        ball.padCd = 0.8;
+        ball.curve = [0, 0];
+        return { type: "warp", k: pd.k };
+      }
+    }
     // ---- ジャンプ台：触れたら打ち出す ----
     if (sNew === SURF.JUMP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0) {
       const pd = course.pad(ni);
@@ -254,6 +267,20 @@ const BallPhysics = (() => {
             slopeA = Math.sqrt(sl[0] * sl[0] + sl[1] * sl[1]) * P.SLOPE_ACCEL;
           }
         }
+        // ダッシュパネル：進行方向へ加速（横ずれは減衰）
+        if (sNew === SURF.BOOST && !lvN.deck) {
+          const pd = course.pad(ni);
+          if (pd && pd.boost) {
+            const bl = Math.hypot(pd.boost[0], pd.boost[1]) || 1, ux = pd.boost[0] / bl, uz = pd.boost[1] / bl;
+            const along = vel[0] * ux + vel[2] * uz;
+            const lat = [vel[0] - ux * along, vel[2] - uz * along];
+            const k = Math.max(0, 1 - P.BOOST_LAT_DAMP * dt);
+            const na = Math.max(along, bl);
+            vel[0] = ux * na + lat[0] * k; vel[2] = uz * na + lat[1] * k;
+            if (!(ball.boostCd > 0)) { ball.boostCd = 0.6; note = note || { type: "boost" }; }
+          }
+        }
+        if (ball.boostCd > 0) ball.boostCd -= dt;
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;

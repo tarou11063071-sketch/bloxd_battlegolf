@@ -1,5 +1,5 @@
 // =====================================================================
-// Bloxd Golf  World Code  (version 0.4.0)
+// Bloxd Golf  World Code  (version 0.5.0)
 // 自動生成ファイル：直接編集せず src/ を編集して `node build.js` を実行してください。
 // 使い方：Bloxd.io のワールドで F8 → World Code にこのファイルの中身を全部貼り付けて保存。
 // files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 07_mode_normal.js, 08_mode_score.js, 09_mode_battle.js, 10_items.js, 10b_cpu.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
@@ -191,7 +191,7 @@ const Db = (() => {
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.4.0",
+  VERSION: "0.5.0",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -210,7 +210,7 @@ const CFG = {
   H_MAX: 18,
   CLEAR_HEIGHT: 28,      // BASE_Y から上をこの高さまで Air で掃除する（前ホールの残骸・木・橋を消す）
   MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
-  MAX_HOLE_L: 230,
+  MAX_HOLE_L: 330,
   // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
   //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
   SCENERY: { ON: true, MARGIN: 22 },
@@ -263,6 +263,7 @@ const CFG = {
     BUMPER_MAX: 26,
     SLOPE_ACCEL: 6.5,     // 斜面を転がる時の加速（傾き 1 = 45°あたり）
     PAD_CD: 0.35,         // ジャンプ台の再発動までの秒数
+    BOOST_LAT_DAMP: 2.5,  // ダッシュパネル：進行方向と直交する速度の減衰（1 秒あたり）
   },
 
   // ---- 地形ギミック（プレイヤー側の効果） ----
@@ -270,6 +271,9 @@ const CFG = {
     PLAYER_PAD_H: 0.9,    // ジャンプ台の速度 → プレイヤーへ与える速度の倍率（横）
     PLAYER_PAD_V: 1.35,   //                                          （縦）
     PLAYER_PAD_CD_MS: 700,
+    BOOST_PLAYER: 9,      // ダッシュパネルに乗ったプレイヤーへの水平インパルス
+    BOOST_CD_MS: 450,
+    WARP_CD_MS: 1500,     // ワープ（人）の再発動までの時間
     ICE_FRICTION: 0.12,   // 氷床の上の groundFrictionScale（1 = 通常）
     BUMPER_KNOCK: 11,     // バンパー・回転バーに触れたプレイヤーへのノックバック
     BUMPER_CD_MS: 650,
@@ -297,6 +301,8 @@ const CFG = {
     8: { key: "ice",     name: "氷床",       e: 0.28, keep: 0.97, roll: 0.45, lin: 0.04, lie: { power: 0.95, disp: 1.25, wedgePower: 0.95 } },
     9: { key: "jump",    name: "ジャンプ台", e: 0.3,  keep: 0.9,  roll: 4,    lin: 0.3, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
     10: { key: "lava",   name: "溶岩",       e: 0,    keep: 0,    roll: 99,   lin: 9,   lie: { power: 1, disp: 1, wedgePower: 1 } },
+    11: { key: "boost",  name: "ダッシュパネル", e: 0.3, keep: 0.9, roll: 3,    lin: 0.2, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
+    12: { key: "warp",   name: "ワープ",     e: 0.3,  keep: 0.9,  roll: 4,    lin: 0.3, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
   },
 
   // ---- クラブ ---------------------------------------------------------
@@ -349,8 +355,11 @@ const CFG = {
   // ---- バトルゴルフ ----
   BATTLE: {
     REACH: 2.5,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
-    HOLE_TIME_MS: 170000,       // 1 ホールの制限時間
-    OVERTIME_MS: 25000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り
+    HOLE_TIME_MS: 170000,       // 1 ホールの制限時間（最低）。長いホールは下の式で延びる
+    HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
+    HOLE_TIME_PER_PAR_MS: 25000,
+    HOLE_TIME_PER_BLOCK_MS: 300,
+    OVERTIME_MS: 45000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り（ホールが長いので 45 秒）
     POINTS: [10, 8, 6, 5, 4, 3, 2, 1], // ゴール順位ポイント
     STROKE_BONUS_BASE: 3,       // 打数ボーナス = max(0, PAR + この値 - 打数)
     KO_POINT: 2,                // 相手をスタンさせた 1 回あたり
@@ -369,12 +378,53 @@ const CFG = {
     DIVE_IFRAME_MS: 650,        // ダイブ中は飛び道具を避けられる
     DIVE_SPEED: 15, DIVE_UP: 3.5,
     VOID_Y: -7,                 // BASE_Y からこれより下に落ちたプレイヤーはチェックポイントへ
-    CPU: true,                  // 1 人で始めたら CPU ライバルを追加
-    CPU_NAME: "🤖 CPU",
-    CPU_SPEED: 5.2,             // CPU の走る速さ（ブロック/秒）
-    CPU_THINK_MS: 1300,
-    CPU_AIM_ERR_DEG: 2.2,
-    CPU_POWER_ERR: 0.05,
+    CPU: true,                  // CPU ライバルを使う
+    CPU_DEFAULT: 1,             // 待機部屋の CPU 人数の初期値（!cpu N / CPU パッドで 0〜CPU_MAX。合計 MAX_PLAYERS 人まで）
+    CPU_MAX: 7,
+    CPU_LEVEL_DEFAULT: "normal",
+    CPU_LEVEL_ORDER: ["easy", "normal", "hard", "mix"],
+    CPU_SPEED: 5.2,             // CPU の走る速さ（ブロック/秒）。強さ・性格の speed を掛ける
+    CPU_THINK_MS: 1300,         // ショットを考える時間（最低）。強さの think を掛ける
+    CPU_EVAL_PER_TICK: 110,     // 全 CPU 合計で 1 tick に評価するショット候補数（重さの上限）
+    CPU_GRAVITY: 26,            // CPU の体の重力（ジャンプ台・ノックバック）
+    CPU_JUMP_V: 8.6,            // 1 段の段差を跳び上がる初速
+    CPU_CHAT: true,             // CPU のひとこと（チャット）
+    CPU_CHAT_GAP_MS: 3500,      // 全 CPU 共通のひとことの最短間隔
+    // 強さ：aim 方向のブレ(度) / power パワーのブレ / disp 曲がり（フック・スライス）の大きさ / mishit ミスショット率 / speed 走る速さ / think 考える時間 /
+    //       react 反応の遅さ / item アイテムを使う積極性 / punch 殴る積極性 / dodge 飛び道具をダイブで避ける率 / mine 地雷を解除する率
+    CPU_LEVELS: {
+      easy:   { name: "よわい", stars: "★",   aim: 5.0, power: 0.11,  disp: 0.75, mishit: 0.12,  speed: 0.82, think: 1.5,  react: 1.7, item: 0.45, punch: 0.25, dodge: 0.1,  mine: 0.1 },
+      normal: { name: "ふつう", stars: "★★",  aim: 2.3, power: 0.055, disp: 0.4,  mishit: 0.05,  speed: 1.0,  think: 1.0,  react: 1.0, item: 0.75, punch: 0.5,  dodge: 0.35, mine: 0.5 },
+      hard:   { name: "つよい", stars: "★★★", aim: 0.9, power: 0.022, disp: 0.15, mishit: 0.015, speed: 1.12, think: 0.75, react: 0.6, item: 1.0,  punch: 0.75, dodge: 0.7,  mine: 0.9 },
+    },
+    // CPU のキャラクター（順番に参戦）。skin = NPC スキン（head テクスチャ）/ 性格の倍率 / ひとこと
+    //   aim・power はブレの倍率（小さいほど正確）、box はアイテムを拾いに寄り道する距離
+    CPU_ROSTER: [
+      { name: "ボギー教授", skin: "wizard", style: "精密", speed: 0.92, aim: 0.7, power: 0.8, item: 0.8, punch: 0.4, box: 5,
+        lines: { start: ["ふぉっふぉ、物理の授業を始めようかの", "風を読むのじゃ"], nice: ["計算どおりじゃ", "美しい放物線じゃろ？"], bad: ["むぅ…風の計算を誤ったか", "これも研究じゃ"],
+          cup: ["証明終了じゃ！", "QED！"], hit: ["老体になにをする！"], attack: ["失礼するぞ", "実験台になってもらおう"], item: ["これは便利な発明品じゃ"] } },
+      { name: "ダッシュ健太", skin: "trader_blue", style: "俊足", speed: 1.22, aim: 1.25, power: 1.2, item: 1, punch: 0.6, box: 9,
+        lines: { start: ["よーいドン！ 走りなら負けない！", "全力ダッシュでいくぜ！"], nice: ["よっしゃ！", "いい感じ！"], bad: ["うわっ、焦りすぎた！", "やべっ"],
+          cup: ["一番乗りー！", "スピードが命！"], hit: ["いってぇ！", "ちょっ、待って！"], attack: ["お先にっ！", "どいてどいてー！"], item: ["これで加速だ！"] } },
+      { name: "狩人ロレンツォ", skin: "monster_hunter_lorenzo", style: "乱暴", speed: 1.05, aim: 1.1, power: 1, item: 1.3, punch: 1.6, box: 8,
+        lines: { start: ["獲物はどこだ…", "全員まとめて狩ってやる"], nice: ["ふん、当然だ"], bad: ["チッ…"],
+          cup: ["狩り完了だ", "次の獲物は誰だ？"], hit: ["やるじゃねえか…覚えてろ", "ぐっ…！"], attack: ["逃がさねえぞ！", "そこだっ！"], item: ["くらえ！", "ロックオン！"] } },
+      { name: "農家のミノル", skin: "farmer", style: "堅実", speed: 0.95, aim: 0.85, power: 0.85, item: 0.6, punch: 0.3, box: 4,
+        lines: { start: ["のんびりいくべ〜", "今日はいい天気だなや"], nice: ["おお、よう飛んだ！", "いい土だべ"], bad: ["あれま〜", "畑に落ちたべか？"],
+          cup: ["ぽとっと入ったべ", "収穫だべ！"], hit: ["痛てて…なにすんだべ", "おっとっと"], attack: ["ちょいと失礼"], item: ["これ使ってみるべ"] } },
+      { name: "シェフ・ピエール", skin: "chef", style: "強気", speed: 1.0, aim: 1.15, power: 1.1, item: 1, punch: 0.8, box: 7,
+        lines: { start: ["今日のメインディッシュはバーディーです", "ボナペティ！"], nice: ["トレビアン！", "最高の焼き加減！"], bad: ["マンマミーア…", "焦がしてしまった"],
+          cup: ["一皿完成！", "セ・ボン！"], hit: ["厨房で暴れないで！"], attack: ["スパイスを効かせますよ"], item: ["特製レシピです！"] } },
+      { name: "画伯スペンサー", skin: "painter_spencer", style: "トリッキー", speed: 1.0, aim: 1.05, power: 1, item: 1.6, punch: 0.7, box: 12,
+        lines: { start: ["キャンバスはこのコースさ", "芸術的なゴルフを見せよう"], nice: ["傑作だ！", "いい色が出た！"], bad: ["抽象画になっちゃった", "これも味だね"],
+          cup: ["サインを入れておこう", "完成！"], hit: ["絵の具がこぼれた！"], attack: ["ひと筆いれちゃう"], item: ["アートは爆発だ！", "仕掛けを描いたよ"] } },
+      { name: "将軍", skin: "general", style: "狙撃", speed: 1.0, aim: 0.6, power: 0.75, item: 1.2, punch: 0.9, box: 6,
+        lines: { start: ["全軍、前進！", "作戦開始だ"], nice: ["命中！", "見事な着弾だ"], bad: ["撤退だ…", "作戦失敗か"],
+          cup: ["任務完了！", "勝利は我が軍に！"], hit: ["奇襲だと!?", "ぬう…！"], attack: ["突撃ー！", "前線を押し上げろ！"], item: ["砲撃用意！", "撃てーっ！"] } },
+      { name: "商人マルコ", skin: "trader", style: "集め屋", speed: 1.05, aim: 1.0, power: 1, item: 1.1, punch: 0.5, box: 15,
+        lines: { start: ["今日もいい商売になりそうだ", "アイテムはみんないただくよ"], nice: ["儲かった！", "いい取引だ"], bad: ["大損だ…", "こりゃ赤字だな"],
+          cup: ["毎度ありっ！", "決済完了！"], hit: ["商品に傷がつく！"], attack: ["お代は結構！"], item: ["新商品のお試しだ！", "特売品だよ！"] } },
+    ],
   },
 
   // ---- 全 17 種アイテム（バトルゴルフ） ----
@@ -535,6 +585,10 @@ const CFG = {
     // ---- 地形ギミック ----
     ice:     ["Ice", "Ice Bricks", "Light Blue Concrete"],
     jump:    ["Orange Concrete", "Yellow Concrete"],
+    boost:   ["Yellow Neon", "Yellow Concrete"],       // ダッシュパネル（矢印模様の明るい方）
+    boost2:  ["Orange Neon", "Orange Concrete"],       //                （暗い方）
+    warp:    ["Purple Neon", "Purple Concrete"],       // ワープホールの中心
+    warpEdge:["Magenta Neon", "Magenta Concrete"],     //              縁
     bumper:  ["Pink Concrete", "Magenta Concrete"],
     lava:    ["Lava", "Water"],
     deck:    ["Smooth Stone", "Stone Bricks"],     // 橋・トンネルの天井・上層の本体
@@ -587,6 +641,8 @@ const CFG = {
     pad: "jump",
     bumper: "hit",
     cp: "levelUp",
+    boost: "jump",
+    warp: "levelUp",
   },
 };
 
@@ -604,14 +660,16 @@ const CFG = {
 // 地形ギミック（設計図のキー。詳しい書式は 03_courses_normal.js 先頭と courses_battle/00_index.js）
 //   heights : 高さの加工（set / add / ramp / pipe / cone / pyramid）→ 急斜面・段差・高台・螺旋・ハーフパイプ
 //   paint s : ice（氷床）/ jump（ジャンプ台。v:[vx,vy,vz] で打ち出し速度）/ lava（溶岩）/ void（奈落）
+//             boost（ダッシュパネル。v:[vx,vz] = 転がるボールをこの向き・速さまで加速。人も押し出す）
+//   warps   : [{ at:[x,z], r?, to:[x,z], v?:[vx,vy,vz] }] ワープホール。at の円に入ったボール・人が to へ飛ぶ（出口で速度 v）
 //   bumpers : 跳ね返りブロック（ボールを加速して反射・プレイヤーを弾く）
 //   decks   : 宙に浮いた床（橋・アーチ・トンネルの天井・2 階建ての上層）。下をくぐれる
 //   movers  : 動くバンパー（回転バー spin / 往復ブロック slide）
 //   cps     : チェックポイント（バトル）
 // =====================================================================
 
-const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7, ICE: 8, JUMP: 9, LAVA: 10 };
-const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7, ice: 8, jump: 9, lava: 10 };
+const SURF = { VOID: 0, ROUGH: 1, FAIRWAY: 2, GREEN: 3, BUNKER: 4, WATER: 5, OB: 6, TEE: 7, ICE: 8, JUMP: 9, LAVA: 10, BOOST: 11, WARP: 12 };
+const SURF_BY_KEY = { void: 0, rough: 1, fairway: 2, green: 3, bunker: 4, water: 5, ob: 6, tee: 7, ice: 8, jump: 9, lava: 10, boost: 11, warp: 12 };
 const OBST = { NONE: 0, TRUNK: 1, WALL: 2, STAKE: 3, BUMPER: 4 };
 const NO_DECK = -9999;
 const isHazard = (code) => code === SURF.WATER || code === SURF.LAVA;
@@ -761,6 +819,8 @@ const CourseGen = (() => {
       if (code === undefined) continue;
       let pi = -1;
       if (code === SURF.JUMP) { pi = pads.length; pads.push({ v: p.v || [0, 14, 9], keep: !!p.keep }); }
+      else if (code === SURF.BOOST) { pi = pads.length; pads.push({ boost: p.v || [0, 16] }); }
+      else if (code === SURF.WARP) continue; // ワープは warps で置く
       for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
         if (!inShape(p, x + 0.5, z + 0.5)) continue;
         const i = z * W + x;
@@ -780,6 +840,25 @@ const CourseGen = (() => {
     const tx = d.tee[0], tz = d.tee[1];
     for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
       if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) { s[z * W + x] = SURF.TEE; padIdx[z * W + x] = -1; }
+    }
+
+    // ワープホール（入口の円）。出口は to のセル
+    const warps = [];
+    for (const w of d.warps || []) {
+      const r = w.r || 1.6;
+      const ex = Math.floor(w.to[0]), ez = Math.floor(w.to[1]);
+      if (ex < 0 || ez < 0 || ex >= W || ez >= L) throw new Error("warp exit out of hole: " + d.id);
+      const pi = pads.length;
+      const wp = { warp: true, k: warps.length, at: w.at.slice(), r, to: [ex, ez], v: w.v || [0, 7, 0], cells: [] };
+      pads.push(wp);
+      warps.push(wp);
+      for (let z = 0; z < L; z++) for (let x = 0; x < W; x++) {
+        const dx = x + 0.5 - w.at[0], dz = z + 0.5 - w.at[1];
+        if (dx * dx + dz * dz > r * r) continue;
+        const i = z * W + x;
+        if (s[i] === SURF.VOID) continue;
+        s[i] = SURF.WARP; padIdx[i] = pi; wp.cells.push(i);
+      }
     }
 
     // 整数高さ
@@ -890,6 +969,11 @@ const CourseGen = (() => {
 
     if (s[cupZ * W + cupX] !== SURF.GREEN) throw new Error("cup is not on green: " + d.id);
     if (s[tz * W + tx] !== SURF.TEE) throw new Error("tee is on void: " + d.id);
+    for (const wp of warps) {
+      const j = wp.to[1] * W + wp.to[0];
+      if ((s[j] === SURF.VOID && deckH[j] === NO_DECK) || isHazard(s[j]) || s[j] === SURF.WARP) throw new Error("warp exit must be on solid ground: " + d.id);
+      if (!wp.cells.length) throw new Error("warp entrance is empty: " + d.id);
+    }
 
     // 斜面の傾き（転がるボールに加える）：周囲 ±2 セルの高さの差
     const sx = new Array(N).fill(0), sz = new Array(N).fill(0);
@@ -923,7 +1007,7 @@ const CourseGen = (() => {
 
     return {
       id: d.id, name: d.name, par: d.par, desc: d.desc || "", wind: d.wind || [0, 4], windDir: d.windDir,
-      theme: d.theme || "meadow", items, cps, route: d.route || "", movers: (d.movers || []).slice(),
+      theme: d.theme || "meadow", items, cps, route: d.route || "", movers: (d.movers || []).slice(), warps,
       W, L, N, s, h, obstTop, obstKind, leafLo, leafHi, teeMarks: marks, padIdx, pads, deckH, deckT, deckS, deckB, sx, sz,
       tee: [tx, tz], cup: [cupX, cupZ],
     };
@@ -1360,8 +1444,23 @@ function makeBuilder(arena) {
   function floorY() { return BuilderStatic.floorY(); }
   function clearTop() { return BuilderStatic.clearTop(); }
 
-  function surfBlock(code) {
+  function surfBlock(code, i) {
     const B = (k) => Blocks.theme(job.grid.theme, k);
+    const g = job.grid;
+    if ((code === SURF.BOOST || code === SURF.WARP) && i !== undefined && i >= 0) {
+      const pd = g.padIdx[i] >= 0 ? g.pads[g.padIdx[i]] : null;
+      const x = i % g.W + 0.5, z = Math.floor(i / g.W) + 0.5;
+      if (code === SURF.BOOST && pd && pd.boost) {
+        // 進行方向に向いた「く」の字の矢印模様
+        const l = Math.hypot(pd.boost[0], pd.boost[1]) || 1, ux = pd.boost[0] / l, uz = pd.boost[1] / l;
+        const along = x * ux + z * uz, perp = Math.abs(-x * uz + z * ux);
+        return ((Math.floor(along - perp * 0.9) % 4) + 4) % 4 < 2 ? B("boost") : B("boost2");
+      }
+      if (code === SURF.WARP && pd && pd.warp) {
+        const d = Math.hypot(x - pd.at[0], z - pd.at[1]);
+        return d > pd.r - 0.75 ? B("warpEdge") : B("warp");
+      }
+    }
     switch (code) {
       case SURF.FAIRWAY: return B("fairway");
       case SURF.GREEN: return B("green");
@@ -1372,6 +1471,8 @@ function makeBuilder(arena) {
       case SURF.ICE: return B("ice");
       case SURF.JUMP: return B("jump");
       case SURF.LAVA: return B("lava");
+      case SURF.BOOST: return B("boost");
+      case SURF.WARP: return B("warp");
       default: return B("rough");
     }
   }
@@ -1499,7 +1600,7 @@ function makeBuilder(arena) {
       n += rect(wx, lo, wz, top - 1, soil);
     }
     const isCup = x === g.cup[0] && z === g.cup[1];
-    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc)); n++;
+    api.setBlock(wx, top, wz, isCup ? "Air" : surfBlock(sc, i)); n++;
     // 上空：前回置いた一番上まで掃除
     if (pHi > top) n += rect(wx, top + 1, wz, Math.min(cy, pHi), "Air");
     let hi = top;
@@ -1916,6 +2017,19 @@ const BallPhysics = (() => {
       }
     }
 
+    // ---- ワープホール：触れたら出口へ（出口で速度 v）----
+    if (sNew === SURF.WARP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0 && course.cellTopCenter) {
+      const pd = course.pad(ni);
+      if (pd && pd.warp) {
+        const ex = course.cellTopCenter(pd.to[0], pd.to[1]);
+        pos[0] = ex[0]; pos[1] = ex[1] + R + 0.3; pos[2] = ex[2];
+        vel[0] = pd.v[0]; vel[1] = pd.v[1]; vel[2] = pd.v[2];
+        ball.onGround = false;
+        ball.padCd = 0.8;
+        ball.curve = [0, 0];
+        return { type: "warp", k: pd.k };
+      }
+    }
     // ---- ジャンプ台：触れたら打ち出す ----
     if (sNew === SURF.JUMP && !lvN.deck && ny <= groundNew + 0.05 && ball.padCd <= 0) {
       const pd = course.pad(ni);
@@ -1949,6 +2063,20 @@ const BallPhysics = (() => {
             slopeA = Math.sqrt(sl[0] * sl[0] + sl[1] * sl[1]) * P.SLOPE_ACCEL;
           }
         }
+        // ダッシュパネル：進行方向へ加速（横ずれは減衰）
+        if (sNew === SURF.BOOST && !lvN.deck) {
+          const pd = course.pad(ni);
+          if (pd && pd.boost) {
+            const bl = Math.hypot(pd.boost[0], pd.boost[1]) || 1, ux = pd.boost[0] / bl, uz = pd.boost[1] / bl;
+            const along = vel[0] * ux + vel[2] * uz;
+            const lat = [vel[0] - ux * along, vel[2] - uz * along];
+            const k = Math.max(0, 1 - P.BOOST_LAT_DAMP * dt);
+            const na = Math.max(along, bl);
+            vel[0] = ux * na + lat[0] * k; vel[2] = uz * na + lat[1] * k;
+            if (!(ball.boostCd > 0)) { ball.boostCd = 0.6; note = note || { type: "boost" }; }
+          }
+        }
+        if (ball.boostCd > 0) ball.boostCd -= dt;
         const hs = Math.sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
         if (hs > 0) {
           let ns = hs - sd.roll * dt;
@@ -2552,6 +2680,8 @@ const Core = (() => {
   const friction = {};   // pid -> 現在の groundFrictionScale（氷床）
   const padCd = {};      // pid -> ジャンプ台の再発動時刻
   const bumpCd = {};     // pid -> バンパーの再発動時刻
+  const boostCd = {};    // pid -> ダッシュパネルの再発動時刻
+  const warpCd = {};     // pid -> ワープの再発動時刻
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
   const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
@@ -3030,8 +3160,9 @@ const Core = (() => {
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
     else if (!just) {
       const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
-      curve = U.randn() * disp * club.curveMax;
-      angleErr = U.randn() * disp * 0.035;
+      const dm = sh.dispMul === undefined ? 1 : sh.dispMul; // CPU の腕前（曲がりにくさ）
+      curve = U.randn() * disp * club.curveMax * dm;
+      angleErr = U.randn() * disp * 0.035 * dm;
     }
     if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
     pl.lastShotPos = pl.ball.pos.slice();
@@ -3074,11 +3205,13 @@ const Core = (() => {
     return true;
   }
   // CPU のショット（UI 操作なしで直接打つ）
-  function cpuShoot(s, pl, club, dir, gaugeVal, traj) {
+  //   rising = false でゲージの下降中に止めた扱い（ミスショット：曲がりやすい）
+  //   dispMul = 曲がりやすさの倍率（強い CPU ほど小さい）
+  function cpuShoot(s, pl, club, dir, gaugeVal, traj, rising, dispMul) {
     if (pl.ball.moving || pl.holed || s.phase !== "play") return false;
     pl.traj = traj || 0;
-    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs };
-    fire(s, pl, gaugeVal, true);
+    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs, dispMul };
+    fire(s, pl, gaugeVal, rising !== false);
     return true;
   }
 
@@ -3104,6 +3237,14 @@ const Core = (() => {
         Fx.burst(ball.pos, [255, 170, 40], 20, 5);
         Fx.sound(null, CFG.SFX.pad, 0.8, 1.2, ball.pos, 40);
         UI.flyingThrottled(pl.pid, "ジャンプ台！");
+      } else if (ev.type === "boost") {
+        Fx.burst(ball.pos, [255, 230, 60], 12, 3);
+        Fx.sound(null, CFG.SFX.boost, 0.6, 1.7, ball.pos, 30);
+        UI.flyingThrottled(pl.pid, "ダッシュパネル！");
+      } else if (ev.type === "warp") {
+        Fx.burst(ball.pos, [200, 90, 255], 26, 5);
+        Fx.sound(null, CFG.SFX.warp, 0.8, 1.6, ball.pos, 40);
+        UI.flyingThrottled(pl.pid, "ワープ！");
       } else if (ev.type === "leaf") {
         UI.flying(pl.pid, "木に当たった！");
       } else if (ev.type === "lip") {
@@ -3354,6 +3495,14 @@ const Core = (() => {
   // ---------------- プレイヤーと地形ギミック（ジャンプ台・氷床・バンパー・溶岩・奈落） ----------------
   function playerTerrainTick(s) {
     const G = CFG.GIMMICK, now = U.nowMs(), course = s.course;
+    // ワープホールの目印（入口と出口に紫のキラキラ）
+    s.warpFxAcc = ((s.warpFxAcc || 0) + 1) % 10;
+    if (s.warpFxAcc === 0) for (const w of course.grid.warps || []) {
+      const a = course.cellTopCenter(Math.floor(w.at[0]), Math.floor(w.at[1]));
+      const b = course.cellTopCenter(w.to[0], w.to[1]);
+      Fx.ring([a[0], a[1] + 0.3, a[2]], [190, 80, 255], w.r);
+      Fx.burst([b[0], b[1] + 0.6, b[2]], [190, 80, 255], 6, 1.5);
+    }
     for (const pid of s.order) {
       const pl = s.P[pid];
       if (!pl || pl.isCpu) continue;
@@ -3384,6 +3533,30 @@ const Core = (() => {
           A.quiet("setVelocity", pid, v[0] * G.PLAYER_PAD_H, v[1] * G.PLAYER_PAD_V, v[2] * G.PLAYER_PAD_H);
           Fx.burst([p[0], p[1] + 0.3, p[2]], [255, 170, 40], 16, 4);
           Fx.sound(null, CFG.SFX.pad, 0.8, 1, p, 30);
+        }
+      }
+      // ダッシュパネル：矢印の向きへ押し出す
+      if (feet < 0.45 && lv.surf === SURF.BOOST && !lv.deck && now >= (boostCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd && pd.boost) {
+          boostCd[pid] = now + G.BOOST_CD_MS;
+          const l = Math.hypot(pd.boost[0], pd.boost[1]) || 1;
+          A.quiet("applyImpulse", pid, pd.boost[0] / l * G.BOOST_PLAYER, 1.5, pd.boost[1] / l * G.BOOST_PLAYER);
+        }
+      }
+      // ワープホール：出口へテレポート
+      if (feet < 0.6 && lv.surf === SURF.WARP && !lv.deck && now >= (warpCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd && pd.warp) {
+          warpCd[pid] = now + G.WARP_CD_MS;
+          const ex = course.cellTopCenter(pd.to[0], pd.to[1]);
+          Fx.burst([p[0], p[1] + 1, p[2]], [200, 90, 255], 24, 4);
+          A.call("setPosition", pid, ex[0], ex[1] + 0.2, ex[2]);
+          A.quiet("setVelocity", pid, pd.v[0] * 0.6, Math.max(4, pd.v[1] * 0.7), pd.v[2] * 0.6);
+          Fx.burst([ex[0], ex[1] + 1, ex[2]], [200, 90, 255], 24, 4);
+          Fx.sound(null, CFG.SFX.warp, 0.8, 1.4, ex, 30);
+          UI.flyingThrottled(pid, "ワープ！");
+          continue;
         }
       }
       setFriction(pid, feet < 0.6 && (lv.surf === SURF.ICE) ? G.ICE_FRICTION : 1);
@@ -3774,8 +3947,22 @@ MODES.battle = (() => {
     return st ? st.holes.slice() : [];
   };
 
-  // 1 人で始めたら CPU ライバルを追加
-  R.extraPlayers = (s, pids) => (B.CPU && pids.length === 1 && typeof Cpu !== "undefined" ? [Cpu.create(s)] : []);
+  // CPU ライバルを追加（人数・強さは待機部屋で設定。opts.cpu が無ければ 1 人の時だけ 1 体）
+  R.extraPlayers = (s, pids) => {
+    if (!B.CPU || typeof Cpu === "undefined") return [];
+    let n = typeof s.opts.cpu === "number" ? s.opts.cpu : (pids.length === 1 ? 1 : 0);
+    n = Math.max(0, Math.min(B.CPU_MAX, n, CFG.MAX_PLAYERS - pids.length));
+    const out = [];
+    for (let k = 0; k < n; k++) out.push(Cpu.create(s, k, s.opts.cpuLevel || B.CPU_LEVEL_DEFAULT));
+    return out;
+  };
+  // ホールの制限時間：長いホールほど長く（PAR と距離から）
+  function holeTime(s) {
+    const d = s.holes[s.holeIdx];
+    const t = s.course.teePos(), c = s.course.cupPos();
+    const len = U.hyp2(c[0] - t[0], c[2] - t[2]);
+    return Math.round(Math.max(B.HOLE_TIME_MS, B.HOLE_TIME_BASE_MS + d.par * B.HOLE_TIME_PER_PAR_MS + len * B.HOLE_TIME_PER_BLOCK_MS) / 1000) * 1000;
+  }
 
   const humans = (s) => s.order.filter((p) => s.P[p] && !s.P[p].isCpu);
 
@@ -3791,6 +3978,8 @@ MODES.battle = (() => {
       for (const b of hs) if (a !== b) A.quiet("setOtherEntitySetting", a, b, "canAttack", true);
     }
     UI.broadcastIn(s.order, "⚔ バトルゴルフ開始！ STAGE " + st.no + "「" + st.name + "」（" + st.theme + "） 参加: " + s.order.map((p) => s.P[p].name).join(", "), "#ff9988");
+    const cpus = s.order.filter((p) => s.P[p].isCpu && Cpu.bots[p]);
+    if (cpus.length) UI.broadcastIn(humans(s), "🤖 CPU " + cpus.length + " 体：" + cpus.map((p) => Cpu.bots[p].ro.name + Cpu.bots[p].lv.stars + "（" + Cpu.bots[p].ro.style + "）").join(" / "), "#c8b4ff");
     UI.broadcastIn(s.order, "打順なし！ 自分のボールまで走って右クリック。紫のスーツケースでアイテム（6〜8 番）。クラブで殴るとスタン＆加速、V でダイブ、T で弾道切替", "#ffccaa");
   };
 
@@ -3879,7 +4068,7 @@ MODES.battle = (() => {
 
   R.onPlay = (s) => {
     s.data.holeStart = U.nowMs();
-    s.data.deadline = U.nowMs() + B.HOLE_TIME_MS;
+    s.data.deadline = U.nowMs() + holeTime(s);
     s.data.firstIn = 0;
     s.data.lastCount = 0;
     for (const pid of s.order) {
@@ -3890,6 +4079,8 @@ MODES.battle = (() => {
       UI.big(pid, "GO!!", 1200, "#ff6644");
     }
     Fx.sound(null, CFG.SFX.nice, 1, 1.3, s.course.teePos(), 60);
+    if (typeof Cpu !== "undefined") Cpu.onPlay(s);
+    UI.broadcastIn(humans(s), "⏱ 制限時間 " + Math.round((s.data.deadline - U.nowMs()) / 1000) + " 秒", "#ffccaa");
   };
 
   function playerPos(pid) { return A.quiet("getPosition", pid); }
@@ -3928,6 +4119,7 @@ MODES.battle = (() => {
   };
 
   R.onShotEnd = (s, pl, kind) => {
+    if (pl.isCpu && typeof Cpu !== "undefined") Cpu.onShotEnd(s, pl, kind);
     if (kind === "penalty-pending") return;
     if (kind === "stop" || kind === "penalty") { ballArrow(s, pl); return; }
     // cup / giveup
@@ -5168,6 +5360,8 @@ const BItems = (() => {
     initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, useSlot, onSelectSlot, blocked,
     gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, discard, draw, count, freeSlot, dive, clubHit, stun,
     protectedFrom, DEF, USE, NSLOT,
+    // CPU が周りを見るための読み取り用（アイテムボックス・地雷・飛んでくる弾）
+    boxes: (s) => st(s).boxes, mines: (s) => st(s).mines, projs: (s) => st(s).proj,
   };
 })();
 
@@ -5181,10 +5375,16 @@ const BItems = (() => {
 //    ・ジャンプ台・バンパー・橋もすべて物理で予測するので、ギミックを使ったルートも自然に見つける
 //    ・build.js はこれで全 30 ホールを自動で回り「クリア可能か」を検査する
 //
+//  CpuWalk（純粋な計算）
+//    ・人が歩ける場所のグラフ（地面の層＋橋・上層の層。1 段までは跳び上がれる・飛び降りは自由）を作り、
+//      目的地からの歩行距離マップで道を探す。ジャンプ台（飛ぶ先は CPU の体の物理で予測）・ワープも道として使う
+//
 //  Cpu（仮想プレイヤー "cpu:N"）
 //    ・Virt（00_util.js）経由で getPosition / applyImpulse / setClientOptions などを受け取るので、
 //      アイテム・スタン・ノックバックなどのゲームロジックは人間と同じコードがそのまま効く
-//    ・見た目は Box メッシュ（名札付き）。走ってボールへ → 考える → 打つ。アイテムも使い、近くの人をクラブで殴る
+//    ・見た目は人型 NPC（名札に名前と強さ）。キャラクターごとに性格（足の速さ・正確さ・アイテム好き・乱暴さ・ひとこと）がある
+//    ・橋や坂を通って走り、段差は跳び、奈落には落ちる。近くのアイテムボックスに寄り道し、地雷はしゃがんで解除、
+//      飛んでくる弾はダイブで避ける。ボールの横に回り込んで構え→テークバック→スイング。打った球を目で追う
 // =====================================================================
 
 const CpuPlanner = (() => {
@@ -5224,6 +5424,12 @@ const CpuPlanner = (() => {
       }
       return top;
     };
+    // ワープ：出口セル → 入口セル（逆向きにたどる）
+    const warpRev = {};
+    for (const w of g.warps || []) {
+      const e = w.to[1] * W + w.to[0];
+      (warpRev[e] = warpRev[e] || []).push(...w.cells);
+    }
     const ci = g.cup[1] * W + g.cup[0];
     dist[ci] = 0; push(0, ci);
     const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
@@ -5231,6 +5437,8 @@ const CpuPlanner = (() => {
       const [d, i] = pop();
       if (d > dist[i]) continue;
       const x = i % W, z = (i / W) | 0;
+      const wr = warpRev[i];
+      if (wr) for (const j of wr) { const nd = d + 2; if (nd < dist[j]) { dist[j] = nd; push(nd, j); } }
       for (const nb of NB) {
         const xx = x + nb[0], zz = z + nb[1];
         if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
@@ -5314,14 +5522,45 @@ const CpuPlanner = (() => {
     const trajs = (c) => (c.putter ? [0] : c.id === "wedge" ? [0, 1] : c.id === "driver" ? [0] : [0, 1, 2]);
     const cands = [];
     for (const c of clubs) for (const t of trajs(c)) for (const d of dirs) for (const p of powers(c)) cands.push({ club: c, dir: d, power: p, traj: t });
-    return { course, pos: pos.slice(), wind, lie, cands, k: 0, best: null, bestScore: 1e12, refined: false, done: false };
+    return { course, pos: pos.slice(), wind, lie, cands, k: 0, best: null, bestScore: 1e12, top: [], refined: false, done: false, caution: opts.caution || 0 };
   }
 
+  function predictOf(job, c, dirOff, powMul) {
+    const o = BallPhysics.withTraj(BallPhysics.shotOpts(c.club, U.clamp(c.power * (powMul || 1), 0.02, 1), lieMul(job.course, job.lie, c.club), 0), CFG.TRAJ[c.traj || 0]);
+    return BallPhysics.predict(job.pos, dirOff ? Core.rotate(c.dir, dirOff) : c.dir, o, job.course, job.wind);
+  }
   function evalOne(job, c) {
-    const o = BallPhysics.withTraj(BallPhysics.shotOpts(c.club, c.power, lieMul(job.course, job.lie, c.club), 0), CFG.TRAJ[c.traj || 0]);
-    const pred = BallPhysics.predict(job.pos, c.dir, o, job.course, job.wind);
+    const pred = predictOf(job, c);
     const sc = score(job.course, pred, job.pos) + (c.power > 0.97 ? 0.5 : 0);
     if (sc < job.bestScore) { job.bestScore = sc; job.best = Object.assign({ pred }, c); }
+    // 上位候補を残しておく（あとで「少しずれても大丈夫か」を確かめる）
+    if (sc < 1e5) {
+      const top = job.top;
+      const n = 8 + 8 * Math.min(3, job.caution);
+      if (top.length < n || sc < top[top.length - 1].sc) {
+        top.push(Object.assign({ pred, sc }, c));
+        top.sort((a, b) => a.sc - b.sc);
+        if (top.length > n) top.pop();
+      }
+    }
+  }
+  // 方向 ±3° / パワー ±6% でずれた時に池・OB に入るならその分だけ減点（実際の CPU・人はブレるので）
+  const RISK = [[-3.5, 1], [3.5, 1], [0, 0.93], [0, 1.07]];
+  //   caution（同じ所から池・OB に入った回数）が増えるほどブレ幅を広く・罰を重く見る → 刻んで安全に
+  function robust(job) {
+    let best = null, bs = 1e12;
+    const cw = 1 + Math.min(3, job.caution) * 0.7, cp = 14 * (1 + Math.min(3, job.caution));
+    for (const c of job.top) {
+      let pen = 0, cup = c.pred.end === "cup";
+      for (const r of RISK) {
+        const p = predictOf(job, c, r[0] * cw, 1 + (r[1] - 1) * cw);
+        if (p.end === "water" || p.end === "ob") pen += cp;
+        else if (cup && p.end !== "cup") pen += 3;
+      }
+      const sc = (cup ? Math.max(c.sc, -40) : c.sc) + pen;
+      if (sc < bs) { bs = sc; best = c; }
+    }
+    return best;
   }
 
   // budget 個だけ評価を進める。終わったら true
@@ -5338,6 +5577,7 @@ const CpuPlanner = (() => {
       for (const dp of [-0.07, 0.07, -0.035, 0.035]) job.cands.push({ club: b.club, dir: b.dir, power: U.clamp(b.power + dp, 0.05, 1), traj: b.traj });
       return false;
     }
+    if (job.top.length) { const r = robust(job); if (r) job.best = r; }
     job.done = true;
     return true;
   }
@@ -5376,10 +5616,241 @@ const CpuPlanner = (() => {
   return { field, start, step, plan, solve, lieMul, lieOf };
 })();
 
+// ---------------------------------------------------------------------
+// CpuWalk：CPU の歩行マップ（純粋な計算）
+//   ノード = セル × 層（0 = 地面 / 1 = 橋・上層の上）。H = 立つ高さ（絶対 y、NaN = 立てない）
+//   1 段（CLIMB）までは跳び上がれる・飛び降りは自由・水は泳ぐ（割高）・溶岩と奈落は通れない
+//   ジャンプ台（CPU の体の物理で着地点を予測）とワープは「特別な道」として逆向きに登録する
+// ---------------------------------------------------------------------
+const CpuWalk = (() => {
+  const CLIMB = 1.05;
+  const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+  const grav = () => CFG.BATTLE.CPU_GRAVITY;
+
+  // 足元の床（y は今の足の高さ。少し上までは「登れる床」として返す）
+  function floorAt(course, x, z, y) {
+    const i = course.idx(x, z);
+    if (i < 0) return { floor: -1e9, surf: SURF.VOID, deck: false, i: -1, kind: 0 };
+    const lv = course.level(i, y + 0.6);
+    if (lv.solid) return { floor: course.deckTop(i), surf: lv.surf, deck: true, i, kind: 0 };
+    return { floor: lv.floor < -9000 ? -1e9 : lv.floor, surf: lv.surf, deck: lv.deck, i, kind: lv.kind };
+  }
+
+  // 空中の 1 ステップ（CPU 本体とジャンプ台の着地予測で共通）。着地したら true
+  function airStep(course, pos, vel, dt) {
+    vel[1] -= grav() * dt;
+    const k = 1 - 0.6 * dt;
+    vel[0] *= k; vel[2] *= k;
+    let nx = pos[0] + vel[0] * dt, nz = pos[2] + vel[2] * dt;
+    const ny = pos[1] + vel[1] * dt;
+    let f = floorAt(course, nx, nz, pos[1]);
+    if (f.floor > pos[1] + 0.05 && f.floor > ny) {
+      // 横から壁にぶつかった：水平方向は止まる
+      nx = pos[0]; nz = pos[2]; vel[0] *= -0.15; vel[2] *= -0.15;
+      f = floorAt(course, nx, nz, pos[1]);
+    }
+    pos[0] = nx; pos[2] = nz;
+    if (ny <= f.floor && vel[1] <= 0) { pos[1] = f.floor; vel[0] = vel[1] = vel[2] = 0; return true; }
+    pos[1] = ny;
+    return false;
+  }
+  // ジャンプ台・ノックバックの着地点（null = 奈落）
+  function landing(course, p, v) {
+    const pos = p.slice(), vel = v.slice();
+    for (let t = 0; t < 120; t++) {
+      if (airStep(course, pos, vel, 0.05)) return pos;
+      if (pos[1] < CFG.BASE_Y + CFG.H_MIN - 2) return null;
+    }
+    return null;
+  }
+
+  function graph(course) {
+    if (course._walkG) return course._walkG;
+    const g = course.grid, W = g.W, L = g.L, N = W * L;
+    const H = new Float32Array(2 * N).fill(NaN);
+    const cost = new Float32Array(2 * N).fill(1);
+    for (let i = 0; i < N; i++) {
+      const sc = g.s[i];
+      const hasDeck = g.deckH[i] !== NO_DECK;
+      if (sc !== SURF.VOID && sc !== SURF.LAVA) {
+        const top = course.top(i), ot = g.obstTop[i];
+        let h = top, ok = true;
+        if (ot > -9999 && ot > top) { if (g.obstKind[i] === OBST.BUMPER || ot - top > 1.01) ok = false; else h = ot; }
+        if (hasDeck && course.deckBottom(i) - h < 1.9) ok = false;
+        if (ok) { H[i] = h; cost[i] = sc === SURF.WATER ? 3.5 : sc === SURF.BUNKER ? 1.3 : sc === SURF.OB ? 1.4 : 1; }
+      }
+      if (hasDeck) H[N + i] = course.deckTop(i);
+    }
+    const self = { W, L, N, H, cost, rev: {} };
+    const addRev = (from, to, c) => { if (from < 0 || to < 0 || from === to) return; (self.rev[to] = self.rev[to] || []).push([from, c]); };
+    // ジャンプ台：飛ぶ先を予測
+    const G2 = CFG.GIMMICK;
+    for (let i = 0; i < N; i++) {
+      if (g.s[i] !== SURF.JUMP || isNaN(H[i])) continue;
+      const pd = course.pad(i);
+      if (!pd || !pd.v) continue;
+      const v = pd.keep ? [0, pd.v[1], 0] : pd.v;
+      const c = course.cellCenter(i % W, Math.floor(i / W));
+      const land = landing(course, [c[0], H[i], c[2]], [v[0] * G2.PLAYER_PAD_H, v[1] * G2.PLAYER_PAD_V, v[2] * G2.PLAYER_PAD_H]);
+      if (land) addRev(i, nodeAt(course, self, land[0], land[2], land[1] + 0.2), 3);
+    }
+    // ワープ
+    for (const w of g.warps || []) {
+      const ex = course.cellTopCenter(w.to[0], w.to[1]);
+      const to = nodeAt(course, self, ex[0], ex[2], ex[1] + 0.2);
+      for (const i of w.cells) if (!isNaN(H[i])) addRev(i, to, 2);
+    }
+    course._walkG = self;
+    return self;
+  }
+
+  // 位置 → ノード（足の高さ y に一番合う層）
+  function nodeAt(course, gr, x, z, y) {
+    const i = course.idx(x, z);
+    if (i < 0) return -1;
+    const a = gr.H[i], b = gr.H[gr.N + i];
+    const okA = !isNaN(a), okB = !isNaN(b);
+    if (okA && okB) {
+      const ua = a <= y + 0.7, ub = b <= y + 0.7;
+      if (ua && ub) return b >= a ? gr.N + i : i;
+      if (ua) return i;
+      if (ub) return gr.N + i;
+      return Math.abs(a - y) < Math.abs(b - y) ? i : gr.N + i;
+    }
+    if (okA) return i;
+    if (okB) return gr.N + i;
+    return -1;
+  }
+
+  // 隣のノードへ歩いて行けるか（a → b）
+  function canStep(gr, a, b) {
+    const ha = gr.H[a], hb = gr.H[b];
+    return !isNaN(ha) && !isNaN(hb) && hb - ha <= CLIMB;
+  }
+  function cellOk(gr, i, h) {
+    const a = gr.H[i], b = gr.H[gr.N + i];
+    return (!isNaN(a) && Math.abs(a - h) <= CLIMB) || (!isNaN(b) && Math.abs(b - h) <= CLIMB);
+  }
+
+  // 目的地 target からの歩行距離（逆向きダイクストラ）。from に届いたら少し先で打ち切る
+  function field(course, target, from) {
+    const gr = graph(course);
+    const W = gr.W, L = gr.L, N = gr.N;
+    const dist = new Float64Array(2 * N).fill(1e9);
+    const heap = [];
+    const push = (d, i) => {
+      heap.push([d, i]);
+      let c = heap.length - 1;
+      while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; const t = heap[p]; heap[p] = heap[c]; heap[c] = t; c = p; }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        let c = 0;
+        for (;;) {
+          const l = c * 2 + 1, r = l + 1;
+          let m = c;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === c) break;
+          const t = heap[m]; heap[m] = heap[c]; heap[c] = t; c = m;
+        }
+      }
+      return top;
+    };
+    if (target < 0) return { dist, target, complete: true };
+    dist[target] = 0; push(0, target);
+    let stopAt = 1e9, complete = true;
+    while (heap.length) {
+      const [d, b] = pop();
+      if (d > dist[b]) continue;
+      if (d > stopAt) { complete = false; break; }
+      if (b === from) stopAt = d + 40;
+      const j = b % N, lb = b >= N ? 1 : 0;
+      const x = j % W, z = (j / W) | 0;
+      const hb = gr.H[b];
+      for (const nb of NB) {
+        const xx = x + nb[0], zz = z + nb[1];
+        if (xx < 0 || zz < 0 || xx >= W || zz >= L) continue;
+        const i = zz * W + xx;
+        if (nb[2] > 1 && !cellOk(gr, z * W + xx, hb) && !cellOk(gr, zz * W + x, hb)) continue; // 斜めは片側が通れる時だけ
+        for (let la = 0; la < 2; la++) {
+          const a = la * N + i;
+          if (!canStep(gr, a, b)) continue;
+          const nd = d + nb[2] * gr.cost[b] + (hb - gr.H[a] > 0.3 ? 0.6 : 0) + (la !== lb ? 0.2 : 0);
+          if (nd < dist[a]) { dist[a] = nd; push(nd, a); }
+        }
+      }
+      const rv = gr.rev[b];
+      if (rv) for (const e of rv) { const nd = d + e[1]; if (nd < dist[e[0]]) { dist[e[0]] = nd; push(nd, e[0]); } }
+    }
+    return { dist, target, complete };
+  }
+
+  // 今いる場所から次に向かう地点（ワールド座標 [x, z]）。null = 道が無い
+  function nextPoint(course, f, pos) {
+    const gr = graph(course);
+    const W = gr.W, N = gr.N;
+    let n = nodeAt(course, gr, pos[0], pos[2], pos[1]);
+    if (n < 0 || f.dist[n] >= 1e9) return null;
+    if (n === f.target) return { x: pos[0], z: pos[2], arrived: true };
+    const chain = [];
+    let cur = n;
+    for (let step = 0; step < 6; step++) {
+      const j = cur % N, x = j % W, z = (j / W) | 0;
+      let best = cur, bd = f.dist[cur];
+      for (const nb of NB) {
+        const xx = x + nb[0], zz = z + nb[1];
+        if (xx < 0 || zz < 0 || xx >= W || zz >= gr.L) continue;
+        const i = zz * W + xx;
+        if (nb[2] > 1 && !cellOk(gr, z * W + xx, gr.H[cur]) && !cellOk(gr, zz * W + x, gr.H[cur])) continue;
+        for (let la = 0; la < 2; la++) {
+          const b = la * N + i;
+          if (f.dist[b] < bd && canStep(gr, cur, b)) { bd = f.dist[b]; best = b; }
+        }
+      }
+      if (best === cur) break; // ジャンプ台・ワープの上（特別な道）か目的地
+      chain.push(best);
+      cur = best;
+      if (cur === f.target) break;
+    }
+    if (!chain.length) return { x: pos[0], z: pos[2], special: true };
+    // 見通しの良い一番先の点へ（角は回り込む）
+    let pick = chain[0];
+    for (let k = chain.length - 1; k > 0; k--) {
+      if (clearLine(course, gr, pos, chain[k])) { pick = chain[k]; break; }
+    }
+    const j = pick % N;
+    return { x: course.ox + (j % W) + 0.5, z: course.oz + Math.floor(j / W) + 0.5, h: gr.H[pick] };
+  }
+  function clearLine(course, gr, pos, node) {
+    const j = node % gr.N;
+    const tx = course.ox + (j % gr.W) + 0.5, tz = course.oz + Math.floor(j / gr.W) + 0.5;
+    const d = Math.hypot(tx - pos[0], tz - pos[2]);
+    const n = Math.ceil(d / 0.5);
+    let h = pos[1];
+    for (let k = 1; k <= n; k++) {
+      const t = k / n;
+      const m = nodeAt(course, gr, pos[0] + (tx - pos[0]) * t, pos[2] + (tz - pos[2]) * t, h);
+      if (m < 0) return false;
+      const hm = gr.H[m];
+      if (hm - h > CLIMB || h - hm > 1.5) return false; // 段差の上り下りが大きい所は 1 歩ずつ
+      const sc = course.grid.s[m % gr.N];
+      if (m < gr.N && (sc === SURF.WATER || sc === SURF.JUMP || sc === SURF.WARP || sc === SURF.BOOST)) return false;
+      h = hm;
+    }
+    return true;
+  }
+
+  return { graph, field, nextPoint, nodeAt, floorAt, airStep, landing, CLIMB };
+})();
+
 const Cpu = (() => {
   const B = CFG.BATTLE;
   const bots = {}; // id -> state
   let seq = 0;
+  let lastChat = 0;
   const now = () => U.nowMs();
 
   // ---- Virt ハンドラ：api 呼び出しを CPU の状態に置き換える ----
@@ -5390,10 +5861,10 @@ const Cpu = (() => {
       case "getPosition": return c.pos.slice();
       case "setPosition": {
         const p = Array.isArray(args[1]) ? args[1] : [args[1], args[2], args[3]];
-        if (p.every((v) => typeof v === "number" && isFinite(v))) { c.pos = p.slice(); c.vel = [0, 0, 0]; c.air = false; }
+        if (p.every((v) => typeof v === "number" && isFinite(v))) { c.pos = p.slice(); c.vel = [0, 0, 0]; c.air = false; c.field = null; }
         return undefined;
       }
-      case "applyImpulse": c.vel[0] += args[1] * 0.8; c.vel[1] += args[2] * 0.8; c.vel[2] += args[3] * 0.8; c.air = true; return undefined;
+      case "applyImpulse": c.vel[0] += args[1] * 0.8; c.vel[1] += Math.max(0, args[2]) * 0.8 + 2; c.vel[2] += args[3] * 0.8; c.air = true; return undefined;
       case "setVelocity": c.vel = [args[1], args[2], args[3]]; c.air = true; return undefined;
       case "getPlayerFacingInfo": return { camPos: [c.pos[0], c.pos[1] + 1.6, c.pos[2]], dir: c.facing.slice(), angleDir: { theta: 0, phi: 0 }, moveHeading: 0 };
       case "setClientOptions": if (args[1] && typeof args[1].speedMultiplier === "number") c.speedMul = args[1].speedMultiplier; return undefined;
@@ -5401,33 +5872,56 @@ const Cpu = (() => {
       case "getEntityName": return c.name;
       case "getSelectedInventorySlotI": return c.slot;
       case "setSelectedInventorySlotI": c.slot = args[1]; return undefined;
-      case "isPlayerCrouching": return false;
+      case "isPlayerCrouching": return !!c.crouch;
       case "setPlayerOpacity": return undefined;
       default: return undefined;
     }
   });
 
-  function create(s) {
+  function levelOf(key, k) {
+    if (key === "mix") key = ["easy", "normal", "hard"][k % 3];
+    return { key: B.CPU_LEVELS[key] ? key : "normal", L: B.CPU_LEVELS[key] || B.CPU_LEVELS.normal };
+  }
+
+  // k = 何人目の CPU か（キャラクターの順番）/ level = easy | normal | hard | mix
+  function create(s, k, level) {
     const id = "cpu:" + (++seq);
+    const ro = B.CPU_ROSTER[(k || 0) % B.CPU_ROSTER.length];
+    const lv = levelOf(level || B.CPU_LEVEL_DEFAULT, k || 0);
     bots[id] = {
-      id, sid: s.id, name: B.CPU_NAME, pos: [0, CFG.BASE_Y + 2, 0], vel: [0, 0, 0], air: false, facing: [0, 0, 1], speedMul: 1, slot: 0,
+      id, sid: s.id, ro, lvKey: lv.key, lv: lv.L, name: "🤖" + ro.name,
+      pos: [0, CFG.BASE_Y + 2, 0], vel: [0, 0, 0], air: false, facing: [0, 0, 1], speedMul: 1, slot: 0,
       mesh: null, job: null, thinkUntil: 0, nextItemAt: 0, swingAt: 0, meshTag: Core.tag(s, "cpu"),
+      field: null, fieldKey: -2, goal: null, stuck: 0, lastProgress: 0, bestD: 1e9, crouch: false,
+      pending: null, stance: null, waitUntil: 0, padCd: 0, warpCd: 0, boostCd: 0, lastStun: 0, chatAt: 0, said: {},
     };
     Virt.add(id);
     return id;
   }
   function isCpuMesh(eId) { for (const id in bots) if (bots[id].mesh === eId) return id; return null; }
 
-  // 見た目：人型の NPC（Person メッシュ＋NPC スキン）。作れなければ従来の Box にフォールバック
-  const SKINS = ["general", "trader_blue", "monster_hunter_lorenzo", "farmer", "chef", "painter_spencer", "wizard", "trader"];
+  // ---- ひとこと（チャット） ----
+  function say(s, c, kind, prob) {
+    if (!B.CPU_CHAT || !c.ro.lines || !c.ro.lines[kind]) return;
+    const T = now();
+    if (Math.random() > (prob === undefined ? 1 : prob)) return;
+    if (T - lastChat < B.CPU_CHAT_GAP_MS || T < c.chatAt) return;
+    const list = c.ro.lines[kind];
+    const line = list[Math.floor(Math.random() * list.length)];
+    lastChat = T; c.chatAt = T + 9000;
+    const hum = s.order.filter((p) => s.P[p] && !s.P[p].isCpu);
+    UI.broadcastIn(hum, c.name + "「" + line + "」", "#c8b4ff");
+  }
+
+  // 見た目：人型の NPC（Person メッシュ＋NPC スキン）。作れなければ Box にフォールバック
   function spawnMesh(c) {
-    const skin = SKINS[(+c.id.split(":")[1] || 1) % SKINS.length];
+    const tagName = "🤖 " + c.ro.name + " " + c.lv.stars;
     c.person = true;
-    c.mesh = MeshMgr.create(c.meshTag, "Person", { size: 1, pose: "standing", textures: { head: skin } }, c.pos, "🤖 " + c.name);
+    c.mesh = MeshMgr.create(c.meshTag, "Person", { size: 1, pose: "standing", textures: { head: c.ro.skin } }, c.pos, tagName);
     if (c.mesh === null) {
       c.person = false;
       c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
-        [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
+        [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], tagName);
     }
     if (c.mesh === null) return;
     // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
@@ -5444,9 +5938,20 @@ const Cpu = (() => {
     for (const pid of s.order) {
       const c = bots[pid];
       if (!c) continue;
-      c.job = null; c.pending = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
+      c.job = null; c.pending = null; c.stance = null; c.vel = [0, 0, 0]; c.air = false; c.field = null; c.fieldKey = -2; c.goal = null;
+      c.nextItemAt = now() + 4000; c.waitUntil = 0; c.crouch = false; c.hunt = null; c.watch = null;
       if (c.mesh === null || !MeshMgr.exists(c.mesh)) spawnMesh(c);
       syncMesh(c);
+    }
+  }
+  // ホール開始（GO!）：少しずつ間をあけて走り出す
+  function onPlay(s) {
+    let k = 0;
+    for (const pid of s.order) {
+      const c = bots[pid];
+      if (!c) continue;
+      c.waitUntil = now() + 300 + c.lv.react * U.rand(200, 700) + (k++) * 120;
+      if (s.holeIdx === 0) say(s, c, "start", 0.7);
     }
   }
   function syncMesh(c) {
@@ -5461,7 +5966,7 @@ const Cpu = (() => {
     if (!c.person || c.mesh === null || c.anim === kind) return;
     if (c.anim === "swing" && now() < c.swingAnimUntil && kind !== "swing") return;
     c.anim = kind;
-    if (kind === "walk") Anim.walk(c.mesh, U.clamp(c.speedMul || 1, 0.6, 2.2));
+    if (kind === "walk") Anim.walk(c.mesh, U.clamp((c.speedMul || 1) * (c.crouch ? 0.5 : 1), 0.5, 2.2));
     else if (kind === "idle") Anim.stop(c.mesh);
   }
 
@@ -5480,129 +5985,375 @@ const Cpu = (() => {
     const l = Math.hypot(dx, dy, dz) || 1;
     c.facing = [dx / l, dy / l, dz / l];
   }
+  function faceFlat(c, dx, dz) { const l = Math.hypot(dx, dz) || 1; c.facing = [dx / l, 0, dz / l]; }
 
-  // ---- 移動：走る・吹き飛ばされる・落下 ----
-  function move(s, c, pl, dt) {
-    const course = s.course;
-    if (c.air) {
-      c.vel[1] -= 26 * dt;
-      c.vel[0] *= 1 - 0.6 * dt; c.vel[2] *= 1 - 0.6 * dt;
-      const np = [c.pos[0] + c.vel[0] * dt, c.pos[1] + c.vel[1] * dt, c.pos[2] + c.vel[2] * dt];
-      const i = course.idx(np[0], np[2]);
-      const floor = i >= 0 ? course.standY(np[0], np[2], c.pos[1]) : -1e9;
-      if (np[1] <= floor && c.vel[1] <= 0) { np[1] = floor; c.air = false; c.vel = [0, 0, 0]; }
-      c.pos = np;
-    } else {
-      const T = now();
-      const stopped = (pl.fx.stunUntil || 0) > T || (pl.fx.freezeUntil || 0) > T;
-      let target = null;
-      let walking = false;
-      if (!pl.holed) target = pl.ball.pos;
-      if (target && !stopped && !c.pending) {
-        const dx = target[0] - c.pos[0], dz = target[2] - c.pos[2];
-        const d = Math.hypot(dx, dz);
-        const want = pl.ball.moving ? 0.8 : 1.4;
-        if (d > want) {
-          const sp = Math.min(d - want, B.CPU_SPEED * (c.speedMul || 1) * dt);
-          const nx = c.pos[0] + dx / d * sp, nz = c.pos[2] + dz / d * sp;
-          const i = course.idx(nx, nz);
-          const ny = i >= 0 ? course.standY(nx, nz, Math.max(c.pos[1], target[1] - 0.2)) : c.pos[1]; // 奈落の上はホバーして渡る（ロボットなので）
-          c.pos = [nx, ny, nz];
-          c.facing = [dx / d, 0, dz / d];
-          walking = sp > 0.02;
-        }
-      }
-      if (!c.pending) setAnim(c, walking ? "walk" : "idle");
-    }
-    if (c.pos[1] < CFG.BASE_Y + B.VOID_Y) {
-      const r = MODES.battle.respawnPos(s, pl) || course.teePos();
-      c.pos = [r[0], r[1], r[2]]; c.vel = [0, 0, 0]; c.air = false;
-    }
-    syncMesh(c);
+  function respawn(s, c, pl) {
+    const r = MODES.battle.respawnPos(s, pl) || s.course.teePos();
+    c.pos = [r[0], r[1], r[2]]; c.vel = [0, 0, 0]; c.air = false; c.field = null;
+    Fx.burst([r[0], r[1] + 1, r[2]], [200, 200, 255], 14, 3);
   }
 
-  // ---- ショット ----
-  function shotTick(s, c, pl) {
-    if (pl.holed || pl.ball.moving || c.air) { c.job = null; c.pending = null; return; }
-    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; c.pending = null; return; }
-    if (BItems.blocked(s, pl)) { if (c.pending) { c.pending = null; setAnim(c, "idle"); } return; }
-    // 構え → テークバック（トップで止まる）→ 打つ（ダウンスイングは Core.fire 側で再生）
+  // ---- 行き先：自分のボール（ボールが飛んでいる間は落ちそうな所）・寄り道のアイテムボックス・殴りに行く相手 ----
+  function chooseGoal(s, c, pl) {
+    const T = now();
+    if (pl.holed) return null;
+    if (c.stance) return { p: c.stance, near: 0.12, kind: "stance" };
+    if (c.hunt && T < c.hunt.until && s.P[c.hunt.pid] && !s.P[c.hunt.pid].holed) {
+      const q = A.quiet("getPosition", c.hunt.pid);
+      if (q) return { p: q, near: 1.2, kind: "hunt" };
+    }
+    c.hunt = null;
+    const bp = pl.ball.moving ? (c.watch && c.watch.rest) || null : pl.ball.pos;
+    if (!bp) return null;
+    // 近くのアイテムボックスへ寄り道（空きスロットがある時）
+    if (c.box && (T > c.box.until || c.box.b.mesh === null)) c.box = null;
+    if (!c.box && BItems.freeSlot(pl) >= 0 && T >= (c.boxCheckAt || 0)) {
+      c.boxCheckAt = T + 500;
+      const dBall = U.hyp2(bp[0] - c.pos[0], bp[2] - c.pos[2]);
+      let best = null, bs = 1e9;
+      for (const b of BItems.boxes(s)) {
+        if (b.mesh === null) continue;
+        const d1 = U.hyp2(b.pos[0] - c.pos[0], b.pos[2] - c.pos[2]);
+        if (d1 > c.ro.box || Math.abs(b.pos[1] - 1.3 - c.pos[1]) > 3) continue;
+        const extra = d1 + U.hyp2(bp[0] - b.pos[0], bp[2] - b.pos[2]) - dBall;
+        if (extra > c.ro.box * 1.2) continue;
+        if (extra < bs) { bs = extra; best = b; }
+      }
+      if (best) c.box = { b: best, until: T + 6000 };
+    }
+    if (c.box) return { p: [c.box.b.pos[0], c.box.b.pos[1] - 1.3, c.box.b.pos[2]], near: 0.5, kind: "box" };
+    return { p: bp, near: pl.ball.moving ? 3 : B.REACH - 0.7, kind: "ball" };
+  }
+
+  // ---- 移動：道を探して走る・段差を跳ぶ・吹き飛ばされる・落下・地形ギミック ----
+  function move(s, c, pl, dt) {
+    const course = s.course;
+    const T = now();
+    const G2 = CFG.GIMMICK;
+    if (c.air) {
+      if (CpuWalk.airStep(course, c.pos, c.vel, dt)) { c.air = false; c.vel = [0, 0, 0]; }
+    } else {
+      const stopped = (pl.fx.stunUntil || 0) > T || (pl.fx.freezeUntil || 0) > T;
+      const goal = T >= c.waitUntil && (!c.pending || c.pending.phase === "walk") ? chooseGoal(s, c, pl) : null;
+      let walking = false;
+      let want = [0, 0];
+      if (goal && !stopped) {
+        const dx = goal.p[0] - c.pos[0], dz = goal.p[2] - c.pos[2];
+        const d = Math.hypot(dx, dz);
+        if (d > goal.near) {
+          let tx = goal.p[0], tz = goal.p[2];
+          if (d > 1.6 && goal.kind !== "stance") {
+            // 道を探す（目的地のセルが変わったら距離マップを作り直す）
+            const gr = CpuWalk.graph(course);
+            const tn = CpuWalk.nodeAt(course, gr, goal.p[0], goal.p[2], goal.p[1] + 0.2);
+            if (tn !== c.fieldKey || !c.field) { c.fieldKey = tn; c.field = getField(course, tn, CpuWalk.nodeAt(course, gr, c.pos[0], c.pos[2], c.pos[1])); }
+            let np = CpuWalk.nextPoint(course, c.field, c.pos);
+            if (!np && !c.field.complete) { c.field = CpuWalk.field(course, tn, -1); np = CpuWalk.nextPoint(course, c.field, c.pos); }
+            if (np && !np.arrived && !np.special) { tx = np.x; tz = np.z; }
+            else if (!np) c.noPath = (c.noPath || 0) + dt; // 道が無い：まっすぐ（最後は救済ワープ）
+          }
+          const ex = tx - c.pos[0], ez = tz - c.pos[2], el = Math.hypot(ex, ez) || 1;
+          let sp = B.CPU_SPEED * c.lv.speed * c.ro.speed * (c.speedMul || 1);
+          if (c.crouch) sp *= 0.35;
+          if (goal.kind === "stance") sp = Math.min(sp, 2.2);
+          sp = Math.min(sp, (d - goal.near) / dt + 0.01);
+          want = [ex / el * sp, ez / el * sp];
+          faceFlat(c, ex, ez);
+          walking = sp > 0.05;
+        } else if (goal.kind === "box") c.box = null;
+      }
+      // 地面を歩く（氷の上は滑る）
+      const here = CpuWalk.floorAt(course, c.pos[0], c.pos[2], c.pos[1]);
+      const acc = here.surf === SURF.ICE && !here.deck ? 4 : 40;
+      for (const k of [0, 1]) {
+        const vi = k === 0 ? 0 : 2;
+        const dv = want[k] - c.vel[vi], lim = acc * dt;
+        c.vel[vi] += U.clamp(dv, -lim, lim);
+      }
+      const swim = here.surf === SURF.WATER && !here.deck;
+      const mul = swim ? 0.55 : 1;
+      const nx = c.pos[0] + c.vel[0] * dt * mul, nz = c.pos[2] + c.vel[2] * dt * mul;
+      const f = CpuWalk.floorAt(course, nx, nz, c.pos[1]);
+      if (f.floor - c.pos[1] > CpuWalk.CLIMB + 0.1 || (f.floor - c.pos[1] > 0.3 && f.kind === OBST.BUMPER)) {
+        // 壁：止まる（バンパーなら弾かれる）
+        if (f.kind === OBST.BUMPER && T >= (c.bumpCd || 0)) {
+          c.bumpCd = T + G2.BUMPER_CD_MS;
+          const l = Math.hypot(c.vel[0], c.vel[2]) || 1;
+          c.vel = [-c.vel[0] / l * G2.BUMPER_KNOCK * 0.8, 5, -c.vel[2] / l * G2.BUMPER_KNOCK * 0.8]; c.air = true;
+          Fx.sound(null, CFG.SFX.bumper, 0.6, 1.4, c.pos, 30);
+        } else { c.vel[0] = 0; c.vel[2] = 0; }
+      } else if (f.floor - c.pos[1] > 0.3) {
+        // 1 段の段差：ぴょんと跳ぶ
+        c.vel[1] = B.CPU_JUMP_V; c.air = true;
+        c.pos[0] = nx; c.pos[2] = nz; c.pos[1] += 0.05;
+      } else if (f.floor < c.pos[1] - 0.6) {
+        // 段差を降りる・崖から落ちる
+        c.pos[0] = nx; c.pos[2] = nz; c.air = true; c.vel[1] = 0;
+      } else {
+        c.pos = [nx, f.floor, nz];
+      }
+      if (!c.air) {
+        const lv = CpuWalk.floorAt(course, c.pos[0], c.pos[2], c.pos[1]);
+        if (lv.surf === SURF.LAVA && !lv.deck) { respawn(s, c, pl); say(s, c, "bad", 0.5); }
+        else if (lv.surf === SURF.JUMP && !lv.deck && T >= c.padCd) {
+          const pd = course.pad(lv.i);
+          if (pd && pd.v) {
+            c.padCd = T + G2.PLAYER_PAD_CD_MS;
+            const v = pd.keep ? [0, pd.v[1], 0] : pd.v;
+            c.vel = [v[0] * G2.PLAYER_PAD_H, v[1] * G2.PLAYER_PAD_V, v[2] * G2.PLAYER_PAD_H]; c.air = true;
+            Fx.burst([c.pos[0], c.pos[1] + 0.3, c.pos[2]], [255, 170, 40], 16, 4);
+            Fx.sound(null, CFG.SFX.pad, 0.8, 1, c.pos, 30);
+          }
+        } else if (lv.surf === SURF.BOOST && !lv.deck && T >= c.boostCd) {
+          const pd = course.pad(lv.i);
+          if (pd && pd.boost) {
+            c.boostCd = T + G2.BOOST_CD_MS;
+            const l = Math.hypot(pd.boost[0], pd.boost[1]) || 1;
+            c.vel = [c.vel[0] + pd.boost[0] / l * G2.BOOST_PLAYER * 0.8, 2.5, c.vel[2] + pd.boost[1] / l * G2.BOOST_PLAYER * 0.8]; c.air = true;
+          }
+        } else if (lv.surf === SURF.WARP && !lv.deck && T >= c.warpCd) {
+          const pd = course.pad(lv.i);
+          if (pd && pd.warp) {
+            c.warpCd = T + G2.WARP_CD_MS;
+            const ex = course.cellTopCenter(pd.to[0], pd.to[1]);
+            Fx.burst([c.pos[0], c.pos[1] + 1, c.pos[2]], [200, 90, 255], 20, 4);
+            c.pos = [ex[0], ex[1] + 0.2, ex[2]];
+            c.vel = [pd.v[0] * 0.6, Math.max(4, pd.v[1] * 0.7), pd.v[2] * 0.6]; c.air = true;
+            Fx.burst([ex[0], ex[1] + 1, ex[2]], [200, 90, 255], 20, 4);
+          }
+        }
+      }
+      // 動けているか（引っかかったらジャンプ → それでもダメなら道を作り直す → 最後は救済ワープ）
+      if (goal && walking) {
+        const d = U.hyp2(goal.p[0] - c.pos[0], goal.p[2] - c.pos[2]);
+        if (d < c.bestD - 0.8) { c.bestD = d; c.lastProgress = T; }
+        else if (T - c.lastProgress > 2500 && !c.air) {
+          if (!c.jumpedAt || T - c.jumpedAt > 2500) { c.vel[1] = B.CPU_JUMP_V; c.air = true; c.jumpedAt = T; }
+          if (T - c.lastProgress > 6000) c.field = null;
+          if (T - c.lastProgress > 11000 || (c.noPath || 0) > 4) rescue(s, c, pl, goal);
+        }
+      } else { c.bestD = 1e9; c.lastProgress = T; }
+      if (!c.pending) setAnim(c, walking ? "walk" : "idle");
+    }
+    if (c.pos[1] < CFG.BASE_Y + B.VOID_Y) { respawn(s, c, pl); say(s, c, "bad", 0.4); }
+    syncMesh(c);
+  }
+  // どうしても行けない時：ボールの近くへ（チェックポイント復帰と同じ演出）
+  function rescue(s, c, pl, goal) {
+    const p = goal.kind === "ball" || goal.kind === "stance" ? pl.ball.pos : goal.p;
+    const y = s.course.standY(p[0] + 0.8, p[2], p[1]);
+    Fx.burst([c.pos[0], c.pos[1] + 1, c.pos[2]], [200, 200, 255], 14, 3);
+    c.pos = [p[0] + 0.8, y, p[2]]; c.vel = [0, 0, 0]; c.air = false; c.field = null; c.noPath = 0;
+    c.bestD = 1e9; c.lastProgress = now(); c.box = null; c.hunt = null;
+    Fx.burst([c.pos[0], c.pos[1] + 1, c.pos[2]], [200, 200, 255], 14, 3);
+  }
+  // 距離マップのキャッシュ（同じ目的地は CPU 同士で共有）
+  function getField(course, target, from) {
+    const cache = course._wf || (course._wf = { keys: [], map: {} });
+    const hit = cache.map[target];
+    if (hit && (hit.complete || (from >= 0 && hit.dist[from] < 1e9))) return hit;
+    const f = CpuWalk.field(course, target, from);
+    if (!cache.map[target]) cache.keys.push(target);
+    cache.map[target] = f;
+    while (cache.keys.length > 12) delete cache.map[cache.keys.shift()];
+    return f;
+  }
+
+  // ---- ショット：考える → ボールの横に回り込む → 構え → テークバック → 打つ ----
+  function planShared(course, pos, wind, caution) {
+    const key = Math.round(pos[0] * 4) + "," + Math.round(pos[1] * 4) + "," + Math.round(pos[2] * 4) + "|" + wind[0].toFixed(2) + "," + wind[1].toFixed(2) + "|" + (caution | 0);
+    const cache = course._plans || (course._plans = {});
+    if (!cache[key]) cache[key] = CpuPlanner.start(course, pos, wind, { caution });
+    return cache[key];
+  }
+  function shotTick(s, c, pl, budget) {
+    const T = now();
+    if (pl.holed || pl.ball.moving || c.air) { c.job = null; c.pending = null; c.stance = null; return; }
+    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2 && !c.stance) { c.job = null; c.pending = null; return; }
+    if (BItems.blocked(s, pl)) { if (c.pending) { c.pending = null; c.stance = null; setAnim(c, "idle"); } return; }
     if (c.pending) {
-      if (now() < c.pending.at) return;
+      if (c.pending.phase === "walk") {
+        // 構える位置に着いたら構え（アドレス）→ テークバック
+        if (U.hyp2(c.stance[0] - c.pos[0], c.stance[2] - c.pos[2]) > 0.2 && T < c.pending.walkUntil) return;
+        const pd = c.pending;
+        const side = [pd.dir[1], -pd.dir[0]];
+        face(c, [c.pos[0] + side[0] * 10, c.pos[1] + 1, c.pos[2] + side[1] * 10]);
+        if (c.person) {
+          Anim.holdClub(c.mesh, pd.club.id);
+          c.anim = "swing"; c.swingAnimUntil = T + 4000;
+          Anim.address(c.mesh);
+        }
+        pd.phase = "address";
+        pd.at = T + (pd.club.putter ? 500 : 700) * c.lv.think;
+        return;
+      }
+      if (c.pending.phase === "address") {
+        if (T < c.pending.at) return;
+        c.pending.phase = "top";
+        c.pending.at = T + (c.pending.club.putter ? 650 : 900);
+        if (c.person) Anim.backswing(c.mesh, c.pending.club.putter, 1);
+        return;
+      }
+      if (T < c.pending.at) return;
       const pd = c.pending;
-      c.pending = null;
-      c.anim = "swing"; c.swingAnimUntil = now() + 1000;
-      Core.cpuShoot(s, pl, pd.club, pd.dir, pd.gauge, pd.traj);
+      c.pending = null; c.stance = null;
+      c.anim = "swing"; c.swingAnimUntil = T + 1000;
+      if (Core.cpuShoot(s, pl, pd.club, pd.dir, pd.gauge, pd.traj, !pd.mishit, c.lv.disp * c.ro.aim)) {
+        c.watch = { rest: pd.rest, from: T, reactAt: T + 500 + 500 * c.lv.react };
+        c.waitUntil = c.watch.reactAt;
+      }
       return;
     }
-    if (!c.job) { c.job = CpuPlanner.start(s.course, pl.ball.pos, s.wind); c.thinkUntil = now() + B.CPU_THINK_MS; return; }
-    if (!CpuPlanner.step(c.job, 45)) return;
-    if (now() < c.thinkUntil) return;
+    if (!c.job) {
+      c.job = planShared(s.course, pl.ball.pos, s.wind, Math.min(3, c.fails | 0));
+      c.thinkUntil = T + B.CPU_THINK_MS * c.lv.think * U.rand(0.8, 1.3) * (Core.distToCup(s, pl) < 12 ? 1.2 : 1);
+      setAnim(c, "idle");
+      face(c, s.course.cupPos());
+      return;
+    }
+    if (!CpuPlanner.step(c.job, budget)) return;
+    if (T < c.thinkUntil) return;
     const b = c.job.best;
     c.job = null;
     if (!b) return;
     // ロケットドライバーは長い距離の時に使う
     const rk = pl.items.indexOf("rdriver");
     if (rk >= 0 && !b.club.putter && Core.distToCup(s, pl) > 70) BItems.useSlot(s, pl, rk);
-    const dir = Core.rotate(b.dir, U.randn() * B.CPU_AIM_ERR_DEG);
-    const power = U.clamp(b.power * (1 + U.randn() * B.CPU_POWER_ERR), 0.03, 1);
-    const gauge = Math.pow(power, 1 / (b.club.gaugeCurve || 1));
-    // ボールの横（打つ方向に対して左側）に立って構える
+    const lv = c.lv, ro = c.ro;
+    const dir = Core.rotate(b.dir, U.randn() * lv.aim * ro.aim * (b.club.putter ? 0.5 : 1));
+    const power = U.clamp(b.power * (1 + U.randn() * lv.power * ro.power), 0.03, 1);
+    let gauge = Math.pow(power, 1 / (b.club.gaugeCurve || 1));
+    // ジャストゾーン（+5%・曲がらない）に入るなら、その分だけ弱めに止める
+    const GG = CFG.GAUGE;
+    if (!b.club.putter && gauge / GG.JUST_BONUS >= GG.JUST_LO && gauge / GG.JUST_BONUS <= GG.JUST_HI) gauge /= GG.JUST_BONUS;
+    const mishit = !b.club.putter && Math.random() < lv.mishit;
+    // ボールの横（打つ方向に対して左側）に回り込んで構える
     const bp = pl.ball.pos;
     const side = [dir[1], -dir[0]];
-    const st = [bp[0] - side[0] * 0.9 - dir[0] * 0.15, bp[2] - side[1] * 0.9 - dir[1] * 0.15];
-    if (s.course.idx(st[0], st[1]) >= 0) c.pos = [st[0], s.course.standY(st[0], st[1], bp[1]), st[1]];
-    face(c, [c.pos[0] + side[0] * 10, c.pos[1] + 1, c.pos[2] + side[1] * 10]);
-    c.pending = { club: b.club, dir, gauge, traj: b.traj || 0, at: now() + (b.club.putter ? 650 : 900) };
-    if (c.person) {
-      Anim.holdClub(c.mesh, b.club.id);
-      c.anim = "swing"; c.swingAnimUntil = now() + 3000;
-      Anim.backswing(c.mesh, b.club.putter, 1);
-    }
-    syncMesh(c);
+    const stx = bp[0] - side[0] * 0.9 - dir[0] * 0.15, stz = bp[2] - side[1] * 0.9 - dir[1] * 0.15;
+    if (s.course.idx(stx, stz) >= 0) c.stance = [stx, s.course.standY(stx, stz, bp[1]), stz];
+    else c.stance = [c.pos[0], c.pos[1], c.pos[2]];
+    c.pending = { phase: "walk", walkUntil: now() + 1500, club: b.club, dir, gauge, traj: b.traj || 0, mishit, rest: b.pred ? b.pred.rest : null };
   }
 
-  // ---- アイテム・クラブ殴り ----
+  // ---- アイテム・クラブ殴り・ダイブで回避・地雷の解除 ----
   const RANGE = { rocket: 55, pistol: 40, egun: 30, freeze: 14, tornado: 14, airhorn: 7, laser: 90 };
+  function enemiesNear(s, c, pl) {
+    const out = [];
+    for (const p of s.order) {
+      if (p === pl.pid || !s.P[p] || s.P[p].holed) continue;
+      const q = A.quiet("getPosition", p);
+      if (!q) continue;
+      out.push({ pid: p, q, d: Math.hypot(q[0] - c.pos[0], q[1] - c.pos[1], q[2] - c.pos[2]), rank: MODES.battle.rankRatio(s, p) });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out;
+  }
   function itemTick(s, c, pl) {
     const T = now();
-    if (T < c.nextItemAt || pl.holed) return;
-    c.nextItemAt = T + U.rand(1200, 3000);
-    const hum = s.order.filter((p) => p !== pl.pid && s.P[p] && !s.P[p].isCpu);
-    let near = null, nd = 1e9;
-    for (const h of hum) { const q = A.quiet("getPosition", h); if (!q) continue; const d = Math.hypot(q[0] - c.pos[0], q[1] - c.pos[1], q[2] - c.pos[2]); if (d < nd) { nd = d; near = { pid: h, q }; } }
+    if (pl.holed) return;
+    // 飛んでくる弾をダイブで避ける
+    for (const pr of BItems.projs(s)) {
+      if (pr.owner === pl.pid || pr["seen_" + c.id]) continue;
+      const dx = c.pos[0] - pr.pos[0], dy = c.pos[1] + 1 - pr.pos[1], dz = c.pos[2] - pr.pos[2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d > 9 || pr.vel[0] * dx + pr.vel[1] * dy + pr.vel[2] * dz <= 0) continue;
+      pr["seen_" + c.id] = true;
+      if (Math.random() < c.lv.dodge && !c.air) {
+        const l = Math.hypot(pr.vel[0], pr.vel[2]) || 1;
+        const sgn = Math.random() < 0.5 ? 1 : -1;
+        c.facing = [-pr.vel[2] / l * sgn, 0, pr.vel[0] / l * sgn];
+        if (BItems.dive(s, pl)) { c.pending = null; c.stance = null; }
+      }
+    }
+    // 地雷：近づいたらしゃがんで解除（強いほど気づく）
+    c.crouch = false;
+    for (const m of BItems.mines(s)) {
+      if (m.owner === pl.pid || T < m.armAt) continue;
+      const d = U.hyp2(m.pos[0] - c.pos[0], m.pos[2] - c.pos[2]);
+      if (d > 3.2) continue;
+      if (m["seen_" + c.id] === undefined) m["seen_" + c.id] = Math.random() < c.lv.mine;
+      if (m["seen_" + c.id]) c.crouch = true;
+    }
+    // 殴られた・スタンした
+    const st = pl.fx.stunUntil || 0;
+    if (st > T && st !== c.lastStun) {
+      c.lastStun = st; say(s, c, "hit", 0.45);
+      if (c.pending) { c.pending = null; c.stance = null; }
+    }
+    if (T < c.nextItemAt) return;
+    c.nextItemAt = T + U.rand(900, 2400) * c.lv.react;
+    const ens = enemiesNear(s, c, pl);
+    const near = ens[0] || null, nd = near ? near.d : 1e9;
+    const eager = c.lv.item * c.ro.item;
+    // アイテム（リーダーや近い相手を狙う）
     for (let k = 0; k < BItems.NSLOT; k++) {
       const id = pl.items[k];
-      if (!id) continue;
+      if (!id || Math.random() > Math.min(1, eager)) continue;
       let use = false;
-      if (RANGE[id]) { if (near && nd <= RANGE[id]) { face(c, near.q); use = true; } }
-      else if (id === "coffee" || id === "cart") use = MODES.battle.distPlayerBall(pl) > 12;
-      else if (id === "boots") use = MODES.battle.distPlayerBall(pl) > 20;
-      else if (id === "ghost" || id === "shield") use = !!near && nd < 12;
-      else if (id === "magnet") use = Core.distToCup(s, pl) < 25;
-      else if (id === "mine") use = !!near && nd < 20;
+      if (RANGE[id]) {
+        const tgt = ens.filter((e) => e.d <= RANGE[id]).sort((a, b) => (a.rank - b.rank) * 6 + (a.d - b.d) * 0.1)[0];
+        if (tgt) { face(c, tgt.q); use = true; }
+      }
+      else if (id === "coffee" || id === "cart") use = MODES.battle.distPlayerBall(pl) > 14 && !pl.ball.moving;
+      else if (id === "boots") use = MODES.battle.distPlayerBall(pl) > 22 && !pl.ball.moving;
+      else if (id === "ghost" || id === "shield") use = !!near && nd < 10;
+      else if (id === "magnet") use = Core.distToCup(s, pl) < 25 && Core.distToCup(s, pl) > 2;
+      else if (id === "mine") use = !!near && nd < 20 && nd > 3;
       else if (id === "wall") use = !!near && nd < 10;
       else if (id === "swap") use = MODES.battle.rankRatio(s, pl.pid) > 0.5;
-      if (use && BItems.useSlot(s, pl, k)) break;
+      if (use && BItems.useSlot(s, pl, k)) { say(s, c, "item", 0.35); break; }
     }
-    // 近くの人をクラブで殴る
-    if (near && nd < 1.7 && T >= c.swingAt && Math.random() < 0.6) {
-      c.swingAt = T + B.CLUB_CD_MS * 2;
+    // 近くの相手をクラブで殴る / 乱暴なキャラは殴りに行く
+    const aggro = c.lv.punch * c.ro.punch;
+    if (near && nd < 1.7 && T >= c.swingAt && Math.random() < Math.min(0.95, aggro) && !c.pending) {
+      c.swingAt = T + B.CLUB_CD_MS * (2.2 - Math.min(1.2, aggro));
       face(c, near.q);
       if (c.person) { Anim.holdClub(c.mesh, "iron"); Anim.smash(c.mesh); c.anim = "swing"; c.swingAnimUntil = now() + 450; }
-      MODES.battle.clubHit(s, pl.pid, near.pid);
+      if (MODES.battle.clubHit(s, pl.pid, near.pid)) say(s, c, "attack", 0.35);
+      c.hunt = null;
+    } else if (near && nd < 7 && aggro > 0.8 && !c.hunt && !c.pending && T >= (c.huntCd || 0) && pl.ball.moving === false && Math.random() < 0.25) {
+      c.hunt = { pid: near.pid, until: T + 3000 };
+      c.huntCd = T + 14000;
     }
+  }
+
+  // 打った球の行方を目で追う
+  function watchTick(s, c, pl) {
+    if (!pl.ball.moving || c.air) return;
+    const b = pl.ball.pos;
+    if (now() < c.waitUntil) face(c, [b[0], b[1] - 1, b[2]]);
+  }
+
+  // 自分のショットの結果
+  function onShotEnd(s, pl, kind) {
+    const c = bots[pl.pid];
+    if (!c) return;
+    c.watch = null;
+    if (kind === "cup") {
+      say(s, c, "cup", s.data.finished === 1 ? 0.9 : 0.5);
+      setAnim(c, "idle");
+    } else if (kind === "penalty" || kind === "penalty-pending") {
+      // 池・OB・溶岩が続いたら次は慎重に（planShared の caution）。1 打で 2 回来ても 1 回と数える
+      if (c.failShot !== pl.strokes) { c.failShot = pl.strokes; c.fails = (c.fails | 0) + 1; }
+      say(s, c, "bad", 0.5);
+    }
+    if (kind === "stop" || kind === "cup" || kind === "giveup") c.fails = 0;
+    else if (kind === "stop" && Core.distToCup(s, pl) < 5 && pl.lastShot && !pl.lastShot.club.putter) say(s, c, "nice", 0.6);
   }
 
   function tick(s, ms) {
-    const dt = ms / 1000;
-    for (const pid of s.order) {
+    const dt = Math.min(0.1, ms / 1000);
+    const list = s.order.filter((p) => bots[p] && s.P[p]);
+    const thinking = list.filter((p) => bots[p].job && !bots[p].job.done).length || 1;
+    const per = Math.max(12, Math.floor(B.CPU_EVAL_PER_TICK / thinking));
+    for (const pid of list) {
       const c = bots[pid];
       const pl = s.P[pid];
-      if (!c || !pl) continue;
       guard("cpu", () => {
         move(s, c, pl, dt);
-        shotTick(s, c, pl);
+        shotTick(s, c, pl, per);
+        watchTick(s, c, pl);
         itemTick(s, c, pl);
       });
     }
@@ -5618,7 +6369,7 @@ const Cpu = (() => {
     return true;
   }
 
-  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, meshOf, bots };
+  return { create, onHoleBuilt, onPlay, onShotEnd, tick, endSession, onMeshHit, isCpuMesh, meshOf, bots, levelOf };
 })();
 
 // ----- 11_hub.js ---------------------------------------------------
@@ -5642,7 +6393,7 @@ const Hub = (() => {
   const rooms = {
     normal: { entrants: [], countdownEnd: 0 },
     score: { queue: [] },
-    battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE },
+    battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE, cpu: CFG.BATTLE.CPU_DEFAULT, cpuLevel: CFG.BATTLE.CPU_LEVEL_DEFAULT },
   };
 
   const HC = () => CFG.HUB.center;
@@ -5659,6 +6410,13 @@ const Hub = (() => {
     lava: ["Magma", "Orange Concrete", "Red Concrete"], sky: ["White Concrete", "White Wool"], neon: ["Magenta Concrete", "Pink Concrete"],
   };
   function stagePadPos(k) { const c = RC("battle"); return [c[0] + (k < 3 ? -6 : 6), c[1], c[2] - 3 + (k % 3) * 3]; }
+  // バトル待機部屋の CPU 設定パッド：CPU −1 / CPU +1 / 強さ切替
+  const CPU_PADS = [
+    { id: "minus", dx: -3, dz: -2, blocks: ["Light Blue Concrete", "Blue Concrete"], label: "🤖 CPU −1" },
+    { id: "plus", dx: 3, dz: -2, blocks: ["Orange Concrete", "Yellow Concrete"], label: "🤖 CPU ＋1" },
+    { id: "level", dx: 3, dz: 1, blocks: ["Purple Concrete", "Magenta Concrete"], label: "🤖 CPU の強さ" },
+  ];
+  function cpuPadPos(p) { const c = RC("battle"); return [c[0] + p.dx, c[1], c[2] + p.dz]; }
 
   // ---------------- 建設（チャンクがロードされてから） ----------------
   function loaded(c) {
@@ -5790,8 +6548,13 @@ const Hub = (() => {
         set(p[0], y, p[2], pickValid(STAGE_PAD_BLOCK[st.themeId] || ["White Concrete"]));
         label([p[0] + 0.5, y + 1.8, p[2] + 0.5], "STAGE " + st.no + " " + st.theme + "（" + st.holes.length + "H）");
       });
+      for (const cp of CPU_PADS) {
+        const p = cpuPadPos(cp);
+        set(p[0], y, p[2], pickValid(cp.blocks));
+        label([p[0] + 0.5, y + 1.8, p[2] + 0.5], cp.label);
+      }
       const sk0 = skip;
-      skip = (dx, dz) => sk0(dx, dz) || (Math.abs(Math.abs(dx) - 6) <= 1 && dz >= -4 && dz <= 4);
+      skip = (dx, dz) => sk0(dx, dz) || (Math.abs(Math.abs(dx) - 6) <= 1 && dz >= -4 && dz <= 4) || (Math.abs(Math.abs(dx) - 3) <= 1 && dz >= -3 && dz <= 2);
     }
     perimeterPillars(c, r, 90, 45, skip);   // 四隅（斜め）にランプ付きの柱
     planters(c, r, 45, 22.5, skip);
@@ -5879,7 +6642,10 @@ const Hub = (() => {
     const s = Core.get(mode);
     if (mode === "score") UI.msg(pid, "⏱ 金色のパッドに乗るとすぐスタート（!start でも可）。白いパッド / !home でホームへ", "#66ccff");
     else UI.msg(pid, "⛳ 金色のパッドに乗ってエントリー → " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始（!start ですぐ開始）。白いパッド / !home でホームへ", CFG.ROOMS[mode].color);
-    if (mode === "battle") UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
+    if (mode === "battle") {
+      UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
+      UI.msg(pid, "🤖 " + cpuText() + "。CPU パッド（−1 / ＋1 / 強さ）か !cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix で変更", "#c8b4ff");
+    }
     if (s) UI.msg(pid, "現在ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）。終わったら参加できます", "#ffcc66");
   }
 
@@ -5928,7 +6694,7 @@ const Hub = (() => {
       if (U.nowMs() >= room.countdownEnd) {
         const list = room.entrants.slice();
         room.entrants = []; room.countdownEnd = 0;
-        Core.start(mode, list, mode === "battle" ? { stage: room.stage } : {});
+        Core.start(mode, list, mode === "battle" ? { stage: room.stage, cpu: room.cpu, cpuLevel: room.cpuLevel } : {});
       }
     }
     const q = rooms.score.queue;
@@ -5965,6 +6731,16 @@ const Hub = (() => {
       if (built[mode] && near(homePad(mode), x, y, z)) { sendHome(pid); UI.msg(pid, "ホームに戻りました", "#aaddff"); return; }
     }
     if (built.battle) {
+      for (const cp of CPU_PADS) {
+        const p = cpuPadPos(cp);
+        if (Math.floor(x) !== p[0] || Math.floor(z) !== p[2] || Math.abs(y - p[1]) > 1) continue;
+        const r = rooms.battle;
+        if (cp.id === "minus") setCpu(pid, r.cpu - 1);
+        else if (cp.id === "plus") setCpu(pid, r.cpu + 1);
+        else { const o = CFG.BATTLE.CPU_LEVEL_ORDER; setCpuLevel(pid, o[(o.indexOf(r.cpuLevel) + 1) % o.length]); }
+        Fx.sound(pid, CFG.SFX.turn, 0.7, 1.4);
+        return;
+      }
       for (let k = 0; k < BattleCourses.count(); k++) {
         const p = stagePadPos(k);
         if (Math.floor(x) === p[0] && Math.floor(z) === p[2] && Math.abs(y - p[1]) <= 1) {
@@ -5982,6 +6758,30 @@ const Hub = (() => {
     const st = BattleCourses.stage(k);
     UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]),
       "⚔ ステージ変更：STAGE " + k + "「" + st.name + "」（" + st.theme + "・" + st.holes.length + " ホール）", "#ffaa88");
+  }
+
+  // CPU の人数（0〜CPU_MAX。人間と合わせて MAX_PLAYERS 人まで。足りない分は開始時に減らす）
+  function cpuLevelName(k) { return k === "mix" ? "ミックス" : (CFG.BATTLE.CPU_LEVELS[k] || CFG.BATTLE.CPU_LEVELS.normal).name; }
+  function cpuText() { const r = rooms.battle; return r.cpu ? "CPU " + r.cpu + " 体（" + cpuLevelName(r.cpuLevel) + "）" : "CPU なし"; }
+  function setCpu(pid, n) {
+    const k = parseInt(n, 10);
+    if (!(k >= 0)) { UI.msg(pid, "!cpu 0〜" + CFG.BATTLE.CPU_MAX + " で CPU の人数を指定（!cpu easy / normal / hard / mix で強さ）", "#ff9999"); return; }
+    rooms.battle.cpu = Math.min(CFG.BATTLE.CPU_MAX, k);
+    UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]), "🤖 " + cpuText() + " で対戦します", "#c8b4ff");
+  }
+  function setCpuLevel(pid, key) {
+    const k = String(key || "").toLowerCase();
+    const alias = { "よわい": "easy", "ふつう": "normal", "つよい": "hard", "ミックス": "mix", e: "easy", n: "normal", h: "hard", m: "mix" };
+    const lv = alias[k] || k;
+    if (CFG.BATTLE.CPU_LEVEL_ORDER.indexOf(lv) < 0) { UI.msg(pid, "CPU の強さ: easy / normal / hard / mix", "#ff9999"); return; }
+    rooms.battle.cpuLevel = lv;
+    if (!rooms.battle.cpu) rooms.battle.cpu = 1;
+    UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]), "🤖 CPU の強さ：" + cpuLevelName(lv) + "（" + cpuText() + "）", "#c8b4ff");
+  }
+  // !cpu 3 / !cpu hard / !cpu 3 hard
+  function cpuCommand(pid, args) {
+    if (!args.length) { UI.msg(pid, "🤖 現在：" + cpuText() + "。!cpu 0〜" + CFG.BATTLE.CPU_MAX + "（人数）/ !cpu easy|normal|hard|mix（強さ）", "#c8b4ff"); return; }
+    for (const a of args) { if (/^\d+$/.test(a)) setCpu(pid, a); else setCpuLevel(pid, a); }
   }
 
   function known(pid) { return where[pid] !== undefined; }
@@ -6033,11 +6833,11 @@ const Hub = (() => {
   function info(pid) {
     const w = where[pid] || "hub";
     const r = rooms[w];
-    return { where: w, room: r, built: !!built[w], stage: rooms.battle.stage };
+    return { where: w, room: r, built: !!built[w], stage: rooms.battle.stage, cpu: cpuText() };
   }
 
   return {
-    tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage,
+    tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage, setCpu, setCpuLevel, cpuCommand,
     isProtected, info, known, hubSpawn, roomSpawn, regions, where, rooms, MODE_ORDER,
   };
 })();
@@ -6255,6 +7055,8 @@ const UI = (() => {
         const stg = BattleCourses.stage(inf.stage);
         out.push(st("STAGE " + inf.stage + "「" + stg.name + "」" + stg.theme + "\n", "#ffaa88"));
         out.push(st("!stage 1〜" + BattleCourses.count() + " で変更\n", "#aaaaaa"));
+        out.push(st("🤖 " + inf.cpu + "\n", "#c8b4ff"));
+        out.push(st("!cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix\n", "#aaaaaa"));
       }
       if (s) out.push(st("ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）\n", "#ffcc66"));
       if (m === "score") {
@@ -6296,9 +7098,11 @@ const UI = (() => {
       "・バトル：打順なしの乱戦。自分のボールまで走って打つ（2.5 ブロック以内）。紫のスーツケースでアイテム（最大 3 個・6〜8 番を選んで右クリック、Q で捨てる）",
       "   クラブで相手を殴るとスタン＋自分がスピード UP / V でダイブ（飛び道具を避ける・ぶつかった相手のアイテムを奪う）",
       "   赤いチェックポイントを通ると緑に。池・溶岩・奈落に落ちたら最後のチェックポイントから復帰",
-      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム。1 人なら CPU が相手",
+      "   ポイント = 着順 + 打数ボーナス + KO（スタンさせた数）。1 着が出たらオーバータイム",
+      "   CPU：待機部屋の CPU パッドか !cpu 0〜" + CFG.BATTLE.CPU_MAX + "（人数）/ !cpu easy|normal|hard|mix（強さ）。キャラごとに性格が違う",
       "・地形：オレンジ＝ジャンプ台 / 水色＝氷床（よく滑る）/ ピンク＝バンパー（強く跳ね返る）/ 溶岩＝1 打罰",
-      "・コマンド: !home !golf !score !battle !join !start !stage N !retry !restart !score !quit",
+      "   黄色の矢印＝ダッシュパネル（転がる球と人を加速）/ 紫の渦＝ワープ（球も人も出口へ）",
+      "・コマンド: !home !golf !score !battle !join !start !stage N !cpu N !retry !restart !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");
   }
@@ -6415,6 +7219,7 @@ const Main = (() => {
         return false;
       }
       case "!stage": Hub.setStage(pid, parts[1]); return false;
+      case "!cpu": Hub.cpuCommand(pid, parts.slice(1)); return false;
       case "!retry": if (s && s.rules.onRetry) s.rules.onRetry(s, s.P[pid]); return false;
       case "!restart": if (s && s.rules.restart) s.rules.restart(s); return false;
       case "!end": case "!quit":
@@ -6553,131 +7358,152 @@ const BattleCourses = (() => {
 // ----- courses_battle/01_meadow.js ---------------------------------
 // =====================================================================
 // courses_battle/01_meadow.js  ―  STAGE 1「グリーンパーク」
-//   緑の公園。地形ギミックの入門編：橋・池・大きな高低差・並木・螺旋の高台。
-//   各ホールに「安全ルート」と「ハイリスクな近道ルート」がある（route に説明）。
+//   緑の公園。地形ギミックの入門編：小川と橋・大池・大きな高低差・並木の S 字・風車・螺旋の高台。
+//   どのホールも 2〜3 つの「見せ場」が続く長いコース。各ホールに安全ルートとハイリスクな近道（route）がある。
 // =====================================================================
 
 const STAGE_MEADOW = {
   id: "meadow", name: "グリーンパーク", theme: "草原", themeId: "meadow", planned: 5,
   holes: [
-    // 1-1 爽快ストレート＆中央アイテム橋
-    //   まっすぐなフェアウェイを小川が横切る。真ん中のアーチ橋の上にアイテムが集まる。
+    // 1-1 二つの小川を越える一直線 ＋ グリーン手前の風車
     {
-      name: "爽快ストレート＆中央アイテム橋", par: 4,
-      desc: "一直線のロング。小川に架かるアーチ橋の上はアイテムの宝庫",
-      route: "安全：小川の手前に刻んで橋を渡る ／ 近道：ドライバーで小川を一気に越える",
-      size: [60, 168], wind: [0, 4], tee: [30, 6], cup: [30, 150],
-      hills: [{ x: 8, z: 40, r: 10, h: 2 }, { x: 52, z: 44, r: 10, h: 2 }, { x: 10, z: 118, r: 9, h: 2 }, { x: 50, z: 122, r: 9, h: 2 }],
+      name: "二つの小川と風車の丘", par: 4,
+      desc: "一直線のロング。小川を 2 本越え、最後はグリーン手前で回る風車の羽根をかわす",
+      route: "安全：小川の手前に刻んでアーチ橋を渡る ／ 近道：ドライバーで小川を一気に越え、風車の羽根の隙間を抜ける",
+      size: [64, 252], wind: [0, 4], tee: [32, 6], cup: [32, 234],
+      hills: [
+        { x: 8, z: 40, r: 10, h: 2 }, { x: 56, z: 44, r: 10, h: 2 }, { x: 10, z: 118, r: 9, h: 2 }, { x: 54, z: 122, r: 9, h: 2 },
+        { x: 32, z: 198, rx: 22, rz: 10, h: 2 },
+      ],
       paint: [
-        { s: "fairway", path: [[30, 10], [30, 144]], w: 18 },
-        { s: "water", rect: [5, 76, 54, 83] },
-        { s: "green", circle: [30, 149, 8] },
-        { s: "bunker", circle: [20, 140, 3] }, { s: "bunker", circle: [40, 156, 3] },
-        { s: "bunker", circle: [36, 64, 3] },
+        { s: "fairway", path: [[32, 10], [32, 226]], w: 18 },
+        { s: "water", rect: [5, 78, 58, 84] },
+        { s: "water", rect: [5, 158, 58, 163] },
+        { s: "green", circle: [32, 233, 8] },
+        { s: "bunker", circle: [22, 224, 3] }, { s: "bunker", circle: [42, 240, 3] },
+        { s: "bunker", circle: [38, 64, 3] }, { s: "bunker", circle: [24, 140, 3] }, { s: "bunker", circle: [42, 176, 2.5] },
       ],
       decks: [
         // アーチ橋：両側から坂で上がって小川の上は 3 段の高さ
-        { rect: [26, 66, 33, 70], ramp: [0, 3], path: [[30, 66], [30, 71]], s: "bridge" },
-        { rect: [26, 71, 33, 88], top: 3, s: "bridge" },
-        { rect: [26, 89, 33, 93], ramp: [3, 0], path: [[30, 89], [30, 94]], s: "bridge" },
+        { rect: [28, 68, 35, 72], ramp: [0, 3], path: [[32, 68], [32, 73]], s: "bridge" },
+        { rect: [28, 73, 35, 89], top: 3, s: "bridge" },
+        { rect: [28, 90, 35, 94], ramp: [3, 0], path: [[32, 90], [32, 95]], s: "bridge" },
+        // 2 本目の小川：左右の細い板橋
+        { rect: [9, 156, 12, 165], top: 0, s: "bridge" },
+        { rect: [51, 156, 54, 165], top: 0, s: "bridge" },
       ],
-      trees: [[6, 24], [54, 26], [6, 60], [54, 62], [6, 100], [54, 102], [6, 136], [54, 138]],
-      items: [[28, 76], [32, 84], [30, 40], [18, 110], [42, 110]],
-      cps: [[30, 60], [30, 100]],
+      movers: [{ spin: [32, 204], len: 6, arms: 4, h: 2, period: 6200 }],
+      trees: [[6, 24], [58, 26], [6, 60], [58, 62], [6, 100], [58, 102], [6, 136], [58, 138], [6, 180], [58, 184], [8, 214], [56, 216]],
+      items: [[30, 78], [34, 86], [32, 40], [16, 118], [48, 118], [10, 168], [54, 168]],
+      cps: [[32, 62], [32, 112], [32, 180]],
     },
-    // 1-2 大きな池越えと左右分岐ルート
+    // 1-2 大池を左右どちらから回るか
     {
-      name: "大池越えと左右分岐", par: 4,
-      desc: "中央は大きな池。広い左ルートか、狭くて近い右ルートか、池越えか",
-      route: "安全：広い左フェアウェイを回る ／ 近道：池の小島を経由して一直線（右の細道はアイテム多め）",
-      size: [76, 170], wind: [1, 5], tee: [38, 6], cup: [38, 152],
-      hills: [{ x: 38, z: 30, r: 10, h: 2 }],
+      name: "大池越えと左右分岐", par: 5,
+      desc: "中央は細長い大池。広くて遠い左ルート、狭くて近い右ルート、小島を飛び石にする池越え",
+      route: "安全：広い左フェアウェイを回る ／ 近道：池の小島を 2 つ経由して一直線（右の細道はアイテム多め）",
+      size: [82, 302], wind: [1, 5], tee: [41, 6], cup: [41, 284],
+      hills: [{ x: 41, z: 34, r: 12, h: 2 }, { x: 70, z: 262, r: 10, h: 2 }, { x: 10, z: 262, r: 10, h: 2 }],
       paint: [
-        { s: "fairway", path: [[38, 10], [16, 46], [12, 100], [30, 146]], w: 14 },
-        { s: "fairway", path: [[38, 10], [62, 50], [64, 104], [46, 146]], w: 7 },
-        { s: "water", ellipse: [38, 86, 20, 34] },
-        { s: "fairway", circle: [38, 84, 4.5] },
-        { s: "green", circle: [38, 151, 8] },
-        { s: "bunker", circle: [60, 78, 2.5] }, { s: "bunker", circle: [66, 120, 2.5] },
-        { s: "bunker", circle: [27, 144, 3] }, { s: "bunker", circle: [48, 158, 3] },
+        { s: "fairway", path: [[41, 10], [41, 72]], w: 16 },
+        { s: "fairway", path: [[41, 70], [16, 106], [12, 190], [30, 250], [41, 276]], w: 14 },
+        { s: "fairway", path: [[41, 70], [66, 108], [68, 188], [52, 250], [41, 276]], w: 7 },
+        { s: "water", ellipse: [41, 162, 21, 62] },
+        { s: "fairway", circle: [41, 128, 4.5] },
+        { s: "fairway", circle: [41, 190, 4.5] },
+        { s: "green", circle: [41, 283, 8] },
+        { s: "bunker", circle: [62, 92, 2.5] }, { s: "bunker", circle: [70, 150, 2.5] }, { s: "bunker", circle: [14, 150, 3] },
+        { s: "bunker", circle: [30, 276, 3] }, { s: "bunker", circle: [52, 290, 3] }, { s: "bunker", circle: [41, 240, 3] },
       ],
-      trees: [[70, 30], [56, 94], [70, 94], [57, 64], [4, 70], [4, 130], [24, 30]],
-      items: [[38, 84], [62, 64], [64, 104], [14, 74], [14, 116]],
-      cps: [[38, 40], [38, 128]],
+      trees: [[74, 40], [58, 132], [76, 132], [58, 196], [76, 200], [4, 90], [4, 170], [26, 40], [4, 230], [78, 236]],
+      items: [[41, 128], [41, 190], [66, 120], [68, 176], [14, 110], [12, 200], [41, 60]],
+      cps: [[41, 56], [12, 160], [70, 160], [41, 252]],
     },
-    // 1-3 巨大丘陵の超打ち下ろし
+    // 1-3 高さ 14 段の丘からの打ち下ろし → 谷の池 → 小高いグリーン
     {
       name: "巨大丘陵の超打ち下ろし", par: 4,
-      desc: "高さ 14 段の丘の上から谷底のグリーンへ一気に打ち下ろす",
-      route: "安全：左のつづら坂をボールと一緒に下る ／ 近道：崖の上から谷底まで直接キャリー（池手前で止まらないと水没）",
-      size: [72, 176], wind: [1, 5], tee: [36, 8], cup: [40, 156],
+      desc: "高さ 14 段の丘の上から谷底へ打ち下ろし、池を越えて小高い丘のグリーンへ",
+      route: "安全：左のつづら坂をボールと一緒に下る ／ 近道：崖の上から谷底まで直接キャリー（池の手前で止めないと水没）",
+      size: [74, 262], wind: [1, 5], tee: [37, 8], cup: [42, 244],
       heights: [
-        { set: 14, rect: [0, 0, 71, 46] },
-        { ramp: [14, 9], path: [[10, 46], [10, 70]], w: 9 },
-        { ramp: [9, 4], path: [[10, 70], [28, 86]], w: 9 },
-        { ramp: [4, 0], path: [[28, 86], [28, 104]], w: 9 },
-        { add: 1, circle: [60, 120, 9] },
+        { set: 14, rect: [0, 0, 73, 56] },
+        { ramp: [14, 9], path: [[10, 56], [10, 80]], w: 9 },
+        { ramp: [9, 4], path: [[10, 80], [28, 96]], w: 9 },
+        { ramp: [4, 0], path: [[28, 96], [28, 114]], w: 9 },
+        { add: 1, circle: [62, 140, 9] },
+        { ramp: [0, 4], path: [[42, 196], [42, 226]], w: 26 },
+        { set: 4, circle: [42, 244, 14] },
       ],
       paint: [
-        { s: "fairway", rect: [20, 4, 52, 44] },
-        { s: "fairway", path: [[10, 46], [10, 70], [28, 86], [28, 104]], w: 7 },
-        { s: "fairway", path: [[36, 96], [40, 146]], w: 18 },
-        { s: "water", ellipse: [40, 132, 12, 4] },
-        { s: "green", circle: [40, 155, 8] },
-        { s: "bunker", circle: [30, 160, 3] }, { s: "bunker", circle: [52, 150, 3] },
-        { s: "bunker", circle: [50, 104, 3.5] },
+        { s: "fairway", rect: [20, 4, 54, 54] },
+        { s: "fairway", path: [[10, 56], [10, 80], [28, 96], [28, 114]], w: 7 },
+        { s: "fairway", path: [[36, 106], [42, 236]], w: 18 },
+        { s: "water", ellipse: [40, 178, 15, 5] },
+        { s: "water", circle: [62, 116, 5] },
+        { s: "green", circle: [42, 243, 8] },
+        { s: "bunker", circle: [32, 250, 3] }, { s: "bunker", circle: [54, 238, 3] },
+        { s: "bunker", circle: [52, 120, 3.5] }, { s: "bunker", circle: [30, 214, 3] },
       ],
-      trees: [[4, 20], [66, 22], [60, 60], [52, 72], [64, 84], [8, 120], [66, 140]],
-      items: [[36, 30], [10, 60], [24, 84], [40, 110], [54, 120]],
-      cps: [[12, 58], [30, 100]],
+      trees: [[4, 20], [68, 22], [62, 68], [54, 82], [66, 94], [8, 130], [68, 160], [10, 196], [66, 206], [8, 236], [70, 250]],
+      items: [[37, 30], [10, 70], [24, 94], [40, 128], [56, 140], [42, 200]],
+      cps: [[12, 66], [30, 112], [42, 196]],
     },
-    // 1-4 S字ドッグレッグ＆並木障害物
+    // 1-4 並木の S 字 ＋ 追い風のダッシュパネル
     {
       name: "S字ドッグレッグ並木道", par: 5,
-      desc: "右・左と大きく曲がる S 字。曲がり角は並木の壁",
-      route: "安全：S 字に沿って 3 回で刻む ／ 近道：並木の上を越えて角を 2 つ切る",
-      size: [86, 212], wind: [1, 5], tee: [20, 6], cup: [30, 196],
-      hills: [{ x: 60, z: 30, r: 14, h: 3 }, { x: 22, z: 120, r: 14, h: 3 }, { x: 66, z: 186, r: 10, h: 2 }],
+      desc: "右・左・右と大きく曲がる S 字の並木道。最後の直線には追い風のダッシュパネル",
+      route: "安全：S 字に沿って刻む ／ 近道：並木の上を越えて角を切る（ダッシュパネルに乗せると一気にグリーンまで転がる）",
+      size: [88, 312], wind: [1, 5], tee: [20, 6], cup: [32, 294],
+      hills: [{ x: 60, z: 30, r: 14, h: 3 }, { x: 22, z: 124, r: 14, h: 3 }, { x: 66, z: 200, r: 12, h: 3 }, { x: 70, z: 284, r: 10, h: 2 }],
       paint: [
-        { s: "fairway", path: [[20, 10], [20, 56], [64, 86], [64, 132], [24, 164], [30, 188]], w: 13 },
-        { s: "green", circle: [30, 195, 8] },
-        { s: "bunker", circle: [30, 60, 3.5] }, { s: "bunker", circle: [56, 138, 3.5] },
-        { s: "bunker", circle: [40, 190, 3] }, { s: "bunker", circle: [20, 200, 3] },
-        { s: "water", ellipse: [44, 108, 6, 10] },
+        { s: "fairway", path: [[20, 10], [20, 60], [66, 96], [66, 150], [22, 186], [22, 228], [32, 286]], w: 13 },
+        { s: "green", circle: [32, 293, 8] },
+        { s: "bunker", circle: [32, 64, 3.5] }, { s: "bunker", circle: [56, 156, 3.5] },
+        { s: "bunker", circle: [42, 288, 3] }, { s: "bunker", circle: [22, 298, 3] }, { s: "bunker", circle: [12, 214, 3] },
+        { s: "water", ellipse: [44, 124, 6, 12] },
+        { s: "water", ellipse: [46, 222, 7, 14] },
+        { s: "boost", rect: [20, 236, 24, 252], v: [1.5, 17] },
       ],
       trees: [
         // 1 つ目の角（右折）の並木
-        [34, 40, 5], [38, 44, 5], [42, 48, 5], [46, 52, 5], [50, 56, 5], [54, 60, 5],
+        [34, 42, 5], [38, 46, 5], [42, 50, 5], [46, 54, 5], [50, 58, 5], [54, 62, 5],
         // 2 つ目の角（左折）の並木
-        [50, 140, 5], [46, 144, 5], [42, 148, 5], [38, 152, 5], [34, 156, 5], [30, 160, 5],
-        [6, 90], [80, 104], [8, 150], [78, 170],
+        [50, 160, 5], [46, 164, 5], [42, 168, 5], [38, 172, 5], [34, 176, 5], [30, 180, 5],
+        [6, 92], [82, 108], [8, 150], [80, 180], [6, 260], [60, 262],
       ],
-      items: [[20, 40], [44, 72], [64, 108], [44, 150], [26, 176], [66, 92]],
-      cps: [[40, 70], [64, 118], [26, 170]],
+      items: [[20, 40], [44, 80], [66, 120], [44, 168], [22, 200], [66, 104], [22, 244]],
+      cps: [[40, 78], [66, 136], [24, 196], [24, 256]],
     },
-    // 1-5 螺旋状に登る高台グリーン決戦
+    // 1-5 起伏の草原 → 小川 → 螺旋の高台グリーン
     {
       name: "螺旋の高台グリーン決戦", par: 4,
-      desc: "高さ 12 段の円柱の頂上がグリーン。螺旋の坂道をぐるっと登れ",
+      desc: "起伏の草原と小川を越え、最後は高さ 12 段の円柱の頂上グリーン。螺旋の坂をぐるっと登れ",
       route: "安全：螺旋の坂道を転がしながら登る ／ 近道：高弾道で崖の上のグリーンへ直接乗せる（ジャンプ台で人も急上昇）",
-      size: [90, 150], wind: [1, 6], tee: [45, 6], cup: [45, 112],
+      size: [90, 224], wind: [1, 6], tee: [45, 6], cup: [45, 184],
+      hills: [{ x: 30, z: 40, r: 9, h: 2 }, { x: 60, z: 56, r: 9, h: 2 }, { x: 40, z: 110, r: 10, h: 2 }, { x: 64, z: 128, r: 8, h: 2 }],
       heights: [
-        { set: 12, circle: [45, 112, 11] },
-        { ramp: [0, 4], path: [[45, 86], [63, 94], [66, 112]], w: 7 },
-        { ramp: [4, 8], path: [[66, 112], [60, 128], [45, 133]], w: 7 },
-        { ramp: [8, 12], path: [[45, 133], [28, 126], [26, 112], [33, 108]], w: 7 },
+        { set: 12, circle: [45, 184, 11] },
+        { ramp: [0, 4], path: [[45, 158], [63, 166], [66, 184]], w: 7 },
+        { ramp: [4, 8], path: [[66, 184], [60, 200], [45, 205]], w: 7 },
+        { ramp: [8, 12], path: [[45, 205], [28, 198], [26, 184], [33, 180]], w: 7 },
       ],
       paint: [
-        { s: "fairway", path: [[45, 10], [45, 84]], w: 20 },
-        { s: "fairway", path: [[45, 86], [63, 94], [66, 112], [60, 128], [45, 133], [28, 126], [26, 112], [33, 108]], w: 6 },
-        { s: "rough", circle: [45, 112, 11] },
-        { s: "green", circle: [45, 112, 8] },
-        { s: "bunker", circle: [30, 60, 3.5] }, { s: "bunker", circle: [60, 60, 3.5] },
-        { s: "jump", rect: [41, 90, 44, 92], v: [0, 19, 8] },
+        { s: "fairway", path: [[45, 10], [45, 156]], w: 20 },
+        { s: "water", rect: [4, 80, 85, 85] },
+        { s: "fairway", path: [[45, 158], [63, 166], [66, 184], [60, 200], [45, 205], [28, 198], [26, 184], [33, 180]], w: 6 },
+        { s: "rough", circle: [45, 184, 11] },
+        { s: "green", circle: [45, 184, 8] },
+        { s: "bunker", circle: [30, 60, 3.5] }, { s: "bunker", circle: [60, 130, 3.5] }, { s: "bunker", circle: [34, 140, 3] },
+        { s: "jump", rect: [41, 162, 44, 164], v: [0, 19, 8] },
       ],
-      trees: [[8, 30], [82, 30], [10, 90], [80, 86], [12, 136], [78, 140]],
-      items: [[45, 40], [64, 100], [52, 133], [27, 118], [36, 88]],
-      cps: [[45, 70], [64, 118]],
+      decks: [
+        { rect: [20, 78, 25, 87], top: 0, s: "bridge" },
+        { rect: [43, 78, 48, 87], top: 0, s: "bridge" },
+        { rect: [65, 78, 70, 87], top: 0, s: "bridge" },
+      ],
+      trees: [[8, 30], [82, 30], [10, 110], [80, 110], [12, 160], [80, 150], [12, 210], [78, 212]],
+      items: [[45, 40], [22, 82], [68, 82], [64, 172], [52, 205], [27, 190], [36, 160]],
+      cps: [[45, 70], [45, 120], [64, 190]],
     },
   ],
 };
@@ -6685,130 +7511,162 @@ const STAGE_MEADOW = {
 // ----- courses_battle/02_desert.js ---------------------------------
 // =====================================================================
 // courses_battle/02_desert.js  ―  STAGE 2「デザートキャニオン」
-//   砂丘・峡谷・ピラミッド・オアシス・断崖。砂（バンカー）と奈落（void）が主役。
+//   砂の海・大峡谷・ピラミッド（秘密のワープ抜け穴）・オアシス・断崖の一本道（転がる岩）。
+//   砂（バンカー）から打つと飛ばないので、緑の島（フェアウェイ）をどうつなぐかがカギ。
 // =====================================================================
 
 const STAGE_DESERT = {
   id: "desert", name: "デザートキャニオン", theme: "砂漠", themeId: "desert", planned: 5,
   holes: [
-    // 2-1 全面バンカーの砂丘サバイバル
+    // 2-1 砂の海に浮かぶ緑の島をつなぐ
     {
-      name: "砂丘サバイバル", par: 4,
-      desc: "見渡す限りの砂。小さな緑の島（フェアウェイ）をつないで進め",
-      route: "安全：緑の島から島へ刻む ／ 近道：砂丘を越えてグリーンへ一直線（砂から打つと飛ばない）",
-      size: [80, 184], wind: [3, 7], tee: [40, 6], cup: [44, 166],
+      name: "砂丘サバイバル", par: 5,
+      desc: "見渡す限りの砂丘。赤い砂地の間に深い砂の谷（バンカー）がうねる。緑の島（フェアウェイ）をつないで進め",
+      route: "安全：緑の島から島へ刻む ／ 近道：砂丘を越えてグリーンへ一直線（砂に捕まると大損）",
+      size: [80, 258], wind: [3, 7], tee: [40, 6], cup: [44, 240],
       hills: [
         { x: 22, z: 40, rx: 16, rz: 8, h: 4 }, { x: 60, z: 62, rx: 16, rz: 8, h: 4 },
-        { x: 30, z: 96, rx: 20, rz: 7, h: 5 }, { x: 56, z: 126, rx: 18, rz: 8, h: 4 },
-        { x: 20, z: 146, r: 9, h: 3 },
+        { x: 30, z: 100, rx: 20, rz: 7, h: 5 }, { x: 58, z: 132, rx: 18, rz: 8, h: 4 },
+        { x: 20, z: 168, r: 10, h: 4 }, { x: 52, z: 196, rx: 18, rz: 7, h: 5 }, { x: 18, z: 222, r: 9, h: 3 },
       ],
       paint: [
-        { s: "bunker", rect: [2, 12, 77, 181] },
-        { s: "fairway", circle: [34, 54, 7] },
-        { s: "fairway", circle: [50, 90, 6] },
-        { s: "fairway", circle: [28, 122, 7] },
-        { s: "fairway", path: [[40, 10], [40, 22]], w: 10 },
-        { s: "fairway", circle: [44, 165, 10] },
-        { s: "green", circle: [44, 165, 7] },
+        { s: "bunker", ellipse: [30, 40, 18, 9] }, { s: "bunker", ellipse: [58, 80, 16, 8] }, { s: "bunker", ellipse: [30, 100, 22, 7] },
+        { s: "bunker", ellipse: [52, 134, 20, 8] }, { s: "bunker", ellipse: [24, 170, 14, 10] }, { s: "bunker", ellipse: [52, 196, 20, 7] },
+        { s: "bunker", ellipse: [30, 222, 14, 6] }, { s: "bunker", ellipse: [64, 222, 9, 6] },
+        { s: "fairway", path: [[40, 10], [40, 24]], w: 10 },
+        { s: "fairway", circle: [34, 62, 9] },
+        { s: "fairway", circle: [52, 98, 8] },
+        { s: "fairway", circle: [28, 132, 9] },
+        { s: "fairway", circle: [54, 166, 8] },
+        { s: "fairway", circle: [34, 200, 9] },
+        { s: "water", circle: [62, 132, 4] },
+        { s: "fairway", circle: [44, 239, 10] },
+        { s: "green", circle: [44, 239, 7] },
       ],
-      trees: [[12, 24, 3], [66, 30, 3], [46, 70, 3], [12, 80, 3], [68, 100, 3], [40, 110, 3], [14, 120, 3], [64, 150, 3], [30, 150, 3]],
-      items: [[34, 54], [50, 90], [28, 122], [60, 112], [20, 70]],
-      cps: [[34, 54], [28, 122]],
+      trees: [[12, 24, 3], [66, 30, 3], [46, 76, 3], [12, 86, 3], [68, 108, 3], [40, 116, 3], [14, 146, 3], [66, 180, 3], [24, 186, 3], [64, 226, 3], [28, 226, 3]],
+      items: [[34, 62], [52, 98], [28, 132], [54, 166], [34, 200], [20, 80], [62, 150]],
+      cps: [[34, 62], [28, 132], [34, 200]],
     },
-    // 2-2 巨大峡谷をジャンプ台で飛び越える
+    // 2-2 二つの大峡谷をジャンプ台とつり橋で越える
     {
       name: "グランドキャニオン・ジャンプ", par: 4,
-      desc: "幅 32 ブロックの大峡谷。ジャンプ台でボールも人も向こう岸へ！",
-      route: "安全：左端の細いつり橋を渡る ／ 近道：中央のジャンプ台に乗せて峡谷を飛び越える（届かなければ奈落）",
-      size: [72, 184], wind: [2, 6], tee: [36, 6], cup: [40, 164],
-      hills: [{ x: 10, z: 30, r: 10, h: 2 }, { x: 62, z: 30, r: 10, h: 2 }, { x: 60, z: 130, r: 12, h: 3 }],
+      desc: "幅 32 と 24 の大峡谷が 2 本。ジャンプ台でボールも人も向こう岸へ！",
+      route: "安全：端の細いつり橋を渡る ／ 近道：ジャンプ台に乗せて峡谷を飛び越える（届かなければ奈落）",
+      size: [76, 300], wind: [2, 6], tee: [36, 6], cup: [40, 282],
+      hills: [{ x: 10, z: 30, r: 10, h: 2 }, { x: 64, z: 30, r: 10, h: 2 }, { x: 60, z: 130, r: 12, h: 3 }, { x: 14, z: 236, r: 10, h: 3 }],
       paint: [
-        { s: "bunker", rect: [2, 2, 69, 181] },
+        { s: "bunker", rect: [2, 2, 73, 297] },
         { s: "fairway", path: [[36, 10], [36, 58]], w: 16 },
         { s: "fairway", path: [[10, 40], [10, 66]], w: 6 },
-        { s: "void", rect: [0, 66, 71, 97] },
+        { s: "void", rect: [0, 66, 75, 97] },
         { s: "jump", rect: [31, 60, 40, 64], v: [0, 14, 19] },
         { s: "fairway", path: [[10, 98], [20, 114], [38, 156]], w: 10 },
-        { s: "fairway", path: [[36, 100], [40, 156]], w: 16 },
-        { s: "green", circle: [40, 163, 8] },
-        { s: "bunker", circle: [30, 152, 3] }, { s: "bunker", circle: [52, 170, 3] },
+        { s: "fairway", path: [[36, 100], [40, 166]], w: 16 },
+        { s: "fairway", path: [[58, 140], [60, 168]], w: 8 },
+        { s: "void", rect: [0, 172, 75, 195] },
+        { s: "jump", rect: [56, 164, 63, 168], v: [0, 13, 17] },
+        { s: "fairway", path: [[38, 197], [40, 274]], w: 16 },
+        { s: "fairway", path: [[60, 197], [44, 240]], w: 8 },
+        { s: "green", circle: [40, 281, 8] },
+        { s: "bunker", circle: [30, 270, 3] }, { s: "bunker", circle: [52, 288, 3] }, { s: "bunker", circle: [36, 226, 3] },
       ],
       decks: [
         { rect: [8, 64, 11, 99], top: 0, s: "bridge" },
+        { rect: [36, 170, 39, 197], top: 0, s: "bridge" },
       ],
-      walls: [{ rect: [7, 66, 7, 97], h: 1, anchor: true }, { rect: [12, 66, 12, 97], h: 1, anchor: true }],
-      trees: [[24, 30, 3], [50, 44, 3], [56, 112, 3], [22, 134, 3]],
-      items: [[36, 50], [10, 50], [10, 82], [36, 108], [22, 116]],
-      cps: [[36, 56], [36, 106]],
+      walls: [
+        { rect: [7, 66, 7, 97], h: 1, anchor: true }, { rect: [12, 66, 12, 97], h: 1, anchor: true },
+        { rect: [35, 172, 35, 195], h: 1, anchor: true }, { rect: [40, 172, 40, 195], h: 1, anchor: true },
+      ],
+      trees: [[24, 30, 3], [50, 44, 3], [56, 112, 3], [22, 134, 3], [20, 210, 3], [60, 220, 3], [24, 256, 3]],
+      items: [[36, 50], [10, 50], [10, 82], [36, 108], [22, 116], [60, 150], [38, 184], [40, 214]],
+      cps: [[36, 56], [36, 106], [38, 204]],
     },
-    // 2-3 ピラミッド階段を上り下り
+    // 2-3 ピラミッド越え（正面の秘密の抜け穴はワープ）
     {
-      name: "ピラミッド越え", par: 4,
-      desc: "コースの真ん中に高さ 9 段の階段ピラミッド。頂上はアイテムの祭壇",
-      route: "安全：左右の細い回廊でピラミッドを迂回 ／ 近道：段々を跳ねながら頂上越え（グリーンは見えない）",
-      size: [84, 184], wind: [2, 6], tee: [42, 6], cup: [42, 160],
-      heights: [{ pyramid: 9, rect: [22, 66, 61, 104], step: 2 }],
+      name: "ピラミッドと秘密の抜け穴", par: 4,
+      desc: "高さ 9 段の階段ピラミッド。正面の紫の渦は裏側へ抜ける秘密のワープ。その先は砂に沈んだ神殿の中庭グリーン",
+      route: "安全：左右の細い回廊でピラミッドを迂回 ／ 近道：正面のワープの渦に転がし込んで一気に裏へ（人もワープできる）",
+      size: [84, 262], wind: [2, 6], tee: [42, 6], cup: [42, 238],
+      heights: [{ pyramid: 9, rect: [22, 72, 61, 110], step: 2 }, { add: -1, circle: [42, 236, 13] }],
       paint: [
-        { s: "bunker", rect: [2, 2, 81, 181] },
-        { s: "fairway", path: [[42, 10], [42, 60]], w: 18 },
-        { s: "fairway", path: [[42, 56], [12, 70], [12, 104], [36, 140]], w: 8 },
-        { s: "fairway", path: [[42, 56], [72, 70], [72, 104], [48, 140]], w: 8 },
-        { s: "rough", rect: [22, 66, 61, 104] },
-        { s: "fairway", rect: [38, 82, 45, 89] },
-        { s: "fairway", path: [[42, 110], [42, 150]], w: 16 },
-        { s: "green", circle: [42, 159, 8] },
-        { s: "bunker", circle: [32, 150, 3] }, { s: "bunker", circle: [52, 168, 3] },
+        { s: "bunker", rect: [2, 2, 81, 259] },
+        { s: "fairway", path: [[42, 10], [42, 64]], w: 18 },
+        { s: "fairway", path: [[42, 60], [12, 76], [12, 110], [36, 146]], w: 8 },
+        { s: "fairway", path: [[42, 60], [72, 76], [72, 110], [48, 146]], w: 8 },
+        { s: "rough", rect: [22, 72, 61, 110] },
+        { s: "fairway", rect: [38, 88, 45, 95] },
+        { s: "fairway", path: [[42, 116], [42, 222]], w: 16 },
+        { s: "rough", circle: [42, 236, 13] },
+        { s: "green", circle: [42, 236, 9] },
+        { s: "bunker", circle: [26, 196, 4] }, { s: "bunker", circle: [58, 180, 4] }, { s: "bunker", circle: [42, 170, 3] },
       ],
-      trees: [[6, 40, 3], [78, 40, 3], [6, 130, 3], [78, 130, 3]],
-      items: [[42, 85], [12, 86], [72, 86], [42, 120], [42, 40]],
-      cps: [[42, 54], [42, 116]],
+      warps: [{ at: [42, 68], r: 2.2, to: [42, 120], v: [0, 5, 5] }],
+      walls: [
+        // 神殿の柱（中庭グリーンの入口に 4 本）
+        { rect: [30, 220, 31, 221], h: 4 }, { rect: [53, 220, 54, 221], h: 4 }, { rect: [30, 250, 31, 251], h: 4 }, { rect: [53, 250, 54, 251], h: 4 },
+        { rect: [34, 154, 35, 155], h: 3 }, { rect: [49, 154, 50, 155], h: 3 },
+      ],
+      trees: [[6, 40, 3], [78, 40, 3], [6, 136, 3], [78, 136, 3], [10, 200, 3], [74, 214, 3]],
+      items: [[42, 91], [12, 92], [72, 92], [42, 130], [42, 40], [26, 176], [58, 206]],
+      cps: [[42, 56], [42, 126], [42, 200]],
     },
-    // 2-4 オアシス池を囲むリング状周回
+    // 2-4 岩の回廊 → オアシスを囲むリング → ヤシの林のグリーン
     {
       name: "オアシス・リングロード", par: 4,
-      desc: "大きなオアシスをぐるりと囲むリング道路。グリーンは池に突き出た半島",
-      route: "安全：リングを左右どちらかから回り込む ／ 近道：オアシスを一気に越えて半島グリーンへ",
-      size: [90, 176], wind: [2, 6], tee: [45, 6], cup: [45, 126],
+      desc: "狭い岩の回廊を抜けると大きなオアシス。リング道路を回るか、ヤシの島を飛び石に池を越えるか",
+      route: "安全：リングを左右どちらかから回り込む ／ 近道：オアシスの中島を経由して一直線（池ポチャ注意）",
+      size: [90, 256], wind: [2, 6], tee: [45, 6], cup: [45, 236],
       paint: [
-        { s: "bunker", rect: [2, 2, 87, 173] },
-        { s: "fairway", path: [[45, 10], [45, 50]], w: 14 },
-        { s: "fairway", ellipse: [45, 88, 36, 44] },
-        { s: "rough", ellipse: [45, 88, 25, 35] },
-        { s: "water", ellipse: [45, 88, 22, 32] },
-        { s: "rough", circle: [45, 86, 4] },
-        { s: "fairway", circle: [45, 126, 9] },
-        { s: "green", circle: [45, 126, 7] },
-        { s: "bunker", circle: [20, 128, 4] }, { s: "bunker", circle: [70, 128, 4] },
-        { s: "bunker", circle: [45, 46, 3] },
+        { s: "bunker", rect: [2, 2, 87, 253] },
+        { s: "fairway", path: [[45, 10], [45, 84]], w: 14 },
+        { s: "fairway", ellipse: [45, 140, 38, 46] },
+        { s: "rough", ellipse: [45, 140, 26, 36] },
+        { s: "water", ellipse: [45, 140, 23, 33] },
+        { s: "fairway", circle: [45, 128, 4.5] },
+        { s: "rough", circle: [45, 152, 3] },
+        { s: "fairway", path: [[45, 184], [45, 226]], w: 18 },
+        { s: "fairway", circle: [45, 236, 10] },
+        { s: "green", circle: [45, 236, 7] },
+        { s: "bunker", circle: [22, 230, 4] }, { s: "bunker", circle: [68, 230, 4] }, { s: "bunker", circle: [45, 90, 3] },
       ],
-      trees: [[45, 86, 4], [21, 62, 4], [69, 62, 4], [20, 112, 4], [70, 112, 4], [8, 88, 4], [82, 88, 4], [34, 140, 4], [56, 140, 4]],
-      items: [[45, 82], [12, 70], [78, 70], [12, 108], [78, 108], [45, 150]],
-      cps: [[45, 46], [12, 92], [78, 92]],
+      walls: [
+        // 岩の回廊（ジグザグに張り出した岩壁）
+        { rect: [30, 20, 37, 26], h: 3 }, { rect: [53, 36, 60, 42], h: 3 }, { rect: [30, 52, 37, 58], h: 3 }, { rect: [53, 68, 60, 74], h: 3 },
+      ],
+      trees: [[45, 152, 4], [21, 116, 4], [69, 116, 4], [20, 166, 4], [70, 166, 4], [8, 140, 4], [82, 140, 4],
+        [30, 210, 4], [60, 210, 4], [34, 250, 4], [56, 250, 4]],
+      items: [[45, 128], [12, 120], [78, 120], [12, 160], [78, 160], [45, 196], [45, 48]],
+      cps: [[45, 92], [12, 140], [78, 140], [45, 190]],
     },
-    // 2-5 断崖絶壁の細い一本道
+    // 2-5 断崖のジグザグ一本道（転がる岩・追い風）
     {
-      name: "断崖の一本道", par: 5,
-      desc: "両側は奈落。幅 5 ブロックの崖道がジグザグに登っていく",
+      name: "断崖の一本道と転がる岩", par: 5,
+      desc: "両側は奈落。幅 5 ブロックの崖道がジグザグに登っていく。途中には転がる岩と、崖っぷちへ押し出す追い風パネル",
       route: "安全：崖道に沿って刻む（踊り場で止める）／ 近道：奈落の上を斜めに横切って角を飛ばす",
-      size: [64, 216], wind: [3, 8], tee: [32, 6], cup: [32, 198], obBorder: 0,
-      heights: [{ ramp: [0, 9], path: [[32, 6], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 198]], w: 20 }],
+      size: [64, 300], wind: [3, 8], tee: [32, 6], cup: [32, 280], obBorder: 0,
+      heights: [{ ramp: [0, 12], path: [[32, 6], [32, 40], [12, 72], [12, 110], [50, 140], [50, 180], [14, 212], [14, 240], [32, 276]], w: 20 }],
       paint: [
-        { s: "void", rect: [0, 0, 63, 215] },
-        { s: "rough", path: [[32, 4], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 192]], w: 5 },
-        { s: "fairway", path: [[32, 4], [32, 40], [12, 72], [12, 104], [50, 134], [50, 164], [32, 192]], w: 3 },
+        { s: "void", rect: [0, 0, 63, 299] },
+        { s: "rough", path: [[32, 4], [32, 40], [12, 72], [12, 110], [50, 140], [50, 180], [14, 212], [14, 240], [32, 272]], w: 9 },
+        { s: "fairway", path: [[32, 4], [32, 40], [12, 72], [12, 110], [50, 140], [50, 180], [14, 212], [14, 240], [32, 272]], w: 5 },
         { s: "fairway", circle: [32, 10, 6] },
-        { s: "rough", circle: [32, 42, 6] }, { s: "fairway", circle: [32, 42, 4.5] },
-        { s: "rough", circle: [12, 72, 6] }, { s: "fairway", circle: [12, 72, 4.5] },
-        { s: "rough", circle: [12, 104, 6] }, { s: "fairway", circle: [12, 104, 4.5] },
-        { s: "rough", circle: [50, 134, 6] }, { s: "fairway", circle: [50, 134, 4.5] },
-        { s: "rough", circle: [50, 164, 6] }, { s: "fairway", circle: [50, 164, 4.5] },
-        { s: "rough", circle: [32, 196, 10] },
-        { s: "green", circle: [32, 197, 8] },
-        { s: "bunker", circle: [24, 204, 2.5] },
+        { s: "rough", circle: [32, 42, 7] }, { s: "fairway", circle: [32, 42, 5.5] },
+        { s: "rough", circle: [12, 72, 7] }, { s: "fairway", circle: [12, 72, 5.5] },
+        { s: "rough", circle: [12, 110, 7] }, { s: "fairway", circle: [12, 110, 5.5] },
+        { s: "rough", circle: [50, 140, 7] }, { s: "fairway", circle: [50, 140, 5.5] },
+        { s: "rough", circle: [50, 180, 7] }, { s: "fairway", circle: [50, 180, 5.5] },
+        { s: "rough", circle: [14, 212, 7] }, { s: "fairway", circle: [14, 212, 5.5] },
+        { s: "rough", circle: [14, 240, 7] }, { s: "fairway", circle: [14, 240, 5.5] },
+        { s: "boost", rect: [11, 82, 13, 98], v: [0, 14] },
+        { s: "rough", circle: [32, 278, 10] },
+        { s: "green", circle: [32, 279, 8] },
+        { s: "bunker", circle: [24, 286, 2.5] },
       ],
-      walls: [{ rect: [8, 64, 8, 80], h: 1 }, { rect: [54, 128, 54, 172], h: 1 }],
-      items: [[32, 42], [12, 72], [12, 104], [50, 134], [50, 164]],
-      cps: [[12, 72], [50, 134], [50, 164]],
+      walls: [{ rect: [8, 64, 8, 80], h: 1 }, { rect: [54, 134, 54, 186], h: 1 }, { rect: [10, 206, 10, 246], h: 1 }],
+      movers: [{ slide: [[46, 160], [54, 160]], w: 2, along: "x", h: 2, period: 3200 }],
+      items: [[32, 42], [12, 72], [12, 110], [50, 140], [50, 180], [14, 212], [14, 240]],
+      cps: [[12, 72], [50, 140], [50, 180], [14, 240]],
     },
   ],
 };
@@ -6816,141 +7674,166 @@ const STAGE_DESERT = {
 // ----- courses_battle/03_ice.js ------------------------------------
 // =====================================================================
 // courses_battle/03_ice.js  ―  STAGE 3「フロストバレー」
-//   氷床（ice）はボールも人もツルツル滑る。バンパー壁で跳ね返し、凍った湖・氷柱の森・氷の滑り台。
+//   氷床（よく滑る）・バンパー・回転バー。氷の上では人も滑る（groundFrictionScale）。
+//   長いスライダー・6 段の氷の迷路（隠しワープ）・凍った湖の飛び石・氷柱の森・2 段キッカーの大滑り台。
 // =====================================================================
 
 const STAGE_ICE = {
   id: "ice", name: "フロストバレー", theme: "氷雪", themeId: "ice", planned: 5,
   holes: [
-    // 3-1 全面氷の超ロングスライディング
+    // 3-1 S 字に曲がる超ロングの氷の滑り台（バンパーレール付き）
     {
       name: "超ロング・アイススライダー", par: 5,
-      desc: "ゆるい下り坂が全部氷。両側のバンパーレールで跳ね返りながらどこまでも滑る",
+      desc: "ゆるい下り坂が全部氷。両側のバンパーレールで跳ね返りながら S 字をどこまでも滑る",
       route: "安全：雪（ラフ）のブレーキ帯で止めて刻む ／ 近道：フルショットでレールに当てながら滑らせる（グリーン奥の湖に注意）",
-      size: [70, 224], wind: [2, 6], tee: [35, 6], cup: [35, 196], baseH: 4, tilt: [0, -0.034],
+      size: [70, 306], wind: [2, 6], tee: [35, 6], cup: [35, 280], baseH: 4, tilt: [0, -0.026],
       paint: [
-        { s: "ice", path: [[35, 10], [35, 78], [20, 128], [35, 188]], w: 22 },
-        { s: "rough", path: [[24, 60], [46, 60]], w: 3 },
-        { s: "rough", path: [[10, 116], [32, 116]], w: 3 },
-        { s: "rough", path: [[22, 160], [44, 160]], w: 3 },
-        { s: "bunker", circle: [35, 182, 3] },
-        { s: "green", circle: [35, 195, 8] },
-        { s: "water", rect: [14, 207, 55, 212] },
+        { s: "ice", path: [[35, 10], [35, 90], [18, 150], [50, 210], [35, 270]], w: 22 },
+        { s: "rough", path: [[24, 64], [46, 64]], w: 3 },
+        { s: "rough", path: [[8, 138], [30, 138]], w: 3 },
+        { s: "rough", path: [[32, 196], [56, 196]], w: 3 },
+        { s: "rough", path: [[28, 250], [50, 250]], w: 3 },
+        { s: "bunker", circle: [35, 266, 3] },
+        { s: "green", circle: [35, 279, 8] },
+        { s: "water", rect: [14, 292, 55, 297] },
       ],
       bumpers: [
-        { path: [[24, 14], [24, 76], [9, 126], [24, 186]], w: 1.2, h: 1 },
-        { path: [[46, 14], [46, 80], [31, 130], [46, 186]], w: 1.2, h: 1 },
+        { path: [[24, 14], [24, 90], [7, 150], [39, 210], [24, 262]], w: 1.2, h: 1 },
+        { path: [[46, 14], [46, 90], [29, 150], [61, 210], [46, 262]], w: 1.2, h: 1 },
       ],
-      trees: [[8, 40, 5], [62, 40, 5], [56, 110, 5], [4, 170, 5], [64, 168, 5]],
-      items: [[35, 40], [30, 96], [20, 128], [28, 150], [56, 140]],
-      cps: [[35, 62], [22, 118], [34, 162]],
+      trees: [[8, 40, 5], [62, 40, 5], [56, 120, 5], [4, 200, 5], [64, 160, 5], [8, 250, 5], [64, 270, 5]],
+      items: [[35, 40], [30, 110], [18, 150], [36, 180], [50, 210], [40, 236]],
+      cps: [[35, 66], [20, 140], [46, 200], [36, 252]],
     },
-    // 3-2 氷の迷路＆バンパー壁ビリヤード
+    // 3-2 6 段の氷の迷路（左右交互に出口）＋ 回転バー ＋ 隠しワープ
     {
       name: "アイスメイズ・ビリヤード", par: 4,
-      desc: "氷の床にバンパー壁の迷路。壁に当てて曲げるビリヤードショット",
-      route: "安全：迷路の通路に沿って左右に折り返す ／ 近道：壁の小窓（幅 3）を一直線に打ち抜く",
-      size: [84, 168], wind: [0, 3], tee: [42, 6], cup: [42, 150],
+      desc: "氷の床にバンパー壁の 6 段迷路。出口は左右交互。壁に当てて曲げるビリヤードショット。右下の紫の渦は隠し通路",
+      route: "安全：迷路の通路に沿って左右に折り返す ／ 近道：ずれた小窓（幅 3）を壁に当てながら抜ける・右下のワープで迷路の中ほどへ",
+      size: [84, 250], wind: [0, 3], tee: [42, 6], cup: [42, 232],
       paint: [
-        { s: "ice", rect: [3, 14, 80, 140] },
+        { s: "ice", rect: [3, 14, 80, 214] },
         { s: "rough", rect: [3, 3, 80, 13] },
         { s: "fairway", rect: [36, 3, 48, 13] },
-        { s: "rough", rect: [3, 141, 80, 164] },
-        { s: "green", circle: [42, 150, 8] },
+        { s: "rough", rect: [3, 215, 80, 246] },
+        { s: "green", circle: [42, 232, 8] },
       ],
       bumpers: [
         // 外周レール
-        { rect: [2, 14, 2, 140], h: 2 }, { rect: [81, 14, 81, 140], h: 2 },
-        // 迷路の仕切り（窓は x 41〜43）
+        { rect: [2, 14, 2, 214], h: 2 }, { rect: [81, 14, 81, 214], h: 2 },
+        // 迷路の仕切り（A 段：窓 x 41〜43・右が開く / B 段：窓 x 50〜52・左が開く。窓は一直線に並ばない）
         { rect: [3, 40, 40, 41], h: 2 }, { rect: [44, 40, 62, 41], h: 2 },
-        { rect: [22, 72, 40, 73], h: 2 }, { rect: [44, 72, 80, 73], h: 2 },
+        { rect: [22, 72, 49, 73], h: 2 }, { rect: [53, 72, 80, 73], h: 2 },
         { rect: [3, 104, 40, 105], h: 2 }, { rect: [44, 104, 62, 105], h: 2 },
+        { rect: [22, 136, 49, 137], h: 2 }, { rect: [53, 136, 80, 137], h: 2 },
+        { rect: [3, 168, 40, 169], h: 2 }, { rect: [44, 168, 62, 169], h: 2 },
+        { rect: [22, 200, 49, 201], h: 2 }, { rect: [53, 200, 80, 201], h: 2 },
         // 跳ね返し用の島
         { circle: [20, 56, 2.5], h: 2 }, { circle: [64, 88, 2.5], h: 2 }, { circle: [20, 120, 2.5], h: 2 },
-        { rect: [26, 132, 30, 133], h: 1 }, { rect: [54, 132, 58, 133], h: 1 },
+        { circle: [64, 152, 2.5], h: 2 }, { circle: [20, 184, 2.5], h: 2 },
+        { rect: [26, 220, 30, 221], h: 1 }, { rect: [54, 220, 58, 221], h: 1 },
       ],
-      movers: [{ spin: [70, 56], len: 4, arms: 2, h: 2, period: 5200 }],
-      items: [[72, 30], [10, 88], [72, 120], [42, 56], [42, 88], [42, 120]],
-      cps: [[72, 56], [12, 88], [72, 120]],
+      warps: [{ at: [74, 26], r: 2, to: [70, 120], v: [0, 4, 2] }],
+      movers: [
+        { spin: [70, 56], len: 4, arms: 2, h: 2, period: 5200 },
+        { spin: [14, 152], len: 4, arms: 2, h: 2, period: 4800, dir: -1 },
+      ],
+      items: [[60, 30], [10, 88], [72, 120], [42, 56], [42, 120], [10, 152], [42, 184]],
+      cps: [[72, 56], [12, 88], [72, 120], [12, 152], [72, 184]],
     },
-    // 3-3 凍った湖の飛び石
+    // 3-3 凍った湖の飛び石（左岸の氷の小道・凍ったつり橋）
     {
-      name: "凍った湖の飛び石", par: 4,
-      desc: "広い湖に浮かぶ飛び石。左岸の凍った岸辺は長い遠回り",
-      route: "安全：左岸の氷の小道を回る（人は飛び石をジャンプで渡れる）／ 近道：飛び石を 2 つ経由してグリーンへ直行",
-      size: [84, 176], wind: [2, 7], tee: [52, 6], cup: [50, 156],
+      name: "凍った湖の飛び石", par: 5,
+      desc: "広い湖に浮かぶ飛び石が 9 つ。左岸の凍った岸辺は長い遠回り。湖の真ん中には凍ったつり橋",
+      route: "安全：左岸の氷の小道を回る（人は飛び石をジャンプで渡れる）／ 近道：飛び石を経由してグリーンへ直行",
+      size: [84, 258], wind: [2, 7], tee: [52, 6], cup: [50, 238],
       paint: [
-        { s: "fairway", path: [[52, 10], [52, 30]], w: 16 },
-        { s: "water", ellipse: [48, 92, 34, 58] },
-        { s: "ice", path: [[16, 34], [8, 70], [8, 110], [18, 146]], w: 8 },
-        { s: "rough", circle: [56, 50, 4.5] }, { s: "fairway", circle: [56, 50, 3] },
-        { s: "rough", circle: [44, 68, 3.5] },
-        { s: "rough", circle: [60, 84, 5] }, { s: "fairway", circle: [60, 84, 3.5] },
-        { s: "rough", circle: [40, 100, 3.5] },
-        { s: "rough", circle: [54, 118, 5] }, { s: "fairway", circle: [54, 118, 3.5] },
-        { s: "rough", circle: [30, 82, 3] },
-        { s: "fairway", circle: [50, 156, 11] },
-        { s: "green", circle: [50, 156, 7] },
-        { s: "bunker", circle: [36, 160, 3] }, { s: "bunker", circle: [64, 150, 3] },
+        { s: "fairway", path: [[52, 10], [52, 34]], w: 16 },
+        { s: "water", ellipse: [48, 132, 34, 84] },
+        { s: "ice", path: [[16, 34], [8, 90], [8, 170], [18, 226]], w: 8 },
+        { s: "rough", circle: [56, 62, 4.5] }, { s: "fairway", circle: [56, 62, 3] },
+        { s: "rough", circle: [44, 82, 3.5] },
+        { s: "rough", circle: [62, 100, 5] }, { s: "fairway", circle: [62, 100, 3.5] },
+        { s: "rough", circle: [42, 120, 4.5] }, { s: "fairway", circle: [42, 120, 3] },
+        { s: "rough", circle: [58, 142, 5] }, { s: "fairway", circle: [58, 142, 3.5] },
+        { s: "rough", circle: [30, 104, 3] },
+        { s: "rough", circle: [40, 166, 4] },
+        { s: "rough", circle: [60, 184, 5] }, { s: "fairway", circle: [60, 184, 3.5] },
+        { s: "rough", circle: [44, 204, 4] },
+        { s: "fairway", circle: [50, 238, 11] },
+        { s: "green", circle: [50, 238, 7] },
+        { s: "bunker", circle: [36, 242, 3] }, { s: "bunker", circle: [64, 232, 3] },
       ],
-      trees: [[4, 20, 5], [76, 24, 5], [78, 150, 5], [24, 166, 5]],
-      items: [[56, 50], [60, 84], [54, 118], [8, 90], [12, 128]],
-      cps: [[52, 26], [8, 92]],
+      decks: [{ rect: [11, 119, 38, 121], top: 0, s: "bridge" }],
+      trees: [[4, 20, 5], [76, 24, 5], [78, 232, 5], [24, 248, 5], [78, 120, 5]],
+      items: [[56, 62], [62, 100], [42, 120], [58, 142], [60, 184], [8, 100], [12, 190]],
+      cps: [[52, 30], [8, 130], [42, 120], [14, 210]],
     },
-    // 3-4 氷柱の森を縫うテクニカル
+    // 3-4 氷柱の森を縫う長いスラローム（往復ブロック 2 つ）
     {
       name: "氷柱の森スラローム", par: 4,
-      desc: "林立する氷柱の間を縫う。通路はうねり、床はところどころ氷",
-      route: "安全：うねる広い通路に沿って 3 回 ／ 近道：氷柱の密林を一直線に打ち抜く（当たると跳ね返る）",
-      size: [80, 180], wind: [1, 4], tee: [40, 6], cup: [40, 162],
-      hills: [{ x: 40, z: 90, r: 20, h: 2 }],
+      desc: "林立する氷柱の間を 4 回折り返す。通路はうねり、曲がり角は氷。森の中では氷の塊が往復している",
+      route: "安全：うねる広い通路に沿って刻む ／ 近道：氷柱の密林を一直線に打ち抜く（当たると跳ね返る）",
+      size: [80, 262], wind: [1, 4], tee: [40, 6], cup: [40, 244],
+      hills: [{ x: 40, z: 90, r: 20, h: 2 }, { x: 40, z: 180, r: 18, h: 2 }],
       paint: [
-        { s: "rough", rect: [2, 2, 77, 177] },
-        { s: "fairway", path: [[40, 10], [16, 50], [62, 96], [18, 132], [40, 154]], w: 12 },
-        { s: "ice", circle: [16, 50, 6] }, { s: "ice", circle: [62, 96, 6] }, { s: "ice", circle: [18, 132, 6] },
-        { s: "green", circle: [40, 161, 8] },
-        { s: "bunker", circle: [50, 150, 2.5] },
+        { s: "rough", rect: [2, 2, 77, 259] },
+        { s: "fairway", path: [[40, 10], [16, 50], [62, 96], [18, 142], [62, 188], [40, 236]], w: 12 },
+        { s: "ice", circle: [16, 50, 6] }, { s: "ice", circle: [62, 96, 6] }, { s: "ice", circle: [18, 142, 6] }, { s: "ice", circle: [62, 188, 6] },
+        { s: "green", circle: [40, 243, 8] },
+        { s: "bunker", circle: [50, 232, 2.5] }, { s: "bunker", circle: [28, 250, 2.5] },
       ],
       walls: [
         { circle: [40, 40, 1.2], h: 6 }, { circle: [46, 52, 1.2], h: 6 }, { circle: [34, 58, 1.2], h: 7 }, { circle: [42, 66, 1.2], h: 6 },
-        { circle: [36, 78, 1.2], h: 7 }, { circle: [46, 84, 1.2], h: 6 }, { circle: [40, 104, 1.2], h: 7 }, { circle: [34, 112, 1.2], h: 6 },
-        { circle: [46, 118, 1.2], h: 6 }, { circle: [40, 128, 1.2], h: 7 }, { circle: [36, 140, 1.2], h: 6 },
-        { circle: [24, 30, 1.2], h: 5 }, { circle: [60, 60, 1.2], h: 5 }, { circle: [26, 92, 1.2], h: 5 }, { circle: [56, 130, 1.2], h: 5 },
-        { circle: [8, 80, 1.2], h: 5 }, { circle: [72, 120, 1.2], h: 5 },
+        { circle: [36, 78, 1.2], h: 7 }, { circle: [46, 84, 1.2], h: 6 }, { circle: [40, 106, 1.2], h: 7 }, { circle: [34, 114, 1.2], h: 6 },
+        { circle: [46, 120, 1.2], h: 6 }, { circle: [40, 130, 1.2], h: 7 }, { circle: [36, 150, 1.2], h: 6 }, { circle: [44, 160, 1.2], h: 7 },
+        { circle: [38, 172, 1.2], h: 6 }, { circle: [46, 196, 1.2], h: 7 }, { circle: [36, 206, 1.2], h: 6 }, { circle: [44, 218, 1.2], h: 6 },
+        { circle: [24, 30, 1.2], h: 5 }, { circle: [60, 60, 1.2], h: 5 }, { circle: [26, 96, 1.2], h: 5 }, { circle: [56, 136, 1.2], h: 5 },
+        { circle: [8, 80, 1.2], h: 5 }, { circle: [72, 120, 1.2], h: 5 }, { circle: [10, 176, 1.2], h: 5 }, { circle: [26, 200, 1.2], h: 5 },
       ],
-      bumpers: [{ circle: [40, 92, 2], h: 2 }],
-      movers: [{ slide: [[28, 74], [52, 74]], w: 3, h: 2, period: 4200 }],
-      items: [[16, 50], [62, 96], [18, 132], [40, 96], [52, 34]],
-      cps: [[18, 52], [60, 96], [20, 132]],
+      bumpers: [{ circle: [40, 92, 2], h: 2 }, { circle: [40, 184, 2], h: 2 }],
+      movers: [
+        { slide: [[28, 74], [52, 74]], w: 3, h: 2, period: 4200 },
+        { slide: [[28, 164], [52, 164]], w: 3, h: 2, period: 3600, phase: 0.5 },
+      ],
+      items: [[16, 50], [62, 96], [18, 142], [62, 188], [40, 100], [52, 34], [40, 176]],
+      cps: [[18, 52], [60, 96], [20, 142], [60, 188]],
     },
-    // 3-5 急斜面の氷の滑り台を駆け下りる決戦
+    // 3-5 高さ 14 段からの氷の大滑り台（大穴のキッカー → クレバスのキッカー）
     {
-      name: "氷の大滑り台", par: 5,
-      desc: "高さ 12 段から一気に下る氷の溝。途中の大穴はキッカーで飛び越えろ",
-      route: "安全：左の細い橋で大穴を迂回 ／ 近道：溝の中央のキッカー（ジャンプ台）で大穴を飛び越える",
-      size: [70, 224], wind: [1, 5], tee: [35, 8], cup: [35, 196],
+      name: "氷の大滑り台", par: 4,
+      desc: "高さ 14 段から一気に下る氷の溝。途中の大穴とクレバスはキッカーで飛び越えろ",
+      route: "安全：左の細い橋で大穴とクレバスを迂回 ／ 近道：溝の中央のキッカー（ジャンプ台）で 2 回大ジャンプ",
+      size: [70, 300], wind: [1, 5], tee: [35, 8], cup: [35, 270],
       heights: [
-        { set: 12, rect: [0, 0, 69, 18] },
-        { ramp: [12, 0], path: [[35, 18], [35, 172]], w: 80 },
-        { set: 0, rect: [0, 172, 69, 223] },
-        { pipe: 5, axis: "x", c: 35, half: 15, rect: [0, 18, 69, 171], rel: true },
+        { set: 14, rect: [0, 0, 69, 18] },
+        { ramp: [14, 2], path: [[35, 18], [35, 190]], w: 80 },
+        { set: 2, rect: [0, 190, 69, 299] },
+        { pipe: 5, axis: "x", c: 35, half: 15, rect: [0, 18, 69, 189], rel: true },
       ],
       paint: [
         { s: "fairway", rect: [20, 2, 50, 17] },
-        { s: "ice", path: [[35, 18], [35, 170]], w: 24 },
+        { s: "ice", path: [[35, 18], [35, 188]], w: 24 },
         { s: "void", rect: [12, 98, 58, 108] },
         { s: "jump", rect: [30, 90, 40, 92], v: [0, 8, 15] },
-        { s: "rough", rect: [10, 172, 60, 178] },
-        { s: "fairway", path: [[35, 178], [35, 206]], w: 26 },
-        { s: "green", circle: [35, 195, 9] },
-        { s: "bunker", circle: [22, 190, 3] }, { s: "bunker", circle: [48, 202, 3] },
-        { s: "water", rect: [12, 212, 57, 217] },
+        { s: "rough", rect: [10, 190, 60, 196] },
+        { s: "fairway", path: [[35, 196], [35, 212]], w: 26 },
+        { s: "jump", rect: [30, 206, 40, 208], v: [0, 9, 14] },
+        { s: "void", rect: [4, 214, 65, 224] },
+        { s: "fairway", path: [[35, 226], [35, 280]], w: 26 },
+        { s: "green", circle: [35, 269, 9] },
+        { s: "bunker", circle: [22, 264, 3] }, { s: "bunker", circle: [48, 276, 3] },
+        { s: "water", rect: [12, 288, 57, 293] },
       ],
-      decks: [{ path: [[16, 94], [16, 112]], w: 4, ramp: [10, 9], s: "bridge" }],
-      bumpers: [{ circle: [28, 54, 1.2], h: 2 }, { circle: [42, 70, 1.2], h: 2 }, { circle: [45, 140, 1.5], h: 2 }, { circle: [27, 156, 1.2], h: 2 }],
-      trees: [[6, 30, 5], [64, 36, 5], [4, 140, 5], [66, 150, 5]],
-      items: [[35, 40], [16, 104], [35, 120], [35, 166], [56, 186]],
-      cps: [[35, 70], [35, 118], [35, 176]],
+      decks: [
+        { path: [[16, 94], [16, 112]], w: 4, ramp: [14, 12], s: "bridge" },
+        { rect: [6, 212, 9, 226], top: 2, s: "bridge" },
+      ],
+      walls: [{ rect: [5, 214, 5, 224], h: 1, anchor: true }, { rect: [10, 214, 10, 224], h: 1, anchor: true }],
+      bumpers: [{ circle: [28, 54, 1.2], h: 2 }, { circle: [42, 70, 1.2], h: 2 }, { circle: [45, 140, 1.5], h: 2 }, { circle: [27, 160, 1.2], h: 2 }],
+      trees: [[6, 30, 5], [64, 36, 5], [4, 150, 5], [66, 160, 5], [60, 240, 5], [8, 250, 5]],
+      items: [[35, 40], [16, 104], [35, 120], [35, 170], [56, 200], [8, 219], [35, 236]],
+      cps: [[35, 70], [35, 118], [35, 198], [35, 232]],
     },
   ],
 };
@@ -6958,141 +7841,184 @@ const STAGE_ICE = {
 // ----- courses_battle/04_lava.js -----------------------------------
 // =====================================================================
 // courses_battle/04_lava.js  ―  STAGE 4「マグマフォートレス」
-//   溶岩（lava）に落ちたボールは 1 打罰で戻る / 人はチェックポイントへ戻される。
-//   吊り橋・城壁トンネル・溶岩島ホッピング・ジグザグ回廊・火山クレーター。
+//   溶岩（池と同じ 1 打罰。人が触れるとチェックポイントへ）・吊り橋・城壁トンネル（落とし格子）・
+//   ジャンプ台の島渡り・マグマの流れ（ダッシュパネル）の回廊・火山の火口グリーン（ふもとのワープ）。
+//   溶岩の海の外周は anchor 付きの壁でふさいでいる（流れ出さないように）。
 // =====================================================================
 
 const STAGE_LAVA = {
   id: "lava", name: "マグマフォートレス", theme: "溶岩", themeId: "lava", planned: 5,
   holes: [
-    // 4-1 溶岩の海に架かる2本の細い吊り橋
+    // 4-1 溶岩の海の吊り橋 → 城の中庭 → 溶岩の堀に囲まれたグリーン
     {
       name: "溶岩海の二本吊り橋", par: 4,
-      desc: "溶岩の海に細い吊り橋が 2 本。左は一直線の極細、右はジグザグで中間の島つき",
-      route: "安全：右のジグザグ橋（中間の島で一息）／ 近道：左の極細一直線の橋、または溶岩の海を一気にキャリー",
-      size: [76, 184], wind: [1, 5], tee: [38, 6], cup: [38, 166],
+      desc: "溶岩の海に細い吊り橋が 2 本。城の中庭を抜けると、グリーンは溶岩の堀に囲まれた小島",
+      route: "安全：右のジグザグ橋（中間の島で一息）→ 堀の板橋からグリーンへ ／ 近道：左の極細一直線の橋、または溶岩の海と堀を一気にキャリー",
+      size: [76, 258], wind: [1, 5], tee: [38, 6], cup: [38, 240],
       paint: [
         { s: "fairway", path: [[38, 10], [38, 40]], w: 30 },
         { s: "lava", rect: [3, 46, 72, 136] },
         { s: "rough", circle: [48, 92, 6] }, { s: "fairway", circle: [48, 92, 4] },
-        { s: "fairway", path: [[38, 140], [38, 158]], w: 30 },
-        { s: "green", circle: [38, 165, 8] },
-        { s: "bunker", circle: [26, 154, 3] }, { s: "bunker", circle: [50, 174, 3] },
+        { s: "fairway", path: [[38, 140], [38, 222]], w: 26 },
+        { s: "lava", circle: [38, 240, 13] },
+        { s: "rough", circle: [38, 240, 10] },
+        { s: "green", circle: [38, 240, 8] },
+        { s: "bunker", circle: [26, 210, 3] }, { s: "bunker", circle: [50, 214, 3] }, { s: "bunker", circle: [38, 168, 3] },
       ],
       decks: [
         { rect: [21, 44, 22, 138], top: 1, s: "bridge" },
         { path: [[54, 44], [62, 66], [48, 88]], w: 3, top: 1, s: "bridge" },
         { path: [[48, 96], [62, 116], [54, 138]], w: 3, top: 1, s: "bridge" },
+        { rect: [36, 225, 39, 231], top: 1, s: "bridge" },
+        { rect: [48, 238, 53, 241], top: 1, s: "bridge" },
       ],
       walls: [
         { rect: [0, 44, 2, 138], h: 4, anchor: true }, { rect: [73, 44, 75, 138], h: 4, anchor: true },
+        // 城の中庭：両側の胸壁と中央の門柱
+        { rect: [12, 176, 30, 178], h: 3 }, { rect: [46, 176, 64, 178], h: 3 },
+        { rect: [20, 196, 22, 200], h: 4 }, { rect: [54, 196, 56, 200], h: 4 },
       ],
-      trees: [[8, 20, 3], [68, 24, 3], [8, 150, 3], [68, 156, 3]],
-      items: [[21, 70], [21, 112], [48, 92], [60, 64], [60, 118]],
-      cps: [[38, 38], [48, 92], [38, 144]],
+      movers: [{ slide: [[30, 186], [46, 186]], w: 3, h: 2, period: 3800 }],
+      trees: [[8, 20, 3], [68, 24, 3], [8, 150, 3], [68, 156, 3], [8, 230, 3], [68, 236, 3]],
+      items: [[21, 70], [21, 112], [48, 92], [60, 64], [60, 118], [38, 186], [38, 150]],
+      cps: [[38, 38], [48, 92], [38, 146], [38, 206]],
     },
-    // 4-2 城壁トンネルをくぐる要塞
+    // 4-2 城壁 2 枚：跳ね橋のトンネル → 落とし格子の第二城門
     {
       name: "要塞の城門トンネル", par: 4,
-      desc: "高さ 9 段の城壁が行く手をふさぐ。城門のトンネルは低い弾道で抜けろ",
+      desc: "高さ 9 段の城壁が 2 枚。第一の城門は跳ね橋のトンネル、第二の城門には上下する落とし格子",
       route: "安全：跳ね橋を渡り城門トンネルを低弾道（T）で転がして抜ける ／ 近道：高弾道で城壁越え（届かなければ堀の溶岩）",
-      size: [76, 184], wind: [0, 4], tee: [38, 6], cup: [38, 160],
+      size: [76, 300], wind: [0, 4], tee: [38, 6], cup: [38, 278],
       paint: [
         { s: "fairway", path: [[38, 10], [38, 64]], w: 22 },
         { s: "lava", rect: [3, 68, 72, 75] },
         { s: "fairway", rect: [33, 76, 42, 92] },
         { s: "lava", rect: [3, 93, 72, 102] },
-        { s: "fairway", path: [[38, 104], [38, 152]], w: 24 },
-        { s: "green", circle: [38, 159, 8] },
-        { s: "bunker", circle: [26, 150, 3] }, { s: "bunker", circle: [50, 166, 3] }, { s: "bunker", circle: [38, 122, 3] },
+        { s: "fairway", path: [[38, 104], [38, 176]], w: 24 },
+        { s: "lava", rect: [3, 180, 72, 186] },
+        { s: "fairway", rect: [33, 187, 42, 205] },
+        { s: "lava", rect: [3, 206, 72, 212] },
+        { s: "fairway", path: [[38, 214], [38, 270]], w: 24 },
+        { s: "green", circle: [38, 277, 8] },
+        { s: "bunker", circle: [26, 268, 3] }, { s: "bunker", circle: [50, 284, 3] }, { s: "bunker", circle: [38, 122, 3] }, { s: "bunker", circle: [38, 236, 3] },
       ],
       walls: [
         { rect: [2, 77, 32, 91], h: 9 }, { rect: [43, 77, 73, 91], h: 9 },
         { rect: [0, 66, 1, 104], h: 9, anchor: true }, { rect: [74, 66, 75, 104], h: 9, anchor: true },
         { rect: [8, 104, 12, 108], h: 4 }, { rect: [63, 104, 67, 108], h: 4 },
+        { rect: [2, 187, 32, 205], h: 9 }, { rect: [43, 187, 73, 205], h: 9 },
+        { rect: [0, 178, 1, 214], h: 9, anchor: true }, { rect: [74, 178, 75, 214], h: 9, anchor: true },
       ],
       decks: [
         { rect: [33, 66, 42, 76], top: 0, s: "bridge" },
         { rect: [33, 77, 42, 91], top: 4, t: 2 },
         { rect: [33, 92, 42, 103], top: 0, s: "bridge" },
+        { rect: [33, 178, 42, 187], top: 0, s: "bridge" },
+        { rect: [33, 188, 42, 204], top: 4, t: 2 },
+        { rect: [33, 205, 42, 213], top: 0, s: "bridge" },
       ],
-      trees: [[8, 30, 3], [68, 30, 3], [8, 130, 3], [68, 130, 3]],
-      items: [[38, 84], [20, 40], [56, 40], [22, 120], [54, 120]],
-      cps: [[38, 60], [38, 110]],
+      // 第二城門の落とし格子（トンネルの中を左右に往復）
+      movers: [{ slide: [[34, 196], [41, 196]], w: 2, h: 2, period: 2600 }],
+      trees: [[8, 30, 3], [68, 30, 3], [8, 140, 3], [68, 140, 3], [8, 240, 3], [68, 240, 3]],
+      items: [[38, 84], [20, 40], [56, 40], [22, 130], [54, 130], [38, 160], [38, 196], [38, 230]],
+      cps: [[38, 60], [38, 110], [38, 172], [38, 220]],
     },
-    // 4-3 溶岩島をジャンプ台で連続ホッピング
+    // 4-3 溶岩に浮かぶ 6 つの島をジャンプ台で連続ホッピング
     {
-      name: "溶岩島ホッピング", par: 4,
-      desc: "溶岩に浮かぶ 4 つの小島。島の先端のジャンプ台で次の島へ飛び移れ",
+      name: "溶岩島ホッピング", par: 5,
+      desc: "溶岩に浮かぶ 6 つの小島。島の先端のジャンプ台で次の島へ飛び移れ",
       route: "安全：左端の長い石橋をぐるっと回る ／ 近道：ジャンプ台で島から島へ連続ホップ（人もボールも飛ぶ）",
-      size: [76, 190], wind: [1, 4], tee: [44, 6], cup: [44, 172],
+      size: [76, 300], wind: [1, 4], tee: [44, 6], cup: [44, 280],
       paint: [
-        { s: "fairway", path: [[44, 10], [44, 24]], w: 20 },
-        { s: "lava", rect: [3, 30, 72, 158] },
-        { s: "rough", circle: [44, 44, 6] }, { s: "fairway", circle: [44, 44, 4.5] },
-        { s: "rough", circle: [48, 74, 6] }, { s: "fairway", circle: [48, 74, 4.5] },
-        { s: "rough", circle: [40, 104, 6] }, { s: "fairway", circle: [40, 104, 4.5] },
-        { s: "rough", circle: [46, 134, 6] }, { s: "fairway", circle: [46, 134, 4.5] },
+        { s: "fairway", path: [[44, 10], [44, 28]], w: 22 },
+        { s: "lava", rect: [3, 30, 72, 218] },
+        { s: "rough", circle: [44, 44, 8.5] }, { s: "fairway", circle: [44, 44, 6.5] },
+        { s: "rough", circle: [48, 74, 8.5] }, { s: "fairway", circle: [48, 74, 6.5] },
+        { s: "rough", circle: [40, 104, 8.5] }, { s: "fairway", circle: [40, 104, 6.5] },
+        { s: "rough", circle: [46, 134, 8.5] }, { s: "fairway", circle: [46, 134, 6.5] },
+        { s: "rough", circle: [40, 164, 8.5] }, { s: "fairway", circle: [40, 164, 6.5] },
+        { s: "rough", circle: [46, 194, 8.5] }, { s: "fairway", circle: [46, 194, 6.5] },
         { s: "jump", rect: [43, 48, 46, 50], v: [0.5, 12, 13] },
         { s: "jump", rect: [46, 78, 49, 80], v: [-4.5, 12, 13] },
         { s: "jump", rect: [39, 108, 42, 110], v: [0.8, 12, 13] },
-        { s: "fairway", path: [[44, 160], [44, 176]], w: 24 },
-        { s: "green", circle: [44, 171, 8] },
-        { s: "bunker", circle: [32, 166, 3] }, { s: "bunker", circle: [56, 178, 3] },
+        { s: "jump", rect: [45, 138, 48, 140], v: [-3.2, 12, 13] },
+        { s: "jump", rect: [39, 168, 42, 170], v: [2.6, 12, 13] },
+        { s: "fairway", path: [[44, 220], [44, 284]], w: 24 },
+        { s: "green", circle: [44, 279, 8] },
+        { s: "bunker", circle: [32, 274, 3] }, { s: "bunker", circle: [56, 286, 3] }, { s: "bunker", circle: [50, 244, 3] },
       ],
       decks: [
-        { path: [[30, 28], [12, 40], [10, 100], [14, 150], [30, 160]], w: 3, top: 1, s: "bridge" },
+        { path: [[30, 28], [12, 40], [10, 130], [14, 206], [30, 220]], w: 5, top: 1, s: "bridge" },
+        // 各島から石橋へ戻る細い渡り板（チェックポイントから歩いて抜けられるように）
+        { path: [[44, 74], [11, 74]], w: 2, top: 1, s: "bridge" },
+        { path: [[36, 104], [10, 104]], w: 2, top: 1, s: "bridge" },
+        { path: [[42, 134], [10, 134]], w: 2, top: 1, s: "bridge" },
+        { path: [[36, 164], [11, 164]], w: 2, top: 1, s: "bridge" },
+        { path: [[42, 194], [13, 194]], w: 2, top: 1, s: "bridge" },
       ],
-      walls: [{ rect: [0, 28, 1, 160], h: 4, anchor: true }, { rect: [74, 28, 75, 160], h: 4, anchor: true }],
-      items: [[44, 42], [48, 72], [40, 102], [46, 132], [10, 96]],
-      cps: [[48, 74], [40, 104], [46, 134]],
+      walls: [{ rect: [0, 28, 1, 220], h: 4, anchor: true }, { rect: [74, 28, 75, 220], h: 4, anchor: true }],
+      items: [[44, 42], [48, 72], [40, 102], [46, 132], [40, 162], [46, 192], [10, 120], [44, 236]],
+      cps: [[48, 74], [40, 104], [46, 134], [40, 164], [46, 194]],
     },
-    // 4-4 狭いジグザグ回廊
+    // 4-4 岩盤を削ったジグザグ回廊（マグマの流れ＝ダッシュパネル）
     {
-      name: "ジグザグ溶岩回廊", par: 4,
-      desc: "岩盤を削った幅 8 の回廊がジグザグに続く。角には溶岩だまり",
-      route: "安全：回廊の壁に沿って角ごとに刻む ／ 近道：岩盤の上（OB）を飛び越えて角をショートカット",
-      size: [72, 196], wind: [0, 3], tee: [36, 6], cup: [36, 178],
+      name: "ジグザグ溶岩回廊", par: 5,
+      desc: "岩盤を削った幅 11 の回廊が 6 回折れ曲がる。角には溶岩だまり、途中にはマグマの流れ（ダッシュパネル）",
+      route: "安全：回廊の壁に沿って角ごとに刻む ／ 近道：岩盤の上（OB）を飛び越えて角をショートカット・ダッシュパネルで加速",
+      size: [72, 272], wind: [0, 3], tee: [36, 6], cup: [36, 252],
       heights: [
-        { set: 6, rect: [0, 0, 71, 195] },
-        { set: 0, path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [36, 170], [36, 190]], w: 9 },
-        { set: 0, circle: [36, 178, 10] },
+        { set: 6, rect: [0, 0, 71, 271] },
+        { set: 0, path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [60, 188], [14, 226], [36, 244], [36, 262]], w: 11 },
+        { set: 0, circle: [36, 252, 10] },
         { set: 0, rect: [26, 0, 46, 14] },
       ],
       paint: [
-        { s: "ob", rect: [0, 0, 71, 195] },
-        { s: "fairway", path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [36, 170], [36, 190]], w: 9 },
+        { s: "ob", rect: [0, 0, 71, 271] },
+        { s: "fairway", path: [[36, 4], [36, 34], [12, 62], [60, 104], [12, 146], [60, 188], [14, 226], [36, 244], [36, 262]], w: 11 },
         { s: "fairway", rect: [26, 2, 46, 14] },
-        { s: "lava", circle: [9, 60, 3] }, { s: "lava", circle: [63, 106, 3] }, { s: "lava", circle: [9, 148, 3] },
-        { s: "rough", circle: [36, 178, 10] },
-        { s: "green", circle: [36, 178, 8] },
+        { s: "lava", circle: [9, 60, 3] }, { s: "lava", circle: [63, 106, 3] }, { s: "lava", circle: [9, 148, 3] }, { s: "lava", circle: [63, 190, 3] },
+        { s: "boost", path: [[20, 153], [46, 176]], w: 4, v: [10.5, 9.3] },
+        { s: "rough", circle: [36, 252, 10] },
+        { s: "green", circle: [36, 252, 8] },
       ],
-      bumpers: [{ circle: [36, 83, 1.2], h: 2 }, { circle: [36, 125, 1.2], h: 2 }],
-      items: [[36, 30], [16, 62], [56, 102], [16, 144], [36, 84]],
-      cps: [[18, 62], [56, 104], [18, 146]],
+      bumpers: [{ circle: [36, 83, 1.2], h: 2 }, { circle: [36, 125, 1.2], h: 2 }, { circle: [37, 207, 1.2], h: 2 }],
+      items: [[36, 30], [16, 62], [56, 102], [16, 144], [36, 84], [56, 186], [20, 226]],
+      cps: [[18, 62], [56, 104], [18, 146], [56, 188], [20, 228]],
     },
-    // 4-5 火山クレーター中央浮島グリーン
+    // 4-5 マグマの川を 2 本越え → 火山の火口の浮島グリーン（ふもとのワープで火口の縁へ）
     {
-      name: "火山クレーターの浮島", par: 4,
-      desc: "火山の火口は溶岩の湖。グリーンはその真ん中に浮かぶ小島",
-      route: "安全：火口の縁から下りる石橋を転がして島へ ／ 近道：火山の外から高弾道で島に直接乗せる",
-      size: [90, 190], wind: [1, 5], tee: [45, 6], cup: [45, 136],
+      name: "火山クレーターの浮島", par: 5,
+      desc: "マグマの川を 2 本越えると巨大な火山。火口は溶岩の湖で、グリーンはその真ん中に浮かぶ小島",
+      route: "安全：火口の縁から下りる石橋を転がして島へ ／ 近道：火山の外から高弾道で島に直接乗せる（ふもとの紫の渦は火口の縁へのワープ）",
+      size: [90, 300], wind: [1, 5], tee: [45, 6], cup: [45, 246],
       heights: [
-        { cone: [16, 0], circle: [45, 136, 42] },
-        { set: 2, circle: [45, 136, 17] },
+        { cone: [16, 0], circle: [45, 246, 42] },
+        { set: 2, circle: [45, 246, 17] },
       ],
       paint: [
-        { s: "fairway", path: [[45, 10], [45, 96]], w: 22 },
-        { s: "rough", circle: [45, 136, 30] },
-        { s: "fairway", path: [[45, 96], [45, 116]], w: 8 },
-        { s: "lava", circle: [45, 136, 16] },
-        { s: "rough", circle: [45, 136, 7] },
-        { s: "green", circle: [45, 136, 6] },
+        { s: "fairway", path: [[45, 10], [45, 206]], w: 22 },
+        { s: "lava", rect: [3, 66, 86, 71] },
+        { s: "lava", rect: [3, 128, 86, 132] },
+        { s: "rough", circle: [45, 246, 30] },
+        { s: "fairway", path: [[45, 206], [45, 226]], w: 8 },
+        { s: "lava", circle: [45, 246, 16] },
+        { s: "rough", circle: [45, 246, 7] },
+        { s: "green", circle: [45, 246, 6] },
+        { s: "bunker", circle: [30, 100, 3] }, { s: "bunker", circle: [60, 160, 3] },
       ],
-      decks: [{ path: [[45, 117], [45, 129]], w: 4, ramp: [9, 3], s: "bridge" }],
-      trees: [[14, 40, 3], [76, 44, 3], [10, 120, 3], [80, 150, 3]],
-      items: [[45, 60], [30, 90], [60, 90], [45, 114], [24, 136], [66, 136]],
-      cps: [[45, 80], [45, 116]],
+      warps: [{ at: [16, 200], r: 2, to: [45, 222], v: [0, 4, 1] }],
+      decks: [
+        { path: [[45, 227], [45, 239]], w: 4, ramp: [9, 3], s: "bridge" },
+        { rect: [20, 64, 24, 73], top: 0, s: "bridge" }, { rect: [64, 64, 68, 73], top: 0, s: "bridge" },
+        { rect: [43, 126, 47, 134], top: 0, s: "bridge" },
+      ],
+      walls: [
+        { rect: [0, 64, 2, 73], h: 3, anchor: true }, { rect: [87, 64, 89, 73], h: 3, anchor: true },
+        { rect: [0, 126, 2, 134], h: 3, anchor: true }, { rect: [87, 126, 89, 134], h: 3, anchor: true },
+      ],
+      trees: [[14, 40, 3], [76, 44, 3], [10, 110, 3], [80, 150, 3], [10, 230, 3], [80, 260, 3]],
+      items: [[45, 50], [22, 68], [66, 68], [45, 100], [45, 160], [45, 224], [24, 246], [66, 246]],
+      cps: [[45, 56], [45, 120], [45, 190], [45, 224]],
     },
   ],
 };
@@ -7100,155 +8026,175 @@ const STAGE_LAVA = {
 // ----- courses_battle/05_sky.js ------------------------------------
 // =====================================================================
 // courses_battle/05_sky.js  ―  STAGE 5「スカイアイランド」
-//   全面が奈落（void）。浮島・つり橋・2 階建て・アーチ橋・天空の塔。落ちたボールは OB、人はチェックポイントへ。
-//   ※ どのホールも void で全面を空にしてから島を塗る（obBorder: 0）
+//   全面が奈落（void）。浮島・つり橋・2 階建ての空中回廊・強風のアーチ橋・バンパー島・雲のワープ・天空の塔。
+//   落ちたボールは OB、人はチェックポイントへ。
+//   ※ どのホールも void で全面を空にしてから島を塗る（obBorder: 0）。橋の端は島の内側まで伸ばす（歩いて渡れるように）
 // =====================================================================
 
 const STAGE_SKY = {
   id: "sky", name: "スカイアイランド", theme: "空中島", themeId: "sky", planned: 5,
   holes: [
-    // 5-1 雲の上の3連浮島ジャンプ
+    // 5-1 雲の上の 5 連浮島。つり橋でジグザグ ／ ジャンプ台でボールを次の島へ
     {
-      name: "雲上の三連浮島", par: 4,
-      desc: "ティーの島から 3 つの浮島へ。島の先端のジャンプ台で次の島へ飛び移れ",
-      route: "安全：くねくねのつり橋で島を渡る ／ 近道：ジャンプ台で島から島へ大ジャンプ（ドライバーで 1 島飛ばしも）",
-      size: [76, 200], wind: [2, 6], tee: [38, 10], cup: [38, 176], obBorder: 0,
+      name: "雲上の五連浮島", par: 4,
+      desc: "ティーの島から 4 つの浮島を渡ってグリーンの島へ。島の先端のジャンプ台はボールを次の島へ運ぶ",
+      route: "安全：くねくねのつり橋で島を 1 つずつ ／ 近道：ジャンプ台に転がしてボールだけ次の島へ・ドライバーで島飛ばし",
+      size: [76, 262], wind: [2, 6], tee: [38, 10], cup: [38, 240], obBorder: 0,
       paint: [
-        { s: "void", rect: [0, 0, 75, 199] },
-        { s: "rough", circle: [38, 14, 11] }, { s: "fairway", circle: [38, 14, 8] },
-        { s: "rough", circle: [30, 62, 11] }, { s: "fairway", circle: [30, 62, 8] },
-        { s: "rough", circle: [46, 110, 11] }, { s: "fairway", circle: [46, 110, 8] },
-        { s: "rough", circle: [38, 172, 14] }, { s: "fairway", circle: [38, 172, 11] },
-        { s: "green", circle: [38, 175, 8] },
-        { s: "jump", rect: [36, 21, 40, 23], v: [-3.5, 12, 18] },
-        { s: "jump", rect: [32, 69, 36, 71], v: [6, 12, 18] },
-        { s: "jump", rect: [44, 117, 48, 119], v: [-3, 13, 20] },
-        { s: "bunker", circle: [24, 66, 2.5] }, { s: "bunker", circle: [52, 104, 2.5] },
+        { s: "void", rect: [0, 0, 75, 261] },
+        { s: "rough", circle: [38, 14, 12] }, { s: "fairway", circle: [38, 14, 9] },
+        { s: "rough", circle: [26, 64, 12] }, { s: "fairway", circle: [26, 64, 9] },
+        { s: "rough", circle: [50, 112, 12] }, { s: "fairway", circle: [50, 112, 9] },
+        { s: "rough", circle: [28, 160, 12] }, { s: "fairway", circle: [28, 160, 9] },
+        { s: "rough", circle: [48, 200, 9] }, { s: "fairway", circle: [48, 200, 6] },
+        { s: "rough", circle: [38, 238, 14] }, { s: "fairway", circle: [38, 238, 11] },
+        { s: "green", circle: [38, 240, 8] },
+        { s: "jump", rect: [36, 22, 39, 24], v: [-2.4, 12, 17] },
+        { s: "jump", rect: [27, 72, 30, 74], v: [6.2, 12, 17] },
+        { s: "jump", rect: [48, 120, 51, 122], v: [-7.4, 12, 17] },
+        { s: "bunker", circle: [20, 60, 2.5] }, { s: "bunker", circle: [56, 116, 2.5] }, { s: "bunker", circle: [22, 164, 2.5] },
+        { s: "bunker", circle: [28, 236, 2.5] },
       ],
       decks: [
-        { path: [[46, 22], [58, 34], [44, 52]], w: 2, top: 0, s: "bridge" },
-        { path: [[22, 70], [16, 90], [38, 104]], w: 2, top: 0, s: "bridge" },
-        { path: [[56, 116], [64, 140], [48, 162]], w: 2, top: 0, s: "bridge" },
+        { path: [[44, 20], [60, 38], [34, 58]], w: 2, top: 0, s: "bridge" },
+        { path: [[18, 70], [12, 90], [44, 106]], w: 2, top: 0, s: "bridge" },
+        { path: [[57, 118], [66, 136], [34, 154]], w: 2, top: 0, s: "bridge" },
+        { path: [[34, 166], [46, 194]], w: 3, top: 0, s: "bridge" },
+        { path: [[50, 206], [42, 228]], w: 3, top: 0, s: "bridge" },
       ],
-      items: [[38, 8], [30, 58], [16, 90], [46, 106], [64, 140], [28, 166]],
-      cps: [[30, 62], [46, 110]],
+      items: [[38, 6], [26, 60], [12, 90], [50, 108], [66, 136], [28, 156], [48, 200]],
+      cps: [[26, 64], [50, 112], [28, 160], [48, 200]],
     },
-    // 5-2 上層(ハイリスク近道)と下層の2階建て
+    // 5-2 下層の S 字の島道（ダッシュ気流）と、上層の一直線の空中回廊
     {
-      name: "天空の二階建て", par: 5,
-      desc: "下層は広いけれど遠回りの S 字。上層は高さ 8 段・幅 5 の一直線の空中回廊",
-      route: "安全：下層の S 字の島道を回る ／ 近道：坂を登って上層の細い空中回廊を一直線（落ちたら下層か奈落）",
-      size: [84, 214], wind: [1, 5], tee: [42, 8], cup: [42, 198], obBorder: 0,
+      name: "天空の二階建て回廊", par: 5,
+      desc: "下層は広いけれど大回りの S 字（追い風のダッシュ気流つき）。上層は高さ 8 段・幅 5 の一直線の空中回廊",
+      route: "安全：下層の S 字の島道を回る（黄色い気流で加速）／ 近道：坂を登って上層の細い空中回廊を一直線（落ちたら下層か奈落）",
+      size: [84, 302], wind: [1, 5], tee: [42, 8], cup: [42, 282], obBorder: 0,
       paint: [
-        { s: "void", rect: [0, 0, 83, 213] },
-        { s: "rough", circle: [42, 12, 10] }, { s: "fairway", circle: [42, 12, 7] },
-        { s: "rough", path: [[42, 14], [14, 44], [14, 92], [70, 120], [70, 168], [42, 192]], w: 14 },
-        { s: "fairway", path: [[42, 14], [14, 44], [14, 92], [70, 120], [70, 168], [42, 192]], w: 10 },
-        { s: "rough", circle: [42, 196, 11] },
-        { s: "green", circle: [42, 197, 8] },
-        { s: "jump", rect: [18, 66, 20, 70], v: [11.5, 18, 0.3] },
-        { s: "bunker", circle: [14, 100, 3] }, { s: "bunker", circle: [70, 176, 3] },
+        { s: "void", rect: [0, 0, 83, 301] },
+        { s: "rough", circle: [42, 12, 11] }, { s: "fairway", circle: [42, 12, 8] },
+        { s: "rough", path: [[42, 14], [14, 46], [14, 120], [70, 160], [70, 234], [42, 270]], w: 15 },
+        { s: "fairway", path: [[42, 14], [14, 46], [14, 120], [70, 160], [70, 234], [42, 270]], w: 11 },
+        { s: "boost", path: [[14, 60], [14, 104]], w: 3, v: [0, 12] },
+        { s: "boost", path: [[70, 176], [70, 220]], w: 3, v: [0, 12] },
+        { s: "rough", circle: [42, 280, 12] },
+        { s: "green", circle: [42, 281, 8] },
+        { s: "bunker", circle: [20, 132, 3] }, { s: "bunker", circle: [64, 246, 3] }, { s: "bunker", circle: [52, 276, 2.5] },
       ],
       decks: [
-        { rect: [40, 18, 44, 32], ramp: [0, 8], path: [[42, 18], [42, 32]], s: "bridge" },
-        { rect: [40, 33, 44, 172], top: 8 },
-        { rect: [40, 173, 44, 186], ramp: [8, 0], path: [[42, 173], [42, 186]], s: "bridge" },
+        { path: [[42, 18], [42, 34]], w: 5, ramp: [0, 8], s: "bridge" },
+        { rect: [40, 35, 44, 250], top: 8 },
+        { path: [[42, 251], [42, 268]], w: 5, ramp: [8, 0], s: "bridge" },
       ],
-      items: [[42, 60], [42, 100], [42, 140], [14, 70], [42, 108], [70, 144]],
-      cps: [[14, 60], [70, 128], [42, 100]],
+      bumpers: [{ circle: [42, 140, 1], h: 1, anchor: true }],
+      items: [[42, 70], [42, 120], [42, 200], [14, 80], [40, 140], [70, 196], [42, 262]],
+      cps: [[14, 70], [42, 140], [70, 200], [56, 254]],
     },
-    // 5-3 強風の天空アーチ橋
+    // 5-3 横から強風。巨大アーチ橋か、風上の小島づたい
     {
       name: "強風の天空アーチ橋", par: 4,
-      desc: "横から強風が吹きつける、高さ 10 段の巨大アーチ橋",
-      route: "安全：風上側の低い小島を 3 つ渡る ／ 近道：アーチ橋の上を一直線（風で流されると奈落）",
-      size: [70, 200], wind: [7, 11], windDir: 0, tee: [40, 10], cup: [40, 182], obBorder: 0,
+      desc: "横から強風が吹きつける、高さ 10 段の巨大アーチ橋。風上側には小さな浮島がぽつぽつ",
+      route: "安全：風上側の低い小島を 4 つ渡る ／ 近道：アーチ橋の上を一直線（風で流されると奈落）",
+      size: [72, 268], wind: [7, 11], windDir: 0, tee: [42, 10], cup: [42, 248], obBorder: 0,
       paint: [
-        { s: "void", rect: [0, 0, 69, 199] },
-        { s: "rough", circle: [40, 14, 12] }, { s: "fairway", circle: [40, 14, 9] },
-        { s: "rough", circle: [14, 58, 7] }, { s: "fairway", circle: [14, 58, 5] },
-        { s: "rough", circle: [12, 100, 7] }, { s: "fairway", circle: [12, 100, 5] },
-        { s: "rough", circle: [16, 142, 7] }, { s: "fairway", circle: [16, 142, 5] },
-        { s: "rough", circle: [40, 180, 13] },
-        { s: "green", circle: [40, 181, 9] },
+        { s: "void", rect: [0, 0, 71, 267] },
+        { s: "rough", circle: [42, 14, 12] }, { s: "fairway", circle: [42, 14, 9] },
+        { s: "rough", circle: [14, 60, 8] }, { s: "fairway", circle: [14, 60, 6] },
+        { s: "rough", circle: [12, 104, 8] }, { s: "fairway", circle: [12, 104, 6] },
+        { s: "rough", circle: [14, 148, 8] }, { s: "fairway", circle: [14, 148, 6] },
+        { s: "rough", circle: [16, 192, 8] }, { s: "fairway", circle: [16, 192, 6] },
+        { s: "rough", circle: [42, 246, 14] },
+        { s: "green", circle: [42, 247, 9] },
+        { s: "bunker", circle: [52, 238, 2.5] },
       ],
       decks: [
-        { rect: [37, 24, 43, 98], ramp: [0, 10], path: [[40, 24], [40, 98]], s: "bridge" },
-        { rect: [37, 99, 43, 168], ramp: [10, 0], path: [[40, 99], [40, 168]], s: "bridge" },
-        { path: [[30, 20], [16, 50]], w: 2, top: 0, s: "bridge" },
-        { path: [[14, 64], [12, 94]], w: 2, top: 0, s: "bridge" },
-        { path: [[12, 106], [16, 136]], w: 2, top: 0, s: "bridge" },
-        { path: [[18, 148], [30, 172]], w: 2, top: 0, s: "bridge" },
+        { path: [[42, 24], [42, 126]], w: 7, ramp: [0, 10], s: "bridge" },
+        { path: [[42, 127], [42, 232]], w: 7, ramp: [10, 0], s: "bridge" },
+        { path: [[34, 20], [16, 54]], w: 2, top: 0, s: "bridge" },
+        { path: [[14, 66], [12, 98]], w: 2, top: 0, s: "bridge" },
+        { path: [[12, 110], [14, 142]], w: 2, top: 0, s: "bridge" },
+        { path: [[14, 154], [16, 186]], w: 2, top: 0, s: "bridge" },
+        { path: [[18, 198], [34, 238]], w: 2, top: 0, s: "bridge" },
       ],
-      items: [[40, 98], [14, 58], [12, 100], [16, 142], [40, 60], [40, 136]],
-      cps: [[12, 100], [40, 98]],
+      // アーチの頂上の見張り台（風よけの柱）
+      bumpers: [{ circle: [38, 126, 0.8], h: 2, anchor: true }, { circle: [46, 126, 0.8], h: 2, anchor: true }],
+      items: [[42, 126], [14, 60], [12, 104], [14, 148], [16, 192], [42, 70], [42, 190]],
+      cps: [[12, 104], [42, 126], [16, 192]],
     },
-    // 5-4 回転・跳ね返りバンパーで島を渡る
+    // 5-4 バンパーに囲まれた島を回転バーをかわして渡る
     {
-      name: "バンパー浮島ラリー", par: 4,
-      desc: "島のふちはバンパーで囲まれ、真ん中では回転バーが回る。跳ね返りを計算して渡れ",
-      route: "安全：つり橋づたいに島を順番に ／ 近道：バンパーに当てて跳ね返し、島を飛ばしてグリーンへ",
-      size: [80, 200], wind: [1, 4], tee: [40, 10], cup: [44, 182], obBorder: 0,
+      name: "バンパー浮島ラリー", par: 5,
+      desc: "ふちをバンパーで囲まれた 5 つの浮島。島の真ん中では回転バーが回る。跳ね返りを計算して渡れ",
+      route: "安全：つり橋づたいに島を順番に ／ 近道：バンパーに当てて跳ね返し、島を飛ばしてグリーンへ（雲のワープで 2 島先へ）",
+      size: [82, 300], wind: [1, 4], tee: [40, 10], cup: [44, 280], obBorder: 0,
       paint: [
-        { s: "void", rect: [0, 0, 79, 199] },
-        { s: "fairway", circle: [40, 12, 9] },
-        { s: "fairway", circle: [24, 58, 11] },
-        { s: "fairway", circle: [56, 100, 11] },
-        { s: "fairway", circle: [26, 142, 11] },
-        { s: "rough", circle: [44, 180, 12] },
-        { s: "green", circle: [44, 181, 9] },
+        { s: "void", rect: [0, 0, 81, 299] },
+        { s: "fairway", circle: [40, 12, 10] },
+        { s: "fairway", circle: [24, 62, 12] },
+        { s: "fairway", circle: [58, 110, 12] },
+        { s: "fairway", circle: [24, 158, 12] },
+        { s: "fairway", circle: [58, 208, 12] },
+        { s: "rough", circle: [44, 278, 13] },
+        { s: "green", circle: [44, 279, 9] },
+        { s: "bunker", circle: [52, 290, 2.5] },
       ],
+      warps: [{ at: [14, 66], r: 2, to: [24, 150], v: [0, 3, 1] }],
       bumpers: [
-        { ring: [24, 58, 10, 11], h: 1 }, { ring: [56, 100, 10, 11], h: 1 }, { ring: [26, 142, 10, 11], h: 1 },
-        { ring: [44, 180, 11, 12], h: 1 },
-        { circle: [24, 46, 1], h: 2 }, { circle: [56, 112, 1], h: 2 },
+        { ring: [24, 62, 11, 12], h: 1 }, { ring: [58, 110, 11, 12], h: 1 }, { ring: [24, 158, 11, 12], h: 1 },
+        { ring: [58, 208, 11, 12], h: 1 }, { ring: [44, 278, 12, 13], h: 1 },
+        { circle: [24, 50, 1], h: 2 }, { circle: [58, 122, 1], h: 2 }, { circle: [24, 146, 1], h: 2 }, { circle: [58, 220, 1], h: 2 },
       ],
       decks: [
-        { path: [[38, 20], [28, 48]], w: 3, top: 0, s: "bridge" },
-        { path: [[33, 64], [47, 94]], w: 3, top: 0, s: "bridge" },
-        { path: [[47, 106], [35, 136]], w: 3, top: 0, s: "bridge" },
-        { path: [[32, 151], [40, 170]], w: 3, top: 0, s: "bridge" },
+        { path: [[38, 20], [27, 52]], w: 3, top: 0, s: "bridge" },
+        { path: [[31, 69], [51, 103]], w: 3, top: 0, s: "bridge" },
+        { path: [[51, 117], [31, 151]], w: 3, top: 0, s: "bridge" },
+        { path: [[31, 165], [51, 201]], w: 3, top: 0, s: "bridge" },
+        { path: [[54, 219], [46, 267]], w: 3, top: 0, s: "bridge" },
       ],
       movers: [
-        { spin: [56, 100], len: 6, arms: 2, h: 1, period: 4600 },
-        { spin: [26, 142], len: 6, arms: 2, h: 1, period: 5200, dir: -1 },
+        { spin: [58, 110], len: 6, arms: 2, h: 1, period: 4600 },
+        { spin: [24, 158], len: 6, arms: 2, h: 1, period: 5200, dir: -1 },
+        { spin: [58, 208], len: 6, arms: 2, h: 1, period: 6200 },
       ],
-      items: [[18, 64], [62, 94], [20, 146], [40, 14], [56, 92]],
-      cps: [[24, 58], [56, 108], [26, 142]],
+      items: [[34, 66], [64, 104], [18, 162], [40, 14], [50, 214], [50, 240], [30, 112]],
+      cps: [[24, 62], [58, 110], [24, 158], [58, 208]],
     },
-    // 5-5 天空の塔を登り詰める最終空中グリーン
+    // 5-5 浮島の階段を登り詰め、高さ 16 段の塔の頂上グリーンへ
     {
       name: "天空の塔・最終グリーン", par: 5,
-      desc: "浮島の階段を登り、最後は高さ 16 段の塔の頂上グリーンへ",
-      route: "安全：島をつなぐ登り坂の橋を一段ずつ ／ 近道：各島のジャンプ台で上の島へ直行（届かなければ奈落）",
-      size: [90, 224], wind: [2, 6], tee: [45, 10], cup: [50, 196], obBorder: 0,
+      desc: "浮島の階段を 4 段登り、最後は高さ 16 段の塔の頂上グリーンへ。中段の島には上段へのワープ",
+      route: "安全：島をつなぐ登り坂の橋を一段ずつ ／ 近道：紫の渦で 2 段上の島へワープ・高弾道で上の島へ直接",
+      size: [90, 300], wind: [2, 6], tee: [45, 10], cup: [50, 278], obBorder: 0,
       heights: [
-        { set: 4, circle: [22, 62, 10] },
-        { set: 8, circle: [66, 104, 10] },
-        { set: 12, circle: [24, 146, 10] },
-        { set: 16, circle: [50, 196, 12] },
+        { set: 3, circle: [22, 66, 11] },
+        { set: 6, circle: [66, 116, 11] },
+        { set: 9, circle: [24, 166, 11] },
+        { set: 12, circle: [64, 216, 11] },
+        { set: 16, circle: [50, 276, 13] },
       ],
       paint: [
-        { s: "void", rect: [0, 0, 89, 223] },
-        { s: "rough", circle: [45, 12, 11] }, { s: "fairway", circle: [45, 12, 8] },
-        { s: "rough", circle: [22, 62, 10] }, { s: "fairway", circle: [22, 62, 7] },
-        { s: "rough", circle: [66, 104, 10] }, { s: "fairway", circle: [66, 104, 7] },
-        { s: "rough", circle: [24, 146, 10] }, { s: "fairway", circle: [24, 146, 7] },
-        { s: "rough", circle: [50, 196, 12] },
-        { s: "green", circle: [50, 196, 9] },
-        { s: "jump", rect: [24, 68, 27, 70], v: [15.3, 17, 13.3] },
-        { s: "jump", rect: [62, 110, 65, 112], v: [-18.6, 17, 16.7] },
-        { s: "jump", rect: [20, 151, 23, 153], v: [13.3, 17, 20.1] },
+        { s: "void", rect: [0, 0, 89, 299] },
+        { s: "rough", circle: [45, 12, 12] }, { s: "fairway", circle: [45, 12, 9] },
+        { s: "rough", circle: [22, 66, 11] }, { s: "fairway", circle: [22, 66, 8] },
+        { s: "rough", circle: [66, 116, 11] }, { s: "fairway", circle: [66, 116, 8] },
+        { s: "rough", circle: [24, 166, 11] }, { s: "fairway", circle: [24, 166, 8] },
+        { s: "rough", circle: [64, 216, 11] }, { s: "fairway", circle: [64, 216, 8] },
+        { s: "rough", circle: [50, 276, 13] },
+        { s: "green", circle: [50, 277, 9] },
+        { s: "bunker", circle: [30, 160, 2.5] }, { s: "bunker", circle: [58, 222, 2.5] },
       ],
-      bumpers: [{ ring: [50, 196, 11, 12], h: 1 }],
+      warps: [{ at: [72, 122], r: 2, to: [64, 208], v: [0, 3, 1] }],
+      bumpers: [{ ring: [50, 276, 12, 13], h: 1 }],
       decks: [
-        { path: [[40, 22], [26, 52]], w: 3, ramp: [0, 4], s: "bridge" },
-        { path: [[31, 66], [57, 100]], w: 3, ramp: [4, 8], s: "bridge" },
-        { path: [[58, 112], [33, 142]], w: 3, ramp: [8, 12], s: "bridge" },
-        { path: [[30, 154], [44, 185]], w: 3, ramp: [12, 16], s: "bridge" },
+        { path: [[40, 22], [26, 57]], w: 3, ramp: [0, 3], s: "bridge" },
+        { path: [[30, 70], [58, 110]], w: 3, ramp: [3, 6], s: "bridge" },
+        { path: [[59, 123], [32, 160]], w: 3, ramp: [6, 9], s: "bridge" },
+        { path: [[31, 172], [56, 210]], w: 3, ramp: [9, 12], s: "bridge" },
+        { path: [[61, 226], [52, 265]], w: 3, ramp: [12, 16], s: "bridge" },
       ],
-      items: [[45, 8], [22, 58], [66, 100], [24, 142], [46, 127], [37, 170]],
-      cps: [[22, 62], [66, 104], [24, 146]],
+      items: [[45, 8], [22, 62], [66, 112], [24, 162], [64, 212], [46, 92], [44, 190], [57, 246]],
+      cps: [[22, 66], [66, 116], [24, 166], [64, 216]],
     },
   ],
 };
@@ -7256,153 +8202,189 @@ const STAGE_SKY = {
 // ----- courses_battle/06_neon.js -----------------------------------
 // =====================================================================
 // courses_battle/06_neon.js  ―  STAGE 6「ネオンシティ」
-//   光る立体都市。ピンボール・ビルの屋上パルクール・カオス混合・ハーフパイプ・全ギミック総動員の最終ホール。
+//   光る立体都市。2 部屋のピンボール・ビルの屋上パルクール（エレベーターのワープ）・カオス混合（コンベア）・
+//   S 字のメガハーフパイプ・全ギミック総動員の最終ホール。ダッシュパネルとワープが主役。
 // =====================================================================
 
 const STAGE_NEON = {
   id: "neon", name: "ネオンシティ", theme: "ネオン立体", themeId: "neon", planned: 5,
   holes: [
-    // 6-1 バンパー壁だらけのピンボールアリーナ
+    // 6-1 2 部屋のピンボール（サイドレーンはダッシュパネル・中央の穴はジャックポットのワープ）
     {
-      name: "ピンボール・アリーナ", par: 4,
-      desc: "周りも中もバンパーだらけ。回転バーと往復ゲートをかわしてグリーンへ",
-      route: "安全：左右のレーン（仕切り付き）を転がして上る ／ 近道：中央のバンパー林を一直線に打ち抜く（弾かれたら大きく戻される）",
-      size: [80, 156], wind: [0, 2], tee: [40, 8], cup: [40, 136],
+      name: "ダブル・ピンボール", par: 4,
+      desc: "バンパーだらけの部屋が 2 つ。サイドレーンは加速するダッシュパネル、中央のバンパー林の奥にはジャックポットのワープ穴",
+      route: "安全：左右のレーン（ダッシュパネル）を転がして上る ／ 近道：中央のバンパー林を打ち抜き、奥の紫の穴に入れてグリーン前へワープ",
+      size: [80, 250], wind: [0, 2], tee: [40, 8], cup: [40, 231],
       paint: [
-        { s: "fairway", rect: [3, 3, 76, 152] },
+        { s: "fairway", rect: [3, 3, 76, 246] },
         { s: "rough", rect: [3, 3, 76, 14] },
         { s: "fairway", rect: [32, 3, 48, 14] },
-        { s: "green", circle: [40, 135, 9] },
+        { s: "boost", path: [[8, 44], [8, 104]], w: 3, v: [0, 12] },
+        { s: "boost", path: [[72, 44], [72, 104]], w: 3, v: [0, 12] },
+        { s: "boost", path: [[8, 140], [8, 196]], w: 3, v: [0, 11] },
+        { s: "boost", path: [[72, 140], [72, 196]], w: 3, v: [0, 11] },
+        { s: "green", circle: [40, 231, 9] },
       ],
+      warps: [{ at: [40, 112], r: 1.5, to: [40, 136], v: [0, 3, 2] }],
       bumpers: [
         // 外周
-        { rect: [2, 2, 2, 153], h: 2 }, { rect: [77, 2, 77, 153], h: 2 }, { rect: [2, 153, 77, 153], h: 2 },
+        { rect: [2, 2, 2, 247], h: 2 }, { rect: [77, 2, 77, 247], h: 2 }, { rect: [2, 247, 77, 247], h: 2 },
         // スリングショット（ティー前の斜め）
         { path: [[12, 22], [24, 34]], w: 1.2, h: 1 }, { path: [[68, 22], [56, 34]], w: 1.2, h: 1 },
-        // レーンの仕切り
+        // 第 1 室：レーンの仕切り・バンパー林・ワープ穴の囲い
         { rect: [14, 40, 14, 112], h: 2 }, { rect: [65, 40, 65, 112], h: 2 },
-        // 中央のバンパー林（三角配置）
         { circle: [40, 52, 1.6], h: 2 }, { circle: [33, 64, 1.6], h: 2 }, { circle: [47, 64, 1.6], h: 2 },
         { circle: [26, 76, 1.6], h: 2 }, { circle: [40, 76, 1.6], h: 2 }, { circle: [54, 76, 1.6], h: 2 },
-        { circle: [33, 88, 1.6], h: 2 }, { circle: [47, 88, 1.6], h: 2 }, { circle: [40, 100, 1.6], h: 2 },
+        { circle: [33, 88, 1.6], h: 2 }, { circle: [47, 88, 1.6], h: 2 },
+        { path: [[34, 106], [37, 116]], w: 1.2, h: 1 }, { path: [[46, 106], [43, 116]], w: 1.2, h: 1 },
+        // 2 部屋の仕切り（真ん中に往復ゲート）
+        { rect: [3, 122, 31, 123], h: 2 }, { rect: [49, 122, 76, 123], h: 2 },
+        // 第 2 室
+        { rect: [14, 136, 14, 200], h: 2 }, { rect: [65, 136, 65, 200], h: 2 },
+        { circle: [40, 146, 1.6], h: 2 }, { circle: [31, 158, 1.6], h: 2 }, { circle: [49, 158, 1.6], h: 2 },
+        { circle: [24, 172, 1.6], h: 2 }, { circle: [40, 172, 1.6], h: 2 }, { circle: [56, 172, 1.6], h: 2 },
         // グリーン両脇のフリッパー状の壁
-        { path: [[14, 112], [28, 124]], w: 1.2, h: 1 }, { path: [[65, 112], [52, 124]], w: 1.2, h: 1 },
+        { path: [[14, 204], [28, 216]], w: 1.2, h: 1 }, { path: [[65, 204], [52, 216]], w: 1.2, h: 1 },
       ],
       movers: [
         { spin: [26, 98], len: 4, arms: 2, h: 1, period: 3600 },
         { spin: [54, 98], len: 4, arms: 2, h: 1, period: 3600, dir: -1 },
-        { slide: [[30, 114], [50, 114]], w: 4, h: 1, period: 5000 },
+        { slide: [[33, 122], [47, 122]], w: 3, h: 2, period: 3400 },
+        { spin: [30, 190], len: 3, arms: 2, h: 1, period: 3200, dir: -1 },
+        { spin: [50, 190], len: 3, arms: 2, h: 1, period: 3200 },
+        { slide: [[30, 212], [50, 212]], w: 3, h: 1, period: 4600 },
       ],
-      items: [[8, 60], [72, 60], [8, 100], [72, 100], [40, 82]],
-      cps: [[8, 76], [72, 76], [40, 112]],
+      items: [[8, 30], [72, 30], [40, 82], [8, 116], [72, 116], [40, 130], [8, 206], [72, 206]],
+      cps: [[8, 76], [40, 130], [72, 170], [40, 204]],
     },
-    // 6-2 高層ビル屋上パルクールゴルフ
+    // 6-2 高層ビルの屋上を渡り歩く（エレベーター＝ワープ、ジャンプ台）
     {
       name: "屋上パルクール", par: 5,
-      desc: "高さの違うビルの屋上を渡り歩く。ビルの間は奈落の谷",
-      route: "安全：渡り廊下（橋）で低いビルから順番に ／ 近道：ジャンプ台で高いビルへ一気に飛び移る",
-      size: [84, 214], wind: [1, 5], tee: [42, 10], cup: [43, 186], obBorder: 0,
+      desc: "高さの違う 8 つのビルの屋上を渡り歩く。ビルの間は奈落の谷。右のビルには最上階直通のエレベーター",
+      route: "安全：渡り廊下（橋）で低いビルから順番に ／ 近道：ジャンプ台で高いビルへ飛び移る・紫のエレベーターで奥のビルへワープ",
+      size: [84, 300], wind: [1, 5], tee: [42, 10], cup: [43, 270], obBorder: 0,
       heights: [
         { set: 4, rect: [26, 0, 58, 22] },
         { set: 8, rect: [6, 40, 34, 72] },
         { set: 6, rect: [50, 50, 78, 84] },
         { set: 12, rect: [12, 98, 42, 128] },
         { set: 9, rect: [52, 112, 78, 142] },
-        { set: 14, rect: [26, 164, 60, 202] },
+        { set: 10, rect: [8, 166, 36, 196] },
+        { set: 7, rect: [50, 176, 78, 206] },
+        { set: 14, rect: [24, 246, 62, 290] },
       ],
       paint: [
-        { s: "void", rect: [0, 0, 83, 213] },
+        { s: "void", rect: [0, 0, 83, 299] },
         { s: "rough", rect: [26, 0, 58, 22] }, { s: "fairway", rect: [28, 2, 56, 20] },
         { s: "rough", rect: [6, 40, 34, 72] }, { s: "fairway", rect: [8, 42, 32, 70] },
         { s: "rough", rect: [50, 50, 78, 84] }, { s: "fairway", rect: [52, 52, 76, 82] },
         { s: "rough", rect: [12, 98, 42, 128] }, { s: "fairway", rect: [14, 100, 40, 126] },
         { s: "rough", rect: [52, 112, 78, 142] }, { s: "fairway", rect: [54, 114, 76, 140] },
-        { s: "rough", rect: [26, 164, 60, 202] },
-        { s: "green", circle: [43, 186, 10] },
+        { s: "rough", rect: [8, 166, 36, 196] }, { s: "fairway", rect: [10, 168, 34, 194] },
+        { s: "rough", rect: [50, 176, 78, 206] }, { s: "fairway", rect: [52, 178, 76, 204] },
+        { s: "rough", rect: [24, 246, 62, 290] }, { s: "fairway", rect: [26, 248, 60, 258] },
+        { s: "green", circle: [43, 270, 10] },
         { s: "jump", rect: [56, 76, 60, 79], v: [-8, 17, 13] },
-        { s: "jump", rect: [64, 136, 68, 139], v: [-6, 17, 13] },
+        { s: "jump", rect: [22, 120, 26, 123], v: [0, 14, 17] },
+        { s: "boost", rect: [32, 4, 52, 8], v: [0, 9] },
       ],
+      warps: [{ at: [72, 70], r: 2, to: [64, 186], v: [0, 3, 1] }],
       walls: [
-        { rect: [18, 52, 21, 55], h: 2 }, { rect: [62, 64, 65, 67], h: 2 }, { rect: [24, 110, 27, 113], h: 2 }, { rect: [60, 122, 63, 125], h: 2 },
+        { rect: [18, 52, 21, 55], h: 2 }, { rect: [62, 64, 65, 67], h: 2 }, { rect: [24, 108, 27, 111], h: 2 }, { rect: [60, 122, 63, 125], h: 2 },
+        { rect: [20, 178, 23, 181], h: 2 }, { rect: [58, 192, 61, 195], h: 2 },
       ],
       decks: [
-        { path: [[30, 21], [22, 41]], w: 3, ramp: [4, 8], s: "bridge" },
-        { path: [[54, 21], [62, 51]], w: 3, ramp: [4, 6], s: "bridge" },
-        { path: [[22, 71], [26, 99]], w: 3, ramp: [8, 12], s: "bridge" },
-        { path: [[66, 83], [66, 113]], w: 3, ramp: [6, 9], s: "bridge" },
-        { path: [[30, 127], [36, 165]], w: 3, ramp: [12, 14], s: "bridge" },
-        { path: [[60, 141], [52, 165]], w: 3, ramp: [9, 14], s: "bridge" },
+        { path: [[30, 18], [22, 44]], w: 3, ramp: [4, 8], s: "bridge" },
+        { path: [[54, 18], [62, 54]], w: 3, ramp: [4, 6], s: "bridge" },
+        { path: [[22, 68], [26, 102]], w: 3, ramp: [8, 12], s: "bridge" },
+        { path: [[66, 80], [66, 116]], w: 3, ramp: [6, 9], s: "bridge" },
+        { path: [[24, 124], [22, 170]], w: 3, ramp: [12, 10], s: "bridge" },
+        { path: [[66, 138], [64, 180]], w: 3, ramp: [9, 7], s: "bridge" },
+        { path: [[24, 192], [34, 250]], w: 3, ramp: [10, 14], s: "bridge" },
+        { path: [[62, 202], [52, 250]], w: 3, ramp: [7, 14], s: "bridge" },
       ],
-      items: [[42, 16], [20, 62], [64, 72], [28, 118], [66, 128], [24, 86]],
-      cps: [[20, 56], [28, 112], [66, 126]],
+      items: [[42, 16], [20, 62], [64, 72], [28, 118], [66, 128], [28, 186], [66, 186], [43, 252]],
+      cps: [[14, 56], [32, 104], [14, 186], [70, 190], [43, 254]],
     },
-    // 6-3 氷・砂・ジャンプ台・池カオス混合
+    // 6-3 地面が次々に変わるカオス・ミックス（氷 → 砂 → 池ジャンプ → 関門 → コンベア → 氷の輪のグリーン）
     {
-      name: "カオス・ミックス", par: 4,
-      desc: "氷の広場 → 砂丘 → ジャンプ台の池越え → 動くバンパーの関門。地面が次々変わる",
-      route: "安全：左の普通の芝の小道を進む（遠回り）／ 近道：ジャンプ台で池を飛び越え、関門の隙間を抜ける",
-      size: [84, 210], wind: [1, 5], tee: [50, 8], cup: [50, 188],
+      name: "カオス・ミックス", par: 5,
+      desc: "氷の広場 → 砂丘 → ジャンプ台の池越え → 動くバンパーの関門 → 左右に流れるコンベアと溶岩だまり。地面が次々変わる",
+      route: "安全：左の普通の芝の小道を進む（遠回り）／ 近道：ジャンプ台で池を飛び越え、関門の隙間とコンベアを抜ける",
+      size: [84, 290], wind: [1, 5], tee: [50, 8], cup: [50, 266],
       hills: [{ x: 56, z: 66, rx: 20, rz: 6, h: 3 }, { x: 48, z: 80, rx: 14, rz: 5, h: 2 }],
       paint: [
         { s: "ice", rect: [26, 14, 80, 48] },
         { s: "bunker", rect: [26, 49, 80, 86] },
         { s: "jump", rect: [44, 87, 56, 90], v: [0, 12, 15] },
         { s: "water", rect: [26, 92, 79, 118] },
-        { s: "rough", rect: [26, 119, 80, 165] },
+        { s: "rough", rect: [26, 119, 80, 240] },
         { s: "fairway", path: [[50, 120], [50, 168]], w: 14 },
-        { s: "ice", ring: [50, 188, 11, 16] },
-        { s: "green", circle: [50, 188, 9] },
+        { s: "fairway", rect: [26, 170, 80, 214] },
+        { s: "boost", path: [[30, 180], [76, 180]], w: 4, v: [9, 0] },
+        { s: "boost", path: [[30, 202], [76, 202]], w: 4, v: [-9, 0] },
+        { s: "lava", circle: [70, 191, 3.5] }, { s: "lava", circle: [34, 213, 3.5] },
+        { s: "fairway", path: [[50, 218], [50, 252]], w: 16 },
+        { s: "ice", ring: [50, 266, 11, 16] },
+        { s: "green", circle: [50, 266, 9] },
         // 左の安全な小道
-        { s: "fairway", path: [[48, 12], [12, 24], [12, 170], [38, 186]], w: 8 },
+        { s: "fairway", path: [[48, 12], [12, 24], [12, 240], [38, 262]], w: 8 },
       ],
-      walls: [{ rect: [22, 18, 23, 160], h: 2 }],
+      walls: [{ rect: [22, 18, 23, 236], h: 2 }],
       bumpers: [
         { circle: [40, 26, 1.5], h: 2 }, { circle: [60, 34, 1.5], h: 2 }, { circle: [72, 22, 1.5], h: 2 },
         { rect: [26, 144, 44, 145], h: 2 }, { rect: [56, 144, 80, 145], h: 2 },
+        { circle: [50, 230, 1.4], h: 2 },
       ],
-      movers: [{ slide: [[45, 144], [55, 144]], w: 3, h: 2, period: 3000 }],
-      trees: [[70, 60, 4], [34, 70, 4], [70, 130, 4], [34, 130, 4]],
-      items: [[50, 30], [60, 70], [12, 90], [50, 130], [12, 150], [40, 160]],
-      cps: [[12, 60], [50, 124], [12, 140]],
+      movers: [{ slide: [[45, 144], [55, 144]], w: 3, h: 2, period: 3000 }, { slide: [[36, 240], [64, 240]], w: 3, h: 1, period: 4200 }],
+      trees: [[70, 60, 4], [34, 70, 4], [70, 130, 4], [34, 130, 4], [74, 226, 4]],
+      items: [[50, 30], [60, 70], [12, 90], [50, 130], [12, 160], [50, 190], [12, 220], [62, 248]],
+      cps: [[12, 60], [50, 124], [12, 150], [50, 222]],
     },
-    // 6-4 巨大ハーフパイプ湾曲コース
+    // 6-4 S 字に曲がる巨大ハーフパイプ（底はダッシュパネル、ふちにはジャンプ台とワープ）
     {
       name: "メガ・ハーフパイプ", par: 4,
-      desc: "深さ 12 段の巨大ハーフパイプが途中で右へずれる。壁を駆け上がって曲がれ",
-      route: "安全：パイプの底を転がして進む ／ 近道：パイプのふち（尾根の細道）を一直線、ふちのジャンプ台で対岸へ",
-      size: [84, 214], wind: [0, 3], tee: [32, 8], cup: [52, 194],
+      desc: "深さ 12 段の巨大ハーフパイプが右へ、また左へと S 字に曲がる。底には加速パネル、壁を駆け上がって曲がれ",
+      route: "安全：パイプの底を転がして進む（黄色いパネルで加速）／ 近道：ふち（尾根の細道）を一直線・左のふちの紫の渦でグリーン手前へ",
+      size: [84, 272], wind: [0, 3], tee: [32, 8], cup: [32, 252],
       heights: [
-        { set: 12, rect: [0, 0, 83, 213] },
+        { set: 12, rect: [0, 0, 83, 271] },
         { pipe: 12, axis: "x", c: 32, half: 22, rect: [0, 14, 83, 79] },
         { pipe: 12, axis: "x", c: 32, c1: 52, half: 22, rect: [0, 80, 83, 129] },
-        { pipe: 12, axis: "x", c: 52, half: 22, rect: [0, 130, 83, 213] },
+        { pipe: 12, axis: "x", c: 52, half: 22, rect: [0, 130, 83, 169] },
+        { pipe: 12, axis: "x", c: 52, c1: 32, half: 22, rect: [0, 170, 83, 209] },
+        { pipe: 12, axis: "x", c: 32, half: 22, rect: [0, 210, 83, 271] },
         { set: 0, rect: [22, 0, 42, 13] },
       ],
       paint: [
-        { s: "fairway", rect: [2, 2, 81, 211] },
-        { s: "ice", path: [[14, 20], [14, 80], [34, 130], [34, 200]], w: 5 }, { s: "ice", path: [[50, 20], [50, 80], [70, 130], [70, 200]], w: 5 },
-        { s: "rough", path: [[78, 20], [78, 100]], w: 4 }, { s: "rough", path: [[4, 110], [4, 200]], w: 4 },
-        { s: "green", circle: [52, 193, 9] },
+        { s: "fairway", rect: [2, 2, 81, 269] },
+        { s: "ice", path: [[14, 20], [14, 80], [34, 130], [34, 170], [14, 210], [14, 236]], w: 5 },
+        { s: "ice", path: [[50, 20], [50, 80], [70, 130], [70, 170], [50, 210], [50, 236]], w: 5 },
+        { s: "rough", path: [[78, 20], [78, 100]], w: 4 }, { s: "rough", path: [[4, 110], [4, 180]], w: 4 }, { s: "rough", path: [[78, 200], [78, 268]], w: 4 },
+        { s: "boost", path: [[32, 28], [32, 62]], w: 3, v: [0, 12] },
+        { s: "boost", path: [[52, 136], [52, 160]], w: 3, v: [0, 12] },
+        { s: "green", circle: [32, 252, 9] },
         { s: "jump", rect: [74, 60, 77, 63], v: [-9, 15, 10] },
-        { s: "bunker", circle: [52, 160, 3] },
+        { s: "bunker", circle: [32, 226, 3] },
       ],
-      bumpers: [{ circle: [32, 66, 1.5], h: 2 }, { circle: [42, 105, 1.5], h: 2 }, { circle: [52, 150, 1.5], h: 2 }],
-      items: [[32, 40], [78, 40], [32, 90], [52, 130], [4, 150], [70, 150]],
-      cps: [[32, 56], [52, 120], [52, 160]],
+      warps: [{ at: [6, 150], r: 2, to: [32, 222], v: [0, 3, 1] }],
+      bumpers: [{ circle: [32, 70, 1.5], h: 2 }, { circle: [42, 105, 1.5], h: 2 }, { circle: [52, 166, 1.5], h: 2 }, { circle: [42, 190, 1.5], h: 2 }],
+      items: [[32, 40], [78, 40], [32, 90], [52, 130], [4, 140], [70, 150], [42, 200], [78, 230]],
+      cps: [[32, 56], [52, 120], [52, 176], [32, 222]],
     },
     // 6-5 全ギミック総動員グランドフィナーレ超ロング
     {
       name: "グランドフィナーレ・オールスター", par: 5,
-      desc: "氷の坂 → 奈落のジャンプ → ピンボール → 2 階建て → 溶岩 → ハーフパイプ → 高台グリーン。全部入り！",
-      route: "安全：つり橋・下層・坂道を使って区間ごとに刻む ／ 近道：ジャンプ台と上層回廊で一気に駆け抜ける",
-      size: [90, 228], wind: [1, 5], tee: [45, 8], cup: [45, 206],
+      desc: "氷の坂 → 奈落のジャンプ → ピンボール → 2 階建てと溶岩 → ハーフパイプ → ネオン・コンベア → 高台グリーン。全部入り！",
+      route: "安全：つり橋・下層・坂道を使って区間ごとに刻む ／ 近道：ジャンプ台と上層回廊、コンベアの紫の渦（高台の坂の下へワープ）で一気に駆け抜ける",
+      size: [90, 316], wind: [1, 5], tee: [45, 8], cup: [45, 290],
       heights: [
         { set: 6, rect: [0, 0, 89, 26] },
         { ramp: [6, 0], path: [[45, 26], [45, 58]], w: 100 },
-        { set: 0, rect: [0, 59, 89, 170] },
+        { set: 0, rect: [0, 59, 89, 260] },
         { pipe: 5, axis: "x", c: 45, half: 18, rect: [0, 150, 89, 178], base: 0 },
-        { set: 8, circle: [45, 204, 14] },
-        { ramp: [0, 8], path: [[45, 178], [45, 192]], w: 10 },
+        { set: 8, circle: [45, 290, 14] },
+        { ramp: [0, 8], path: [[45, 264], [45, 278]], w: 10 },
       ],
       paint: [
         { s: "fairway", rect: [2, 2, 87, 26] },
@@ -7415,11 +8397,17 @@ const STAGE_NEON = {
         { s: "rough", rect: [2, 121, 87, 149] },
         { s: "fairway", path: [[16, 122], [74, 134], [16, 146]], w: 8 },
         { s: "lava", circle: [50, 128, 3] }, { s: "lava", circle: [40, 140, 3] },
-        { s: "fairway", rect: [2, 150, 87, 190] },
-        { s: "rough", circle: [45, 204, 14] },
-        { s: "green", circle: [45, 204, 10] },
-        { s: "jump", rect: [70, 186, 73, 189], v: [-11.4, 17, 6.4] },
+        { s: "fairway", rect: [2, 150, 87, 276] },
+        // ネオン・コンベア（S 字に流れる加速パネル）と溶岩だまり
+        { s: "boost", path: [[14, 186], [76, 200]], w: 4, v: [11, 2.5] },
+        { s: "boost", path: [[76, 214], [14, 228]], w: 4, v: [-11, 2.5] },
+        { s: "boost", path: [[14, 242], [45, 256]], w: 4, v: [9, 4] },
+        { s: "lava", circle: [80, 207, 3] }, { s: "lava", circle: [9, 235, 3] },
+        { s: "rough", circle: [45, 290, 14] },
+        { s: "green", circle: [45, 290, 10] },
+        { s: "jump", rect: [70, 272, 73, 275], v: [-11.4, 17, 6.4] },
       ],
+      warps: [{ at: [76, 186], r: 2, to: [45, 262], v: [0, 3, 1] }],
       decks: [
         { rect: [6, 64, 9, 88], top: 0, s: "bridge" },
         { rect: [43, 121, 47, 149], top: 5 },
@@ -7430,12 +8418,13 @@ const STAGE_NEON = {
       bumpers: [
         { circle: [30, 38, 1.4], h: 2 }, { circle: [60, 46, 1.4], h: 2 },
         { circle: [30, 100, 1.6], h: 2 }, { circle: [45, 108, 1.6], h: 2 }, { circle: [58, 96, 1.6], h: 2 },
+        { circle: [30, 210, 1.4], h: 2 }, { circle: [60, 232, 1.4], h: 2 },
         // 高台グリーンの縁（南側の坂の入口だけ開いている）
-        { path: [[51.3, 192.1], [55.3, 195.3], [57.8, 199.8], [58.5, 204.9], [57.1, 209.9], [54, 214], [49.6, 216.7], [44.5, 217.5], [39.5, 216.3], [35.3, 213.4], [32.5, 209.1], [31.5, 204], [32.5, 198.9], [35.3, 194.6]], w: 1.2, h: 1 },
+        { path: [[51.3, 278.1], [55.3, 281.3], [57.8, 285.8], [58.5, 290.9], [57.1, 295.9], [54, 300], [49.6, 302.7], [44.5, 303.5], [39.5, 302.3], [35.3, 299.4], [32.5, 295.1], [31.5, 290], [32.5, 284.9], [35.3, 280.6]], w: 1.2, h: 1 },
       ],
-      movers: [{ spin: [24, 108], len: 5, arms: 2, h: 1, period: 4200 }],
-      items: [[45, 18], [8, 76], [30, 108], [45, 135], [74, 134], [74, 170]],
-      cps: [[45, 92], [16, 140], [45, 176]],
+      movers: [{ spin: [24, 108], len: 5, arms: 2, h: 1, period: 4200 }, { slide: [[24, 248], [66, 248]], w: 3, h: 1, period: 5200 }],
+      items: [[45, 18], [8, 76], [30, 108], [45, 135], [74, 134], [45, 190], [20, 220], [70, 256]],
+      cps: [[45, 92], [16, 140], [45, 182], [45, 250]],
     },
   ],
 };

@@ -46,6 +46,8 @@ const Core = (() => {
   const friction = {};   // pid -> 現在の groundFrictionScale（氷床）
   const padCd = {};      // pid -> ジャンプ台の再発動時刻
   const bumpCd = {};     // pid -> バンパーの再発動時刻
+  const boostCd = {};    // pid -> ダッシュパネルの再発動時刻
+  const warpCd = {};     // pid -> ワープの再発動時刻
 
   const clubBySlot = (slot) => { for (const c of CFG.CLUBS) if (c.slot === slot) return c; return null; };
   const clubById = (id) => { for (const c of CFG.CLUBS) if (c.id === id) return c; return CFG.CLUBS[1]; };
@@ -524,8 +526,9 @@ const Core = (() => {
     if (club.putter) angleErr = rising ? 0 : U.randn() * 0.035;
     else if (!just) {
       const disp = lieDef.disp * Math.pow(power, 1.3) * (rising ? 1 : G.FALLING_DISP);
-      curve = U.randn() * disp * club.curveMax;
-      angleErr = U.randn() * disp * 0.035;
+      const dm = sh.dispMul === undefined ? 1 : sh.dispMul; // CPU の腕前（曲がりにくさ）
+      curve = U.randn() * disp * club.curveMax * dm;
+      angleErr = U.randn() * disp * 0.035 * dm;
     }
     if (angleErr) dir = rotate(dir, angleErr * 180 / Math.PI);
     pl.lastShotPos = pl.ball.pos.slice();
@@ -568,11 +571,13 @@ const Core = (() => {
     return true;
   }
   // CPU のショット（UI 操作なしで直接打つ）
-  function cpuShoot(s, pl, club, dir, gaugeVal, traj) {
+  //   rising = false でゲージの下降中に止めた扱い（ミスショット：曲がりやすい）
+  //   dispMul = 曲がりやすさの倍率（強い CPU ほど小さい）
+  function cpuShoot(s, pl, club, dir, gaugeVal, traj, rising, dispMul) {
     if (pl.ball.moving || pl.holed || s.phase !== "play") return false;
     pl.traj = traj || 0;
-    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs };
-    fire(s, pl, gaugeVal, true);
+    pl.shot = { state: "power", club, dir, start: U.nowMs(), gaugeMs: club.gaugeMs, dispMul };
+    fire(s, pl, gaugeVal, rising !== false);
     return true;
   }
 
@@ -598,6 +603,14 @@ const Core = (() => {
         Fx.burst(ball.pos, [255, 170, 40], 20, 5);
         Fx.sound(null, CFG.SFX.pad, 0.8, 1.2, ball.pos, 40);
         UI.flyingThrottled(pl.pid, "ジャンプ台！");
+      } else if (ev.type === "boost") {
+        Fx.burst(ball.pos, [255, 230, 60], 12, 3);
+        Fx.sound(null, CFG.SFX.boost, 0.6, 1.7, ball.pos, 30);
+        UI.flyingThrottled(pl.pid, "ダッシュパネル！");
+      } else if (ev.type === "warp") {
+        Fx.burst(ball.pos, [200, 90, 255], 26, 5);
+        Fx.sound(null, CFG.SFX.warp, 0.8, 1.6, ball.pos, 40);
+        UI.flyingThrottled(pl.pid, "ワープ！");
       } else if (ev.type === "leaf") {
         UI.flying(pl.pid, "木に当たった！");
       } else if (ev.type === "lip") {
@@ -848,6 +861,14 @@ const Core = (() => {
   // ---------------- プレイヤーと地形ギミック（ジャンプ台・氷床・バンパー・溶岩・奈落） ----------------
   function playerTerrainTick(s) {
     const G = CFG.GIMMICK, now = U.nowMs(), course = s.course;
+    // ワープホールの目印（入口と出口に紫のキラキラ）
+    s.warpFxAcc = ((s.warpFxAcc || 0) + 1) % 10;
+    if (s.warpFxAcc === 0) for (const w of course.grid.warps || []) {
+      const a = course.cellTopCenter(Math.floor(w.at[0]), Math.floor(w.at[1]));
+      const b = course.cellTopCenter(w.to[0], w.to[1]);
+      Fx.ring([a[0], a[1] + 0.3, a[2]], [190, 80, 255], w.r);
+      Fx.burst([b[0], b[1] + 0.6, b[2]], [190, 80, 255], 6, 1.5);
+    }
     for (const pid of s.order) {
       const pl = s.P[pid];
       if (!pl || pl.isCpu) continue;
@@ -878,6 +899,30 @@ const Core = (() => {
           A.quiet("setVelocity", pid, v[0] * G.PLAYER_PAD_H, v[1] * G.PLAYER_PAD_V, v[2] * G.PLAYER_PAD_H);
           Fx.burst([p[0], p[1] + 0.3, p[2]], [255, 170, 40], 16, 4);
           Fx.sound(null, CFG.SFX.pad, 0.8, 1, p, 30);
+        }
+      }
+      // ダッシュパネル：矢印の向きへ押し出す
+      if (feet < 0.45 && lv.surf === SURF.BOOST && !lv.deck && now >= (boostCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd && pd.boost) {
+          boostCd[pid] = now + G.BOOST_CD_MS;
+          const l = Math.hypot(pd.boost[0], pd.boost[1]) || 1;
+          A.quiet("applyImpulse", pid, pd.boost[0] / l * G.BOOST_PLAYER, 1.5, pd.boost[1] / l * G.BOOST_PLAYER);
+        }
+      }
+      // ワープホール：出口へテレポート
+      if (feet < 0.6 && lv.surf === SURF.WARP && !lv.deck && now >= (warpCd[pid] || 0)) {
+        const pd = course.pad(i);
+        if (pd && pd.warp) {
+          warpCd[pid] = now + G.WARP_CD_MS;
+          const ex = course.cellTopCenter(pd.to[0], pd.to[1]);
+          Fx.burst([p[0], p[1] + 1, p[2]], [200, 90, 255], 24, 4);
+          A.call("setPosition", pid, ex[0], ex[1] + 0.2, ex[2]);
+          A.quiet("setVelocity", pid, pd.v[0] * 0.6, Math.max(4, pd.v[1] * 0.7), pd.v[2] * 0.6);
+          Fx.burst([ex[0], ex[1] + 1, ex[2]], [200, 90, 255], 24, 4);
+          Fx.sound(null, CFG.SFX.warp, 0.8, 1.4, ex, 30);
+          UI.flyingThrottled(pid, "ワープ！");
+          continue;
         }
       }
       setFriction(pid, feet < 0.6 && (lv.surf === SURF.ICE) ? G.ICE_FRICTION : 1);

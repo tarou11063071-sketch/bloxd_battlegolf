@@ -18,7 +18,7 @@ const Hub = (() => {
   const rooms = {
     normal: { entrants: [], countdownEnd: 0 },
     score: { queue: [] },
-    battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE },
+    battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE, cpu: CFG.BATTLE.CPU_DEFAULT, cpuLevel: CFG.BATTLE.CPU_LEVEL_DEFAULT },
   };
 
   const HC = () => CFG.HUB.center;
@@ -35,6 +35,13 @@ const Hub = (() => {
     lava: ["Magma", "Orange Concrete", "Red Concrete"], sky: ["White Concrete", "White Wool"], neon: ["Magenta Concrete", "Pink Concrete"],
   };
   function stagePadPos(k) { const c = RC("battle"); return [c[0] + (k < 3 ? -6 : 6), c[1], c[2] - 3 + (k % 3) * 3]; }
+  // バトル待機部屋の CPU 設定パッド：CPU −1 / CPU +1 / 強さ切替
+  const CPU_PADS = [
+    { id: "minus", dx: -3, dz: -2, blocks: ["Light Blue Concrete", "Blue Concrete"], label: "🤖 CPU −1" },
+    { id: "plus", dx: 3, dz: -2, blocks: ["Orange Concrete", "Yellow Concrete"], label: "🤖 CPU ＋1" },
+    { id: "level", dx: 3, dz: 1, blocks: ["Purple Concrete", "Magenta Concrete"], label: "🤖 CPU の強さ" },
+  ];
+  function cpuPadPos(p) { const c = RC("battle"); return [c[0] + p.dx, c[1], c[2] + p.dz]; }
 
   // ---------------- 建設（チャンクがロードされてから） ----------------
   function loaded(c) {
@@ -166,8 +173,13 @@ const Hub = (() => {
         set(p[0], y, p[2], pickValid(STAGE_PAD_BLOCK[st.themeId] || ["White Concrete"]));
         label([p[0] + 0.5, y + 1.8, p[2] + 0.5], "STAGE " + st.no + " " + st.theme + "（" + st.holes.length + "H）");
       });
+      for (const cp of CPU_PADS) {
+        const p = cpuPadPos(cp);
+        set(p[0], y, p[2], pickValid(cp.blocks));
+        label([p[0] + 0.5, y + 1.8, p[2] + 0.5], cp.label);
+      }
       const sk0 = skip;
-      skip = (dx, dz) => sk0(dx, dz) || (Math.abs(Math.abs(dx) - 6) <= 1 && dz >= -4 && dz <= 4);
+      skip = (dx, dz) => sk0(dx, dz) || (Math.abs(Math.abs(dx) - 6) <= 1 && dz >= -4 && dz <= 4) || (Math.abs(Math.abs(dx) - 3) <= 1 && dz >= -3 && dz <= 2);
     }
     perimeterPillars(c, r, 90, 45, skip);   // 四隅（斜め）にランプ付きの柱
     planters(c, r, 45, 22.5, skip);
@@ -255,7 +267,10 @@ const Hub = (() => {
     const s = Core.get(mode);
     if (mode === "score") UI.msg(pid, "⏱ 金色のパッドに乗るとすぐスタート（!start でも可）。白いパッド / !home でホームへ", "#66ccff");
     else UI.msg(pid, "⛳ 金色のパッドに乗ってエントリー → " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始（!start ですぐ開始）。白いパッド / !home でホームへ", CFG.ROOMS[mode].color);
-    if (mode === "battle") UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
+    if (mode === "battle") {
+      UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
+      UI.msg(pid, "🤖 " + cpuText() + "。CPU パッド（−1 / ＋1 / 強さ）か !cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix で変更", "#c8b4ff");
+    }
     if (s) UI.msg(pid, "現在ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）。終わったら参加できます", "#ffcc66");
   }
 
@@ -304,7 +319,7 @@ const Hub = (() => {
       if (U.nowMs() >= room.countdownEnd) {
         const list = room.entrants.slice();
         room.entrants = []; room.countdownEnd = 0;
-        Core.start(mode, list, mode === "battle" ? { stage: room.stage } : {});
+        Core.start(mode, list, mode === "battle" ? { stage: room.stage, cpu: room.cpu, cpuLevel: room.cpuLevel } : {});
       }
     }
     const q = rooms.score.queue;
@@ -341,6 +356,16 @@ const Hub = (() => {
       if (built[mode] && near(homePad(mode), x, y, z)) { sendHome(pid); UI.msg(pid, "ホームに戻りました", "#aaddff"); return; }
     }
     if (built.battle) {
+      for (const cp of CPU_PADS) {
+        const p = cpuPadPos(cp);
+        if (Math.floor(x) !== p[0] || Math.floor(z) !== p[2] || Math.abs(y - p[1]) > 1) continue;
+        const r = rooms.battle;
+        if (cp.id === "minus") setCpu(pid, r.cpu - 1);
+        else if (cp.id === "plus") setCpu(pid, r.cpu + 1);
+        else { const o = CFG.BATTLE.CPU_LEVEL_ORDER; setCpuLevel(pid, o[(o.indexOf(r.cpuLevel) + 1) % o.length]); }
+        Fx.sound(pid, CFG.SFX.turn, 0.7, 1.4);
+        return;
+      }
       for (let k = 0; k < BattleCourses.count(); k++) {
         const p = stagePadPos(k);
         if (Math.floor(x) === p[0] && Math.floor(z) === p[2] && Math.abs(y - p[1]) <= 1) {
@@ -358,6 +383,30 @@ const Hub = (() => {
     const st = BattleCourses.stage(k);
     UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]),
       "⚔ ステージ変更：STAGE " + k + "「" + st.name + "」（" + st.theme + "・" + st.holes.length + " ホール）", "#ffaa88");
+  }
+
+  // CPU の人数（0〜CPU_MAX。人間と合わせて MAX_PLAYERS 人まで。足りない分は開始時に減らす）
+  function cpuLevelName(k) { return k === "mix" ? "ミックス" : (CFG.BATTLE.CPU_LEVELS[k] || CFG.BATTLE.CPU_LEVELS.normal).name; }
+  function cpuText() { const r = rooms.battle; return r.cpu ? "CPU " + r.cpu + " 体（" + cpuLevelName(r.cpuLevel) + "）" : "CPU なし"; }
+  function setCpu(pid, n) {
+    const k = parseInt(n, 10);
+    if (!(k >= 0)) { UI.msg(pid, "!cpu 0〜" + CFG.BATTLE.CPU_MAX + " で CPU の人数を指定（!cpu easy / normal / hard / mix で強さ）", "#ff9999"); return; }
+    rooms.battle.cpu = Math.min(CFG.BATTLE.CPU_MAX, k);
+    UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]), "🤖 " + cpuText() + " で対戦します", "#c8b4ff");
+  }
+  function setCpuLevel(pid, key) {
+    const k = String(key || "").toLowerCase();
+    const alias = { "よわい": "easy", "ふつう": "normal", "つよい": "hard", "ミックス": "mix", e: "easy", n: "normal", h: "hard", m: "mix" };
+    const lv = alias[k] || k;
+    if (CFG.BATTLE.CPU_LEVEL_ORDER.indexOf(lv) < 0) { UI.msg(pid, "CPU の強さ: easy / normal / hard / mix", "#ff9999"); return; }
+    rooms.battle.cpuLevel = lv;
+    if (!rooms.battle.cpu) rooms.battle.cpu = 1;
+    UI.broadcastIn(roomPlayers("battle").concat(where[pid] === "battle" ? [] : [pid]), "🤖 CPU の強さ：" + cpuLevelName(lv) + "（" + cpuText() + "）", "#c8b4ff");
+  }
+  // !cpu 3 / !cpu hard / !cpu 3 hard
+  function cpuCommand(pid, args) {
+    if (!args.length) { UI.msg(pid, "🤖 現在：" + cpuText() + "。!cpu 0〜" + CFG.BATTLE.CPU_MAX + "（人数）/ !cpu easy|normal|hard|mix（強さ）", "#c8b4ff"); return; }
+    for (const a of args) { if (/^\d+$/.test(a)) setCpu(pid, a); else setCpuLevel(pid, a); }
   }
 
   function known(pid) { return where[pid] !== undefined; }
@@ -409,11 +458,11 @@ const Hub = (() => {
   function info(pid) {
     const w = where[pid] || "hub";
     const r = rooms[w];
-    return { where: w, room: r, built: !!built[w], stage: rooms.battle.stage };
+    return { where: w, room: r, built: !!built[w], stage: rooms.battle.stage, cpu: cpuText() };
   }
 
   return {
-    tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage,
+    tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage, setCpu, setCpuLevel, cpuCommand,
     isProtected, info, known, hubSpawn, roomSpawn, regions, where, rooms, MODE_ORDER,
   };
 })();

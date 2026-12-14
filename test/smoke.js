@@ -1,6 +1,7 @@
 // =====================================================================
 // test/smoke.js ― モック api 上でボットが実際にプレイする統合テスト
 //   node build.js --smoke [--verbose]
+//   （デバッグ用の環境変数：SMOKE_ONLY=シナリオ名の一部 / SMOKE_DUMP=1 で全メッセージ（--verbose と一緒に）/ SMOKE_TRACE=1 でバトルの各人の位置を 10 秒ごと）
 // 確認すること：
 //   ・ホーム → 端末（interactable メッシュ）→ 待機部屋 → スタートパッド → ラウンド開始 の導線
 //   ・3 段階ショット（方向指定 → パワー開始 → 決定）で全ホール完走（ノーマル / スコアアタック / バトル）
@@ -75,6 +76,7 @@ function scenario(code, cfg) {
     if (st.blocks.get((rc.center[0] - rc.radius - 1) + "," + (rc.center[1] + 1) + "," + rc.center[2]) !== "Invisible Solid") throw new Error("room wall missing: " + g.mode);
     for (const pid of g.pids) if (G("Hub.info('" + pid + "').where") !== g.mode) throw new Error(pid + " not in room " + g.mode);
     if (g.stage) ctx.onPlayerChat(g.pids[0], "!stage " + g.stage);
+    if (g.mode === "battle") ctx.onPlayerChat(g.pids[0], "!cpu " + (g.cpu === undefined ? 0 : g.cpu));
     // スタートパッドに乗る（先頭はパッド、残りは !join、最後に !start）
     const c = G("CFG.ROOMS['" + g.mode + "'].center");
     ctx.onBlockStandStart(g.pids[0], c[0], c[1], c[2] + 3, "Block of Gold");
@@ -273,6 +275,12 @@ function scenario(code, cfg) {
         }
       }
       if (g.mode === "battle" && cfg.items) feedItem(g);
+      // CPU の打数（全ホールの合計の最大値を記録）
+      if (g.mode === "battle" && ticks % 20 === 0) {
+        const n = SG("battle", "s.order.filter(p => s.P[p].isCpu).reduce((a, p) => a + s.P[p].scores.reduce((x, y) => x + (y || 0), 0) + s.P[p].strokes, 0)");
+        checks.cpuShots = Math.max(checks.cpuShots || 0, n);
+      }
+      if (process.env.SMOKE_TRACE && g.mode === "battle" && ticks % 200 === 0) console.log("      t" + ticks + " " + SG("battle", "(s.holeIdx+1) + ' ' + s.order.map(p => { const q = s.P[p]; const bp = q.ball && q.ball.pos ? q.ball.pos : [0,0,0]; const pp = A.call('getPosition', p) || [0,0,0]; return q.name + ':' + q.strokes + (q.holed ? 'H' : '') + ' b' + Math.round(bp[0]-s.course.ox) + ',' + Math.round(bp[2]-s.course.oz) + ' p' + Math.round(pp[0]-s.course.ox) + ',' + Math.round(pp[1]) + ',' + Math.round(pp[2]-s.course.oz); }).join(' | ')"));
       for (const pid of g.pids) if (st.players[pid]) botAct(g.mode, pid);
     }
     if (!anyActive) break;
@@ -293,7 +301,7 @@ function scenario(code, cfg) {
   const holes = {};
   for (const k in stats.holes) holes[k] = stats.holes[k].size;
   return {
-    name: cfg.name, ticks, stats, holes, activeLeft, checks,
+    name: cfg.name, ticks, stats, holes, activeLeft, checks, allMessages: st.messages,
     meshesLeft: Object.keys(st.meshes).length - G("MeshMgr.countTag('hub')"), // ホームの常設メッシュ以外が残っていないか
     visuals: { created: st.created, animations: st.animations, vehicles: st.vehicles, rides: st.rides, attachments: st.attachments },
     maxMeshes: st.maxMeshes, errors, setBlocks: st.setBlockCount, impulses: st.impulses, db: st.db,
@@ -324,14 +332,16 @@ function runSmoke(code, opts) {
       items: true, expect: { normal: 5, battle: 5, score: 5 } },
     { name: "battle stage2 desert canyon", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 2 }], expect: { battle: 5 } },
     { name: "battle stage3 frost valley (ice/bumpers)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 3 }], items: true, expect: { battle: 5 } },
-    { name: "battle solo vs CPU stage4 magma", players: 1, groups: [{ mode: "battle", pids: ["p1"], stage: 4 }], expect: { battle: 5 },
-      // CPU は人型の NPC（Person メッシュ）でスイングする
-      check: (r) => r.results.join("\n").indexOf("CPU") >= 0 && (r.visuals.created.Person || 0) > 0 && r.visuals.animations > 0 && r.visuals.attachments > 0 },
+    { name: "battle solo vs 3 CPU (mix) stage4 magma", players: 1, groups: [{ mode: "battle", pids: ["p1"], stage: 4, cpu: "3 mix" }], expect: { battle: 5 },
+      // CPU は人型の NPC（Person メッシュ）でスイングする・3 体がそれぞれ打つ・キャラ名が結果に出る
+      check: (r) => r.results.join("\n").indexOf("🤖") >= 0 && (r.visuals.created.Person || 0) >= 3 && r.visuals.animations > 0 && r.visuals.attachments > 0 &&
+        r.checks.cpuShots >= 15 },
     { name: "battle stage5 sky (void)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 5 }], expect: { battle: 5 } },
     { name: "battle stage6 neon + small load radius", players: 2, loadRadius: 70, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 6 }], items: true, expect: { battle: 5 } },
   ];
   let ok = true;
   for (const sc of scenarios) {
+    if (process.env.SMOKE_ONLY && sc.name.indexOf(process.env.SMOKE_ONLY) < 0) continue; // 1 シナリオだけ回す（デバッグ用）
     let r;
     try { r = scenario(code, sc); }
     catch (e) { console.error("✘ smoke[" + sc.name + "] crashed: " + e.stack); ok = false; continue; }
@@ -344,12 +354,13 @@ function runSmoke(code, opts) {
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
       (r.visuals.animations ? " anim=" + r.visuals.animations : "") + (r.visuals.created.Person ? " npc=" + r.visuals.created.Person : "") +
-      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") +
+      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") + (r.checks.cpuShots ? " cpuShots=" + r.checks.cpuShots : "") +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
       (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
     if (opts.verbose || !pass) {
       for (const e of r.errors.slice(0, 10)) console.log("    error: " + e);
       for (const l of r.results) console.log("    " + l.split("\n").join("\n    "));
+      if (process.env.SMOKE_DUMP) for (const m of r.allMessages) console.log("      [" + m[0] + "] " + m[1].split("\n").join(" / "));
       console.log("    after: " + r.whereAfter.join(" ") + (Object.keys(r.stats.itemsUsed).length ? " itemsUsed=" + JSON.stringify(r.stats.itemsUsed) : ""));
     }
     if (!pass) ok = false;

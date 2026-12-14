@@ -16,8 +16,22 @@ MODES.battle = (() => {
     return st ? st.holes.slice() : [];
   };
 
-  // 1 人で始めたら CPU ライバルを追加
-  R.extraPlayers = (s, pids) => (B.CPU && pids.length === 1 && typeof Cpu !== "undefined" ? [Cpu.create(s)] : []);
+  // CPU ライバルを追加（人数・強さは待機部屋で設定。opts.cpu が無ければ 1 人の時だけ 1 体）
+  R.extraPlayers = (s, pids) => {
+    if (!B.CPU || typeof Cpu === "undefined") return [];
+    let n = typeof s.opts.cpu === "number" ? s.opts.cpu : (pids.length === 1 ? 1 : 0);
+    n = Math.max(0, Math.min(B.CPU_MAX, n, CFG.MAX_PLAYERS - pids.length));
+    const out = [];
+    for (let k = 0; k < n; k++) out.push(Cpu.create(s, k, s.opts.cpuLevel || B.CPU_LEVEL_DEFAULT));
+    return out;
+  };
+  // ホールの制限時間：長いホールほど長く（PAR と距離から）
+  function holeTime(s) {
+    const d = s.holes[s.holeIdx];
+    const t = s.course.teePos(), c = s.course.cupPos();
+    const len = U.hyp2(c[0] - t[0], c[2] - t[2]);
+    return Math.round(Math.max(B.HOLE_TIME_MS, B.HOLE_TIME_BASE_MS + d.par * B.HOLE_TIME_PER_PAR_MS + len * B.HOLE_TIME_PER_BLOCK_MS) / 1000) * 1000;
+  }
 
   const humans = (s) => s.order.filter((p) => s.P[p] && !s.P[p].isCpu);
 
@@ -33,6 +47,8 @@ MODES.battle = (() => {
       for (const b of hs) if (a !== b) A.quiet("setOtherEntitySetting", a, b, "canAttack", true);
     }
     UI.broadcastIn(s.order, "⚔ バトルゴルフ開始！ STAGE " + st.no + "「" + st.name + "」（" + st.theme + "） 参加: " + s.order.map((p) => s.P[p].name).join(", "), "#ff9988");
+    const cpus = s.order.filter((p) => s.P[p].isCpu && Cpu.bots[p]);
+    if (cpus.length) UI.broadcastIn(humans(s), "🤖 CPU " + cpus.length + " 体：" + cpus.map((p) => Cpu.bots[p].ro.name + Cpu.bots[p].lv.stars + "（" + Cpu.bots[p].ro.style + "）").join(" / "), "#c8b4ff");
     UI.broadcastIn(s.order, "打順なし！ 自分のボールまで走って右クリック。紫のスーツケースでアイテム（6〜8 番）。クラブで殴るとスタン＆加速、V でダイブ、T で弾道切替", "#ffccaa");
   };
 
@@ -121,7 +137,7 @@ MODES.battle = (() => {
 
   R.onPlay = (s) => {
     s.data.holeStart = U.nowMs();
-    s.data.deadline = U.nowMs() + B.HOLE_TIME_MS;
+    s.data.deadline = U.nowMs() + holeTime(s);
     s.data.firstIn = 0;
     s.data.lastCount = 0;
     for (const pid of s.order) {
@@ -132,6 +148,8 @@ MODES.battle = (() => {
       UI.big(pid, "GO!!", 1200, "#ff6644");
     }
     Fx.sound(null, CFG.SFX.nice, 1, 1.3, s.course.teePos(), 60);
+    if (typeof Cpu !== "undefined") Cpu.onPlay(s);
+    UI.broadcastIn(humans(s), "⏱ 制限時間 " + Math.round((s.data.deadline - U.nowMs()) / 1000) + " 秒", "#ffccaa");
   };
 
   function playerPos(pid) { return A.quiet("getPosition", pid); }
@@ -170,6 +188,7 @@ MODES.battle = (() => {
   };
 
   R.onShotEnd = (s, pl, kind) => {
+    if (pl.isCpu && typeof Cpu !== "undefined") Cpu.onShotEnd(s, pl, kind);
     if (kind === "penalty-pending") return;
     if (kind === "stop" || kind === "penalty") { ballArrow(s, pl); return; }
     // cup / giveup

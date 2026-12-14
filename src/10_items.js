@@ -1084,5 +1084,7 @@ const BItems = (() => {
     initSession, clearHole, endSession, resetAllFx, onLeave, spawnBoxes, tick, tryUse, useSlot, onSelectSlot, blocked,
     gaugeMul, modifyShot, onShot, onLand, magnet, hudLines, give, discard, draw, count, freeSlot, dive, clubHit, stun,
     protectedFrom, DEF, USE, NSLOT,
+    // CPU が周りを見るための読み取り用（アイテムボックス・地雷・飛んでくる弾）
+    boxes: (s) => st(s).boxes, mines: (s) => st(s).mines, projs: (s) => st(s).proj,
   };
 })();

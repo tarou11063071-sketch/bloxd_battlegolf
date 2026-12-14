@@ -4,7 +4,7 @@
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.4.0",
+  VERSION: "0.5.0",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -23,7 +23,7 @@ const CFG = {
   H_MAX: 18,
   CLEAR_HEIGHT: 28,      // BASE_Y から上をこの高さまで Air で掃除する（前ホールの残骸・木・橋を消す）
   MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
-  MAX_HOLE_L: 230,
+  MAX_HOLE_L: 330,
   // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
   //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
   SCENERY: { ON: true, MARGIN: 22 },
@@ -76,6 +76,7 @@ const CFG = {
     BUMPER_MAX: 26,
     SLOPE_ACCEL: 6.5,     // 斜面を転がる時の加速（傾き 1 = 45°あたり）
     PAD_CD: 0.35,         // ジャンプ台の再発動までの秒数
+    BOOST_LAT_DAMP: 2.5,  // ダッシュパネル：進行方向と直交する速度の減衰（1 秒あたり）
   },
 
   // ---- 地形ギミック（プレイヤー側の効果） ----
@@ -83,6 +84,9 @@ const CFG = {
     PLAYER_PAD_H: 0.9,    // ジャンプ台の速度 → プレイヤーへ与える速度の倍率（横）
     PLAYER_PAD_V: 1.35,   //                                          （縦）
     PLAYER_PAD_CD_MS: 700,
+    BOOST_PLAYER: 9,      // ダッシュパネルに乗ったプレイヤーへの水平インパルス
+    BOOST_CD_MS: 450,
+    WARP_CD_MS: 1500,     // ワープ（人）の再発動までの時間
     ICE_FRICTION: 0.12,   // 氷床の上の groundFrictionScale（1 = 通常）
     BUMPER_KNOCK: 11,     // バンパー・回転バーに触れたプレイヤーへのノックバック
     BUMPER_CD_MS: 650,
@@ -110,6 +114,8 @@ const CFG = {
     8: { key: "ice",     name: "氷床",       e: 0.28, keep: 0.97, roll: 0.45, lin: 0.04, lie: { power: 0.95, disp: 1.25, wedgePower: 0.95 } },
     9: { key: "jump",    name: "ジャンプ台", e: 0.3,  keep: 0.9,  roll: 4,    lin: 0.3, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
     10: { key: "lava",   name: "溶岩",       e: 0,    keep: 0,    roll: 99,   lin: 9,   lie: { power: 1, disp: 1, wedgePower: 1 } },
+    11: { key: "boost",  name: "ダッシュパネル", e: 0.3, keep: 0.9, roll: 3,    lin: 0.2, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
+    12: { key: "warp",   name: "ワープ",     e: 0.3,  keep: 0.9,  roll: 4,    lin: 0.3, lie: { power: 1.0, disp: 1.0, wedgePower: 1.0 } },
   },
 
   // ---- クラブ ---------------------------------------------------------
@@ -162,8 +168,11 @@ const CFG = {
   // ---- バトルゴルフ ----
   BATTLE: {
     REACH: 2.5,                 // 自分のボールからこの距離以内なら打てる（走って近づく）
-    HOLE_TIME_MS: 170000,       // 1 ホールの制限時間
-    OVERTIME_MS: 25000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り
+    HOLE_TIME_MS: 170000,       // 1 ホールの制限時間（最低）。長いホールは下の式で延びる
+    HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
+    HOLE_TIME_PER_PAR_MS: 25000,
+    HOLE_TIME_PER_BLOCK_MS: 300,
+    OVERTIME_MS: 45000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り（ホールが長いので 45 秒）
     POINTS: [10, 8, 6, 5, 4, 3, 2, 1], // ゴール順位ポイント
     STROKE_BONUS_BASE: 3,       // 打数ボーナス = max(0, PAR + この値 - 打数)
     KO_POINT: 2,                // 相手をスタンさせた 1 回あたり
@@ -182,12 +191,53 @@ const CFG = {
     DIVE_IFRAME_MS: 650,        // ダイブ中は飛び道具を避けられる
     DIVE_SPEED: 15, DIVE_UP: 3.5,
     VOID_Y: -7,                 // BASE_Y からこれより下に落ちたプレイヤーはチェックポイントへ
-    CPU: true,                  // 1 人で始めたら CPU ライバルを追加
-    CPU_NAME: "🤖 CPU",
-    CPU_SPEED: 5.2,             // CPU の走る速さ（ブロック/秒）
-    CPU_THINK_MS: 1300,
-    CPU_AIM_ERR_DEG: 2.2,
-    CPU_POWER_ERR: 0.05,
+    CPU: true,                  // CPU ライバルを使う
+    CPU_DEFAULT: 1,             // 待機部屋の CPU 人数の初期値（!cpu N / CPU パッドで 0〜CPU_MAX。合計 MAX_PLAYERS 人まで）
+    CPU_MAX: 7,
+    CPU_LEVEL_DEFAULT: "normal",
+    CPU_LEVEL_ORDER: ["easy", "normal", "hard", "mix"],
+    CPU_SPEED: 5.2,             // CPU の走る速さ（ブロック/秒）。強さ・性格の speed を掛ける
+    CPU_THINK_MS: 1300,         // ショットを考える時間（最低）。強さの think を掛ける
+    CPU_EVAL_PER_TICK: 110,     // 全 CPU 合計で 1 tick に評価するショット候補数（重さの上限）
+    CPU_GRAVITY: 26,            // CPU の体の重力（ジャンプ台・ノックバック）
+    CPU_JUMP_V: 8.6,            // 1 段の段差を跳び上がる初速
+    CPU_CHAT: true,             // CPU のひとこと（チャット）
+    CPU_CHAT_GAP_MS: 3500,      // 全 CPU 共通のひとことの最短間隔
+    // 強さ：aim 方向のブレ(度) / power パワーのブレ / disp 曲がり（フック・スライス）の大きさ / mishit ミスショット率 / speed 走る速さ / think 考える時間 /
+    //       react 反応の遅さ / item アイテムを使う積極性 / punch 殴る積極性 / dodge 飛び道具をダイブで避ける率 / mine 地雷を解除する率
+    CPU_LEVELS: {
+      easy:   { name: "よわい", stars: "★",   aim: 5.0, power: 0.11,  disp: 0.75, mishit: 0.12,  speed: 0.82, think: 1.5,  react: 1.7, item: 0.45, punch: 0.25, dodge: 0.1,  mine: 0.1 },
+      normal: { name: "ふつう", stars: "★★",  aim: 2.3, power: 0.055, disp: 0.4,  mishit: 0.05,  speed: 1.0,  think: 1.0,  react: 1.0, item: 0.75, punch: 0.5,  dodge: 0.35, mine: 0.5 },
+      hard:   { name: "つよい", stars: "★★★", aim: 0.9, power: 0.022, disp: 0.15, mishit: 0.015, speed: 1.12, think: 0.75, react: 0.6, item: 1.0,  punch: 0.75, dodge: 0.7,  mine: 0.9 },
+    },
+    // CPU のキャラクター（順番に参戦）。skin = NPC スキン（head テクスチャ）/ 性格の倍率 / ひとこと
+    //   aim・power はブレの倍率（小さいほど正確）、box はアイテムを拾いに寄り道する距離
+    CPU_ROSTER: [
+      { name: "ボギー教授", skin: "wizard", style: "精密", speed: 0.92, aim: 0.7, power: 0.8, item: 0.8, punch: 0.4, box: 5,
+        lines: { start: ["ふぉっふぉ、物理の授業を始めようかの", "風を読むのじゃ"], nice: ["計算どおりじゃ", "美しい放物線じゃろ？"], bad: ["むぅ…風の計算を誤ったか", "これも研究じゃ"],
+          cup: ["証明終了じゃ！", "QED！"], hit: ["老体になにをする！"], attack: ["失礼するぞ", "実験台になってもらおう"], item: ["これは便利な発明品じゃ"] } },
+      { name: "ダッシュ健太", skin: "trader_blue", style: "俊足", speed: 1.22, aim: 1.25, power: 1.2, item: 1, punch: 0.6, box: 9,
+        lines: { start: ["よーいドン！ 走りなら負けない！", "全力ダッシュでいくぜ！"], nice: ["よっしゃ！", "いい感じ！"], bad: ["うわっ、焦りすぎた！", "やべっ"],
+          cup: ["一番乗りー！", "スピードが命！"], hit: ["いってぇ！", "ちょっ、待って！"], attack: ["お先にっ！", "どいてどいてー！"], item: ["これで加速だ！"] } },
+      { name: "狩人ロレンツォ", skin: "monster_hunter_lorenzo", style: "乱暴", speed: 1.05, aim: 1.1, power: 1, item: 1.3, punch: 1.6, box: 8,
+        lines: { start: ["獲物はどこだ…", "全員まとめて狩ってやる"], nice: ["ふん、当然だ"], bad: ["チッ…"],
+          cup: ["狩り完了だ", "次の獲物は誰だ？"], hit: ["やるじゃねえか…覚えてろ", "ぐっ…！"], attack: ["逃がさねえぞ！", "そこだっ！"], item: ["くらえ！", "ロックオン！"] } },
+      { name: "農家のミノル", skin: "farmer", style: "堅実", speed: 0.95, aim: 0.85, power: 0.85, item: 0.6, punch: 0.3, box: 4,
+        lines: { start: ["のんびりいくべ〜", "今日はいい天気だなや"], nice: ["おお、よう飛んだ！", "いい土だべ"], bad: ["あれま〜", "畑に落ちたべか？"],
+          cup: ["ぽとっと入ったべ", "収穫だべ！"], hit: ["痛てて…なにすんだべ", "おっとっと"], attack: ["ちょいと失礼"], item: ["これ使ってみるべ"] } },
+      { name: "シェフ・ピエール", skin: "chef", style: "強気", speed: 1.0, aim: 1.15, power: 1.1, item: 1, punch: 0.8, box: 7,
+        lines: { start: ["今日のメインディッシュはバーディーです", "ボナペティ！"], nice: ["トレビアン！", "最高の焼き加減！"], bad: ["マンマミーア…", "焦がしてしまった"],
+          cup: ["一皿完成！", "セ・ボン！"], hit: ["厨房で暴れないで！"], attack: ["スパイスを効かせますよ"], item: ["特製レシピです！"] } },
+      { name: "画伯スペンサー", skin: "painter_spencer", style: "トリッキー", speed: 1.0, aim: 1.05, power: 1, item: 1.6, punch: 0.7, box: 12,
+        lines: { start: ["キャンバスはこのコースさ", "芸術的なゴルフを見せよう"], nice: ["傑作だ！", "いい色が出た！"], bad: ["抽象画になっちゃった", "これも味だね"],
+          cup: ["サインを入れておこう", "完成！"], hit: ["絵の具がこぼれた！"], attack: ["ひと筆いれちゃう"], item: ["アートは爆発だ！", "仕掛けを描いたよ"] } },
+      { name: "将軍", skin: "general", style: "狙撃", speed: 1.0, aim: 0.6, power: 0.75, item: 1.2, punch: 0.9, box: 6,
+        lines: { start: ["全軍、前進！", "作戦開始だ"], nice: ["命中！", "見事な着弾だ"], bad: ["撤退だ…", "作戦失敗か"],
+          cup: ["任務完了！", "勝利は我が軍に！"], hit: ["奇襲だと!?", "ぬう…！"], attack: ["突撃ー！", "前線を押し上げろ！"], item: ["砲撃用意！", "撃てーっ！"] } },
+      { name: "商人マルコ", skin: "trader", style: "集め屋", speed: 1.05, aim: 1.0, power: 1, item: 1.1, punch: 0.5, box: 15,
+        lines: { start: ["今日もいい商売になりそうだ", "アイテムはみんないただくよ"], nice: ["儲かった！", "いい取引だ"], bad: ["大損だ…", "こりゃ赤字だな"],
+          cup: ["毎度ありっ！", "決済完了！"], hit: ["商品に傷がつく！"], attack: ["お代は結構！"], item: ["新商品のお試しだ！", "特売品だよ！"] } },
+    ],
   },
 
   // ---- 全 17 種アイテム（バトルゴルフ） ----
@@ -348,6 +398,10 @@ const CFG = {
     // ---- 地形ギミック ----
     ice:     ["Ice", "Ice Bricks", "Light Blue Concrete"],
     jump:    ["Orange Concrete", "Yellow Concrete"],
+    boost:   ["Yellow Neon", "Yellow Concrete"],       // ダッシュパネル（矢印模様の明るい方）
+    boost2:  ["Orange Neon", "Orange Concrete"],       //                （暗い方）
+    warp:    ["Purple Neon", "Purple Concrete"],       // ワープホールの中心
+    warpEdge:["Magenta Neon", "Magenta Concrete"],     //              縁
     bumper:  ["Pink Concrete", "Magenta Concrete"],
     lava:    ["Lava", "Water"],
     deck:    ["Smooth Stone", "Stone Bricks"],     // 橋・トンネルの天井・上層の本体
@@ -400,5 +454,7 @@ const CFG = {
     pad: "jump",
     bumper: "hit",
     cp: "levelUp",
+    boost: "jump",
+    warp: "levelUp",
   },
 };

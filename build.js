@@ -72,7 +72,7 @@ if (missing.length) { console.error("✘ callbacks not defined: " + missing.join
 console.log("✔ callbacks defined: " + required.join(", "));
 
 // ---- 3) 設計図チェック（全ホールがコンパイルできるか：通常 5 + バトル 6 ステージ × 5 ホール） ----
-//   バトル：アイテムボックス 3〜6 個・チェックポイントあり・動くバンパーのメッシュ数、
+//   バトル：アイテムボックス 3〜8 個・ティーからカップまで歩いて行けるか・チェックポイントあり・動くバンパーのメッシュ数、
 //           さらに CPU のショット計画 AI（CpuPlanner）で実際に 1 ホール回ってみて「クリアできる」ことを確認する
 const check = vm.runInContext(`(() => {
   const r = [];
@@ -91,15 +91,27 @@ const check = vm.runInContext(`(() => {
     for (const d of st.holes) {
       const o = one(d, CFG.ARENAS.battle);
       const g = o.g;
-      if (g.items.length < 3 || g.items.length > 6) errors.push(d.id + ": item boxes " + g.items.length + " (3-6)");
+      if (g.items.length < 3 || g.items.length > 8) errors.push(d.id + ": item boxes " + g.items.length + " (3-8)");
       if (!g.cps.length) errors.push(d.id + ": no checkpoints");
       if (!d.route) errors.push(d.id + ": route (safe / risky) missing");
       const cubes = o.c.updateMovers(0).length;
       if (cubes > 40) errors.push(d.id + ": too many mover cubes " + cubes);
       const sol = CpuPlanner.solve(o.c, d.par + 6);
       if (!sol.holed) errors.push(d.id + ": CPU could not hole out [" + sol.log.join(" ") + "]");
+      // 人（と CPU）がティーからカップまで歩いて行けるか（橋・坂・ジャンプ台・ワープを使って）
+      const gr = CpuWalk.graph(o.c), cp = o.c.cupPos(), tp = o.c.teePos();
+      const wf = CpuWalk.field(o.c, CpuWalk.nodeAt(o.c, gr, cp[0], cp[2], cp[1] + 0.2), -1);
+      const walk = wf.dist[CpuWalk.nodeAt(o.c, gr, tp[0], tp[2], tp[1] + 0.2)];
+      if (!(walk < 1e9)) errors.push(d.id + ": no walking route from tee to cup");
+      for (const c of g.cps) {
+        const q = o.c.cellTopCenter(c[0], c[1]);
+        if (!(wf.dist[CpuWalk.nodeAt(o.c, gr, q[0], q[2], q[1] + 0.2)] < 1e9)) errors.push(d.id + ": checkpoint " + c + " cannot reach the cup on foot");
+      }
       const gim = [];
-      if (g.pads.length) gim.push("jump" + g.pads.length);
+      const np = (f) => g.pads.filter(f).length;
+      if (np((p) => p.v)) gim.push("jump" + np((p) => p.v));
+      if (np((p) => p.boost)) gim.push("boost" + np((p) => p.boost));
+      if (g.warps.length) gim.push("warp" + g.warps.length);
       if (g.s.some((v) => v === SURF.ICE)) gim.push("ice");
       if (g.obstKind.some((v) => v === OBST.BUMPER)) gim.push("bumper");
       if (g.deckH.some((v) => v !== NO_DECK)) gim.push("deck");
@@ -110,7 +122,7 @@ const check = vm.runInContext(`(() => {
       let hmin = 99, hmax = -99;
       for (let i = 0; i < g.N; i++) if (g.s[i] !== SURF.VOID) { hmin = Math.min(hmin, g.h[i]); hmax = Math.max(hmax, g.h[i]); }
       if (hmax - hmin >= 5) gim.push("h" + hmin + ".." + hmax);
-      hs.push(o.line + " box" + g.items.length + " cp" + g.cps.length + " [" + gim.join(",") + "] CPU " + sol.strokes + "打 「" + d.name + "」");
+      hs.push(o.line + " walk" + Math.round(walk) + " box" + g.items.length + " cp" + g.cps.length + " [" + gim.join(",") + "] CPU " + sol.strokes + "打 「" + d.name + "」");
     }
     stages.push({ head: "STAGE" + st.no + " " + st.name + " (" + st.holes.length + "/" + st.planned + ")", hs });
   }
