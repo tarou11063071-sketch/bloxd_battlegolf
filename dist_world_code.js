@@ -1,5 +1,5 @@
 // =====================================================================
-// Bloxd Golf  World Code  (version 0.3.0)
+// Bloxd Golf  World Code  (version 0.4.0)
 // 自動生成ファイル：直接編集せず src/ を編集して `node build.js` を実行してください。
 // 使い方：Bloxd.io のワールドで F8 → World Code にこのファイルの中身を全部貼り付けて保存。
 // files: 00_util.js, 01_config.js, 02_course_gen.js, 03_courses_normal.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 07_mode_normal.js, 08_mode_score.js, 09_mode_battle.js, 10_items.js, 10b_cpu.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
@@ -191,7 +191,7 @@ const Db = (() => {
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.3.0",
+  VERSION: "0.4.0",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -211,6 +211,9 @@ const CFG = {
   CLEAR_HEIGHT: 28,      // BASE_Y から上をこの高さまで Air で掃除する（前ホールの残骸・木・橋を消す）
   MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
   MAX_HOLE_L: 230,
+  // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
+  //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
+  SCENERY: { ON: true, MARGIN: 22 },
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
@@ -412,6 +415,9 @@ const CFG = {
     JAM_MS: 2200, AIRHORN_R: 9, AIRHORN_OVERSHOOT: 1.32,
     MINE_ARM_MS: 1000, MINE_R: 1.3, MINE_TTL_MS: 90000, MINE_MAX: 3, MINE_DISARM_R: 2.2,
     CART_MS: 8000, CART_SPEED: 2.7,
+    // カートの見た目：本物の乗り物（attemptSpawnVehicle）を出して乗せる。出せなければ Box で組んだゴルフカートが追従
+    CART_VEHICLES: ["Lime Kart", "Green Kart", "White Kart", "Yellow Kart"],
+    CART_SPEED_VEHICLE: 1.6, // 乗り物に乗っている時の速度倍率（乗り物自体が速いので控えめ）
     BOOTS_H: 17, BOOTS_V: 15,
     COFFEE_MS: 10000, COFFEE_SPEED: 1.65, COFFEE_GAUGE: 0.65,
     LASER_WARN_MS: 1300, LASER_R: 3.5, LASER_RANGE: 140, PISTOL_RANGE: 60,
@@ -428,26 +434,38 @@ const CFG = {
       blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
         leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Sand", "Red Sand"], wall: ["Sandstone Bricks", "Sandstone"],
-        deck: ["Sandstone Bricks", "Smooth Sandstone"], bridge: ["Palm Wood Planks", "Maple Wood Planks"] } },
+        deck: ["Sandstone Bricks", "Smooth Sandstone"], bridge: ["Palm Wood Planks", "Maple Wood Planks"],
+        scGround: ["Sand", "Red Sand"], scSoil: ["Sandstone", "Sand"], scRock: ["Red Sandstone", "Sandstone"], scRock2: ["Sandstone", "Smooth Sandstone"],
+        scSnow: ["Smooth Sandstone", "Sandstone"], scTrunk: ["Cactus", "Green Concrete"], scLeaves: ["Cactus", "Green Concrete"], scFlower: ["Dead Bush", "Sand"],
+        scFlower2: ["Dead Bush", "Sand"], scAccent: ["Red Sand", "Sand"], scTrunk2: ["Palm Log", "Maple Log"], scLeaves2: ["Fruity Palm Leaves", "Maple Leaves"] } },
     ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
       blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
         ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
         bunker: ["Sand", "Light Blue Wool"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"],
-        wall: ["Ice Bricks", "Packed Snow"], deck: ["Ice Bricks", "Packed Snow"], bumper: ["Light Blue Concrete", "Cyan Concrete"] } },
+        wall: ["Ice Bricks", "Packed Snow"], deck: ["Ice Bricks", "Packed Snow"], bumper: ["Light Blue Concrete", "Cyan Concrete"],
+        scGround: ["Snow", "White Wool"], scSoil: ["Packed Snow", "White Wool", "Dirt"], scRock: ["Snowy Messy Stone", "Stone"], scRock2: ["Stone", "Andesite"],
+        scSnow: ["Snow", "White Wool"], scTrunk: ["Pine Log", "Maple Log"], scLeaves: ["Pine Leaves", "Pine Cone Leaves", "Green Wool"], scFlower: ["Snow", "White Wool"],
+        scFlower2: ["Snow", "White Wool"], scAccent: ["Ice", "Ice Bricks", "Light Blue Concrete"], scTrunk2: ["Pine Log", "Maple Log"], scLeaves2: ["Pine Cone Leaves", "Pine Leaves"] } },
     lava: { name: "溶岩", hazardName: "溶岩",
       blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
         trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Dark Red Brick", "Obsidian", "Stone Bricks"],
-        deck: ["Dark Red Brick", "Stone Bricks"], bridge: ["Cedar Wood Planks", "Maple Wood Planks"] } },
+        deck: ["Dark Red Brick", "Stone Bricks"], bridge: ["Cedar Wood Planks", "Maple Wood Planks"],
+        scGround: ["Black Concrete", "Stone"], scSoil: ["Stone", "Dirt"], scRock: ["Black Concrete", "Stone"], scRock2: ["Dark Red Brick", "Stone"],
+        scSnow: ["Magma", "Red Concrete"], scTrunk: ["Obsidian", "Black Concrete"], scLeaves: ["Magma", "Red Concrete"], scFlower: ["Gravel", "Stone"],
+        scFlower2: ["Magma", "Red Concrete"], scAccent: ["Magma", "Red Concrete"], scTrunk2: ["Obsidian", "Black Concrete"], scLeaves2: ["Magma", "Red Concrete"] } },
     sky: { name: "空中島",
       blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"],
-        deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"] } },
+        deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"],
+        scSoil: ["Dirt"], scRock: ["Stone", "Dirt"] } },
     neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
       blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
         ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
         bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
         trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"],
-        deck: ["Gray Concrete", "Black Concrete"], bumper: ["Yellow Concrete", "Pink Concrete"] } },
+        deck: ["Gray Concrete", "Black Concrete"], bumper: ["Yellow Concrete", "Pink Concrete"],
+        scGround: ["Black Concrete", "Gray Concrete"], scSoil: ["Black Concrete", "Stone"], scRock: ["Black Concrete", "Stone"], scRock2: ["Gray Concrete", "Stone"],
+        scAccent: ["Gray Concrete", "Stone"], scLeaves: ["Pink Concrete", "Magenta Concrete"], scTrunk: ["Purple Concrete", "Magenta Concrete"] } },
   },
 
   // ---- 進行 ---------------------------------------------------------
@@ -522,6 +540,32 @@ const CFG = {
     deck:    ["Smooth Stone", "Stone Bricks"],     // 橋・トンネルの天井・上層の本体
     bridge:  ["Maple Wood Planks", "Pine Wood Planks", "Smooth Stone"], // s:"bridge" の床
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
+    // ---- アイテムの見た目（BloxdBlock メッシュ / Box の texture） ----
+    mineBlk:  ["Moonstone Explosive", "Bouncy Bomb Block", "Block of Coal", "Black Concrete"],
+    iceBomb:  ["Crystal Block", "Ice", "Light Blue Concrete"],
+    puffBlk:  ["White Wool", "Light Gray Concrete", "Snow"],
+    metalBlk: ["Block of Iron", "Light Gray Concrete", "Stone"],
+    // ---- コースの周りの景色（既定＝草原。テーマごとに THEMES[*].blocks で上書き） ----
+    scGround: ["Grass Block", "Green Wool"],
+    scSoil:   ["Dirt"],
+    scRock:   ["Stone", "Andesite", "Dirt"],
+    scRock2:  ["Andesite", "Granite", "Stone"],
+    scSnow:   ["Snow", "White Wool"],
+    scTrunk:  ["Maple Log", "Pine Log", "Dirt"],
+    scLeaves: ["Maple Leaves", "Pine Leaves", "Green Wool"],
+    scLeaves2:["Cherry Leaves", "Fruity Cherry Leaves", "Pink Wool", "Maple Leaves"],
+    scTrunk2: ["Cherry Log", "Maple Log"],
+    scFlower: ["Red Tulip", "Daisy", "Tall Grass"],
+    scFlower2:["Daisy", "Tall Grass"],
+    scAccent: ["Stone", "Andesite"],
+    scCloud:  ["White Wool", "White Concrete"],
+    scRoad:   ["Gray Concrete", "Stone"],
+    scLine:   ["Yellow Concrete", "White Concrete"],
+    scGlass:  ["Black Glass", "Gray Glass", "Glass"],
+    scNeonA:  ["Cyan Neon", "Cyan Concrete"],
+    scNeonB:  ["Magenta Neon", "Magenta Concrete"],
+    scNeonC:  ["Yellow Neon", "Yellow Concrete"],
+    scNeonD:  ["Lime Neon", "Lime Concrete"],
   },
 
   // ---- 効果音（失敗しても無視。名前は前方一致で再生される） ----
@@ -1044,7 +1088,259 @@ function Course(grid, arena) {
 const BuilderStatic = {
   floorY() { return CFG.BASE_Y + CFG.H_MIN - CFG.FLOOR_DEPTH; },
   clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; },
+  margin() { return CFG.SCENERY && CFG.SCENERY.ON ? CFG.SCENERY.MARGIN : 0; },
+  // アリーナでブロックを置きうる範囲（ローカル x,z の [lo, hi]）。保護・残骸掃除・テストで使う
+  extent() { const m = BuilderStatic.margin(); return { x0: -m, z0: -m, x1: CFG.MAX_HOLE_W + m - 1, z1: CFG.MAX_HOLE_L + m - 1 }; },
 };
+
+// =====================================================================
+// Scenery：コースの周りの景色（テーマ別）。純関数（api を呼ばない）。
+//   column(ctx, wx, wz) → そのワールド列に置くブロックの区間 [[y1, y2, key], …]（下から順・重なりなし）
+//   key は CFG.BLOCKS / THEMES[*].blocks のキー（"scGround" など）。builder が実名に解決する。
+//   ctx = { theme, dist(wx,wz) → コースの外側への距離（列数・チェビシェフ）, fy, cy }
+//   ワールド座標基準のノイズなので、同じテーマなら同じ場所に同じ景色ができる（差分生成が効く）。
+//   コースのすぐ外（dist <= 2）は低い平地にして、コースの縁が見やすく・歩いて落ちても戻りやすくする。
+// =====================================================================
+const Scenery = (() => {
+  function hash(x, z, seed) {
+    let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(seed | 0, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const sm = (t) => t * t * (3 - 2 * t);
+  function vnoise(x, z, seed) {
+    const ix = Math.floor(x), iz = Math.floor(z), fx = sm(x - ix), fz = sm(z - iz);
+    const a = hash(ix, iz, seed), b = hash(ix + 1, iz, seed), c = hash(ix, iz + 1, seed), d = hash(ix + 1, iz + 1, seed);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz;
+  }
+  function fbm(x, z, seed) { return vnoise(x, z, seed) * 0.6 + vnoise(x * 2.03, z * 2.03, seed + 7) * 0.28 + vnoise(x * 4.1, z * 4.1, seed + 13) * 0.12; }
+  const ramp = (d, a, b) => U.clamp((d - a) / (b - a), 0, 1);
+
+  // ---- 地形の高さ（BASE_Y からの相対。null = 地面なし） ----
+  function height(theme, wx, wz, d) {
+    const r = ramp(d, 2, 16);
+    const n1 = fbm(wx / 30, wz / 30, 11), n2 = fbm(wx / 9, wz / 9, 23);
+    switch (theme) {
+      case "sky": return null;
+      case "neon": return -1;
+      case "desert": {
+        // メサ（台地）：ノイズが高い所を 3 段刻みの段々にする
+        const m = fbm(wx / 24, wz / 24, 31);
+        let h = -1 + Math.round(n2 * 2 * r);
+        if (m > 0.52) h = Math.max(h, Math.floor((3 + (m - 0.52) * 55) * r / 3) * 3);
+        return Math.min(h, 22);
+      }
+      case "ice": return Math.min(24, -1 + Math.round(r * (3 + n1 * 22 + n2 * 4)));
+      case "lava": return Math.min(20, -2 + Math.round(r * (n1 * 14 + n2 * 7)));
+      default: return Math.min(20, -1 + Math.round(r * (2 + n1 * 15 + n2 * 3)));
+    }
+  }
+  function surfaceKey(theme, h, wx, wz) {
+    const n = hash(wx, wz, 77);
+    switch (theme) {
+      case "ice": return h >= 12 ? (n < 0.3 ? "scRock" : "scSnow") : "scGround";
+      case "lava": return fbm(wx / 7, wz / 7, 5) > 0.66 ? "scAccent" : (h >= 8 ? "scRock2" : "scGround");
+      case "desert": return h >= 3 ? "scSnow" : (n < 0.15 ? "scAccent" : "scGround");
+      case "neon": return "scGround";
+      default: return h >= 15 ? "scSnow" : h >= 10 ? (n < 0.5 ? "scRock" : "scRock2") : "scGround";
+    }
+  }
+  // 地中：地表の下 3 段は土、それより下は岩（メサは 2 段ごとの縞模様）
+  function underKey(theme, y, top) {
+    if (theme === "desert" && top - y > 1) return Math.floor(y / 2) % 2 ? "scRock" : "scRock2";
+    return top - y <= 3 ? "scSoil" : "scRock";
+  }
+
+  // ---- 物（木・サボテン・岩・塔・雲・浮島・ビル）：セル（格子）ごとに最大 1 個。周りの列から参照される ----
+  const CELL = { meadow: 7, desert: 8, ice: 7, lava: 8, sky: 11, neon: 16 };
+  function objectAt(ctx, cx, cz) {
+    const th = ctx.theme, C = CELL[th] || 7;
+    const h0 = hash(cx, cz, 101);
+    const x = cx * C + 1 + Math.floor(hash(cx, cz, 102) * (C - 2));
+    const z = cz * C + 1 + Math.floor(hash(cx, cz, 103) * (C - 2));
+    const d = ctx.dist(x, z);
+    const t = hash(cx, cz, 104);
+    if (th === "neon") {
+      // ビル：セルの中央に正方形。近くは低く、遠くほど高い
+      if (d < 4) return null;
+      const half = 2 + Math.floor(t * 3);
+      const bx = cx * C + 8, bz = cz * C + 8;
+      if (ctx.dist(bx, bz) < half + 3) return null;
+      const H = Math.round(6 + ramp(ctx.dist(bx, bz), 4, 20) * (8 + hash(cx, cz, 105) * 14));
+      return { kind: "tower", x: bx, z: bz, half, H, neon: ["scNeonA", "scNeonB", "scNeonC", "scNeonD"][Math.floor(hash(cx, cz, 106) * 4)] };
+    }
+    if (th === "sky") {
+      if (d < 4 || h0 > 0.75) return null;
+      const y = Math.round(-6 + hash(cx, cz, 107) * 26);
+      if (t < 0.3) return { kind: "islet", x, z, r: 2 + Math.floor(hash(cx, cz, 108) * 2), y: Math.min(y, 12) };
+      return { kind: "cloud", x, z, rx: 3 + Math.floor(hash(cx, cz, 109) * 4), rz: 2 + Math.floor(hash(cx, cz, 110) * 3), y };
+    }
+    if (d < 4 || h0 > 0.62) return null;
+    const gh = height(th, x, z, d);
+    if (gh === null) return null;
+    if (th === "desert") {
+      if (gh >= 3) return null;
+      if (t < 0.7) return { kind: "cactus", x, z, gh, H: 2 + Math.floor(hash(cx, cz, 111) * 3) };
+      return { kind: "palm", x, z, gh, H: 5 + Math.floor(hash(cx, cz, 112) * 2) };
+    }
+    if (th === "ice") {
+      if (gh >= 14) return null;
+      if (t < 0.25) return { kind: "spike", x, z, gh, H: 4 + Math.floor(hash(cx, cz, 113) * 6) };
+      return { kind: "pine", x, z, gh, H: 6 + Math.floor(hash(cx, cz, 114) * 3) };
+    }
+    if (th === "lava") {
+      if (t < 0.55) return { kind: "spire", x, z, gh, H: 5 + Math.floor(hash(cx, cz, 115) * 10) };
+      return { kind: "boulder", x, z, gh, r: 1 + Math.floor(hash(cx, cz, 116) * 2) };
+    }
+    // 草原：広葉樹・桜・岩
+    if (gh >= 10) return t < 0.4 ? { kind: "boulder", x, z, gh, r: 1 } : null;
+    if (t < 0.15) return { kind: "boulder", x, z, gh, r: 1 + Math.floor(hash(cx, cz, 117) * 2) };
+    return { kind: t < 0.35 ? "cherry" : "tree", x, z, gh, H: 4 + Math.floor(hash(cx, cz, 118) * 2) };
+  }
+
+  // 物がこの列に置くブロックを塗る（paint(y, key)）
+  function paintObject(o, wx, wz, paint) {
+    const B = CFG.BASE_Y;
+    const dx = wx - o.x, dz = wz - o.z, ad = Math.max(Math.abs(dx), Math.abs(dz)), e2 = dx * dx + dz * dz;
+    switch (o.kind) {
+      case "tree": case "cherry": {
+        const base = B + o.gh + 1, top = base + o.H;
+        if (dx === 0 && dz === 0) for (let y = base; y < top; y++) paint(y, o.kind === "cherry" ? "scTrunk2" : "scTrunk");
+        const lk = o.kind === "cherry" ? "scLeaves2" : "scLeaves";
+        for (let y = top - 2; y <= top + 1; y++) {
+          const rr = y >= top + 1 ? 1 : 2;
+          if (e2 <= rr * rr + (rr > 1 ? 1 : 0) && !(dx === 0 && dz === 0 && y < top)) paint(y, lk);
+        }
+        return;
+      }
+      case "pine": {
+        const base = B + o.gh + 1, top = base + o.H;
+        if (dx === 0 && dz === 0) for (let y = base; y < top - 1; y++) paint(y, "scTrunk");
+        for (let y = base + 2; y <= top; y++) {
+          const rr = Math.max(0, Math.round((top - y) * 0.45));
+          if (ad <= rr && e2 <= rr * rr + 1 && !(dx === 0 && dz === 0 && y < top - 1)) paint(y, (y - base) % 3 === 0 ? "scSnow" : "scLeaves");
+        }
+        return;
+      }
+      case "cactus": {
+        if (dx === 0 && dz === 0) for (let y = B + o.gh + 1; y <= B + o.gh + o.H; y++) paint(y, "scTrunk");
+        // 腕（高いサボテンだけ）
+        if (o.H >= 4 && Math.abs(dx) === 1 && dz === 0) paint(B + o.gh + 2 + (dx > 0 ? 0 : 1), "scTrunk");
+        return;
+      }
+      case "palm": {
+        const top = B + o.gh + o.H;
+        if (dx === 0 && dz === 0) for (let y = B + o.gh + 1; y <= top; y++) paint(y, "scTrunk2");
+        if ((dx === 0 || dz === 0) && ad <= 2 && ad > 0) paint(top + (ad === 2 ? 0 : 1), "scLeaves2");
+        if (dx === 0 && dz === 0) paint(top + 1, "scLeaves2");
+        return;
+      }
+      case "spike": {
+        const rr = o.H >= 7 ? 1 : 0;
+        if (ad > rr) return;
+        const H = ad === 0 ? o.H : Math.floor(o.H / 2);
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, "scAccent");
+        return;
+      }
+      case "spire": {
+        if (ad > 1) return;
+        const H = ad === 0 ? o.H : (Math.abs(dx) + Math.abs(dz) === 1 ? Math.floor(o.H * 0.45) : 1);
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, y === B + o.gh + o.H ? "scAccent" : "scTrunk");
+        return;
+      }
+      case "boulder": {
+        if (e2 > o.r * o.r + 1) return;
+        const H = e2 <= o.r * o.r - 1 ? o.r + 1 : 1;
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, (wx + y + wz) % 3 ? "scRock" : "scRock2");
+        return;
+      }
+      case "cloud": {
+        const q = (dx * dx) / (o.rx * o.rx) + (dz * dz) / (o.rz * o.rz);
+        if (q > 1) return;
+        const y0 = B + o.y;
+        paint(y0, "scCloud");
+        if (q < 0.55) paint(y0 + 1, "scCloud");
+        if (q < 0.25) paint(y0 - 1, "scCloud");
+        return;
+      }
+      case "islet": {
+        if (e2 > o.r * o.r + 1) return;
+        const y0 = B + o.y;
+        paint(y0, "scGround");
+        const depth = Math.max(1, o.r + 1 - Math.round(Math.sqrt(e2)));
+        for (let k = 1; k <= depth; k++) paint(y0 - k, k === 1 ? "scSoil" : "scRock");
+        if (dx === 0 && dz === 0) { for (let y = y0 + 1; y <= y0 + 3; y++) paint(y, "scTrunk"); }
+        if (e2 <= 2 && !(dx === 0 && dz === 0)) { paint(y0 + 3, "scLeaves"); paint(y0 + 4, "scLeaves"); }
+        if (dx === 0 && dz === 0) { paint(y0 + 4, "scLeaves"); paint(y0 + 5, "scLeaves"); }
+        return;
+      }
+      case "tower": {
+        if (ad > o.half) return;
+        const y0 = B, top = B + o.H;
+        const edge = ad === o.half;
+        for (let y = y0; y <= top; y++) {
+          let k = "scRock";
+          if (edge) {
+            const lvl = y - y0;
+            if (lvl % 4 === 3) k = o.neon;                               // 階ごとのネオンの帯
+            else if ((dx + dz + 64) % 2 === 0 && lvl % 4 !== 0) k = "scGlass"; // 窓
+          }
+          if (y === top) k = ad === 0 ? o.neon : (edge ? o.neon : "scRock2"); // 屋上
+          paint(y, k);
+        }
+        return;
+      }
+    }
+  }
+
+  function column(ctx, wx, wz) {
+    const th = ctx.theme;
+    const fy = ctx.fy, cy = ctx.cy;
+    const N = cy - fy + 1;
+    const col = new Array(N).fill(null);
+    const paint = (y, key) => { if (y >= fy && y <= cy) col[y - fy] = key; };
+    const d = ctx.dist(wx, wz);
+    const h = height(th, wx, wz, d);
+    if (h !== null) {
+      const top = CFG.BASE_Y + h;
+      // 崖の側面に穴が開かないよう、4 近傍の低い地表の 1 段下まで埋める
+      let lo = top - 3;
+      for (const q of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const h2 = height(th, wx + q[0], wz + q[1], ctx.dist(wx + q[0], wz + q[1]));
+        if (h2 !== null && CFG.BASE_Y + h2 - 1 < lo) lo = CFG.BASE_Y + h2 - 1;
+      }
+      for (let y = Math.max(fy, lo); y < top; y++) paint(y, underKey(th, y, top));
+      if (th === "neon") {
+        // 道路（16 マスごと）と中央線
+        const mx = ((wx % 16) + 16) % 16, mz = ((wz % 16) + 16) % 16;
+        const road = mx < 3 || mz < 3;
+        paint(top, road ? ((mx === 1 && mz >= 3 && wz % 4 !== 0) || (mz === 1 && mx >= 3 && wx % 4 !== 0) ? "scLine" : "scRoad") : "scGround");
+      } else paint(top, surfaceKey(th, h, wx, wz));
+      // 草花・枯れ草（地面の上に 1 ブロック）
+      if (th !== "neon" && th !== "lava" && d >= 3) {
+        const f = hash(wx, wz, 55);
+        if (f < (th === "meadow" ? 0.07 : 0.02) && h < 10) paint(top + 1, f < 0.03 ? "scFlower" : "scFlower2");
+      }
+    }
+    const C = CELL[th] || 7;
+    const ccx = Math.floor(wx / C), ccz = Math.floor(wz / C);
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      const o = objectAt(ctx, ccx + ox, ccz + oz);
+      if (o) paintObject(o, wx, wz, paint);
+    }
+    // 区間にまとめる
+    const out = [];
+    for (let k = 0; k < N; k++) {
+      if (col[k] === null) continue;
+      const last = out[out.length - 1];
+      if (last && last[2] === col[k] && last[1] === fy + k - 1) last[1]++;
+      else out.push([fy + k, fy + k, col[k]]);
+    }
+    return out;
+  }
+  return { column, height, hash };
+})();
 
 // アリーナごとに 1 つ作る
 //  高速化：前回このアリーナに「どの列のどの高さまで何を置いたか」を覚えておき、次のホールでは差分だけ書き換える
@@ -1054,8 +1350,11 @@ const BuilderStatic = {
 function makeBuilder(arena) {
   let job = null;
   const MW = CFG.MAX_HOLE_W, ML = CFG.MAX_HOLE_L;
+  const M = BuilderStatic.margin(); // 周りの景色の幅（列）。生成範囲は [-M, W+M) × [-M, L+M)
+  const RW = MW + 2 * M, RL = ML + 2 * M;
   // 列ごとの記録（ワールドに残っている非 Air の範囲）。known=false の列は中身不明（全掃除が必要）
-  const rec = { known: new Uint8Array(MW * ML), lo: new Int16Array(MW * ML), hi: new Int16Array(MW * ML), top: new Int16Array(MW * ML), soil: new Array(MW * ML).fill(null) };
+  //   sig = 景色の列の中身（同じなら書き込みゼロ）
+  const rec = { known: new Uint8Array(RW * RL), lo: new Int16Array(RW * RL), hi: new Int16Array(RW * RL), top: new Int16Array(RW * RL), soil: new Array(RW * RL).fill(null), sig: new Array(RW * RL).fill(null) };
   let lastExtent = [MW, ML]; // 起動直後は最大範囲が不明
 
   function floorY() { return BuilderStatic.floorY(); }
@@ -1081,8 +1380,16 @@ function makeBuilder(arena) {
     const prev = lastExtent || [0, 0];
     const EW = Math.max(grid.W, prev[0]), EL = Math.max(grid.L, prev[1]);
     const T = (k) => Blocks.theme(grid.theme, k);
+    const TW = EW + 2 * M, TL = EL + 2 * M;
+    const W = grid.W, L = grid.L;
     job = {
-      grid, EW, EL, total: EW * EL, next: 0, deferred: [], deferredSince: 0,
+      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0,
+      // 景色：片付け（W=0）の時は作らない
+      scenery: M > 0 && W > 0 ? {
+        theme: grid.theme || "meadow", fy: floorY(), cy: clearTop(),
+        dist: (wx, wz) => { const lx = wx - arena.x, lz = wz - arena.z; return Math.max(-lx, lx - (W - 1), -lz, lz - (L - 1)); },
+      } : null,
+      scBlocks: {},
       loadedChunks: {}, startedAt: U.nowMs(), done: false, forced: false,
       blocks: {
         soil: T("soil"), sandSoil: T("sandSoil"), trunk: T("trunk"), leaves: T("leaves"), wall: T("wall"),
@@ -1117,21 +1424,51 @@ function makeBuilder(arena) {
     return g.s[j] === SURF.VOID ? null : CFG.BASE_Y + g.h[j];
   }
 
-  // 1 列 (x,z) を設置。戻り値 = 設置したブロック数（予算計算用）
+  // 景色の 1 列：前回と同じ中身なら何もしない。違えば、新しい区間を置き、それ以外の前回の範囲を Air に
+  function scBlock(key) {
+    if (!job.scBlocks[key]) job.scBlocks[key] = Blocks.theme(job.scenery.theme, key);
+    return job.scBlocks[key];
+  }
+  function buildScenery(ri, wx, wz, known, pLo, pHi) {
+    const segs = Scenery.column(job.scenery, wx, wz);
+    let sig = "";
+    for (const sg of segs) { sg[2] = scBlock(sg[2]); sig += sg[0] + "," + sg[1] + "," + sg[2] + ";"; } // 実名で比較（テーマが変われば書き直す）
+    if (known && rec.sig[ri] === sig) return 0;
+    let n = 0;
+    if (pHi >= pLo) {
+      let y = pLo;
+      for (const sg of segs) {
+        if (y > pHi) break;
+        if (sg[0] > y) n += rect(wx, y, wz, Math.min(pHi, sg[0] - 1), "Air");
+        y = Math.max(y, sg[1] + 1);
+      }
+      if (y <= pHi) n += rect(wx, y, wz, pHi, "Air");
+    }
+    for (const sg of segs) n += rect(wx, sg[0], wz, sg[1], sg[2]);
+    rec.known[ri] = 1;
+    rec.lo[ri] = segs.length ? segs[0][0] : 0; rec.hi[ri] = segs.length ? segs[segs.length - 1][1] : -1;
+    rec.top[ri] = 0; rec.soil[ri] = null; rec.sig[ri] = sig;
+    return n;
+  }
+
+  // 1 列を設置。ci は生成範囲 [-M, EW+M) × [-M, EL+M) の通し番号。戻り値 = 設置したブロック数（予算計算用）
+  function colXZ(ci) { return [ci % job.TW - M, Math.floor(ci / job.TW) - M]; }
   function buildColumn(ci) {
     const g = job.grid;
-    const x = ci % job.EW, z = Math.floor(ci / job.EW);
+    const xz = colXZ(ci), x = xz[0], z = xz[1];
     const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
-    const ri = x < MW && z < ML ? z * MW + x : -1;
-    const known = ri >= 0 && rec.known[ri] === 1;
+    const ri = (z + M) * RW + (x + M);
+    const known = rec.known[ri] === 1;
     const pLo = known ? rec.lo[ri] : fy, pHi = known ? rec.hi[ri] : cy; // 前回の非 Air 範囲（不明なら全部）
     const pTop = known ? rec.top[ri] : null, pSoil = known ? rec.soil[ri] : null;
-    const out = x >= g.W || z >= g.L;
+    const out = x < 0 || z < 0 || x >= g.W || z >= g.L;
+    // コースの外：景色の範囲なら景色、それより外（前のホールの方が大きかった所）は掃除
+    if (out && job.scenery && x >= -M && z >= -M && x < g.W + M && z < g.L + M) return buildScenery(ri, wx, wz, known, pLo, pHi);
     const i = out ? -1 : z * g.W + x;
     const hasDeck = i >= 0 && g.deckH[i] !== NO_DECK;
     let n = 0;
-    const save = (lo, hi, top, soil) => { if (ri < 0) return; rec.known[ri] = 1; rec.lo[ri] = lo; rec.hi[ri] = hi; rec.top[ri] = top; rec.soil[ri] = soil; };
+    const save = (lo, hi, top, soil) => { rec.known[ri] = 1; rec.lo[ri] = lo; rec.hi[ri] = hi; rec.top[ri] = top; rec.soil[ri] = soil; rec.sig[ri] = null; };
     if (out || g.s[i] === SURF.VOID) {
       // 空っぽの列（範囲外・空中島の隙間・橋だけの奈落）：前回の残骸を消す
       if (pHi >= pLo) n += rect(wx, pLo, wz, pHi, "Air");
@@ -1205,8 +1542,8 @@ function makeBuilder(arena) {
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
-      const x = ci % job.EW, z = Math.floor(ci / job.EW);
-      if (!force && !chunkLoaded(arena.x + x, arena.z + z)) return false;
+      const xz = colXZ(ci);
+      if (!force && !chunkLoaded(arena.x + xz[0], arena.z + xz[1])) return false;
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
@@ -1234,7 +1571,7 @@ function makeBuilder(arena) {
     if (job.deferred.length && job.next >= job.total) {
       let sx = 0, sz = 0;
       const k = Math.min(job.deferred.length, 200);
-      for (let j = 0; j < k; j++) { const ci = job.deferred[j]; sx += ci % job.EW; sz += Math.floor(ci / job.EW); }
+      for (let j = 0; j < k; j++) { const xz = colXZ(job.deferred[j]); sx += xz[0]; sz += xz[1]; }
       res.needViewerAt = [arena.x + sx / k, arena.z + sz / k];
     }
     return res;
@@ -1801,11 +2138,25 @@ const MeshMgr = (() => {
     A.quiet("updateMeshEntity", id, type, opts);
   }
 
+  // 乗り物（カート）：attemptSpawnVehicle で出し、destroy で despawnVehicle する（物理メッシュ上限 100 に注意）
+  function vehicle(tag, types, pos, spawnerId) {
+    if (!A.has("attemptSpawnVehicle")) return null;
+    for (const t of types) {
+      let id = null;
+      try { id = api.attemptSpawnVehicle(t, pos[0], pos[1], pos[2], spawnerId ? { spawnerId } : {}); }
+      catch (e) { id = null; }
+      if (id !== null && id !== undefined) { ents[id] = { tag, type: "Vehicle", vehicle: true }; return id; }
+    }
+    return null;
+  }
+
   function destroy(id) {
     if (id === null || id === undefined) return;
     const known = !!ents[id];
+    const veh = known && ents[id].vehicle;
     delete ents[id];
     if (!known) return;
+    if (veh) { A.quiet("despawnVehicle", id); return; }
     let ok = false;
     if (A.has("deleteEntity")) { try { ok = api.deleteEntity(id); } catch (e) { ok = false; } }
     if (!ok && A.has("deleteMeshEntity")) { try { api.deleteMeshEntity(id); } catch (e) { /* 既に消えている */ } }
@@ -1864,7 +2215,135 @@ const MeshMgr = (() => {
     return n;
   }
 
-  return { create, createTemp, setTtl, exists, sweep, sweepOrphans, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count, countTag };
+  return { create, createTemp, vehicle, setTtl, exists, sweep, sweepOrphans, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count, countTag };
+})();
+
+// ---------------------------------------------------------------------
+// Anim：人型（プレイヤー / Person メッシュ）のアニメーション
+//   animateEntity の AnimationSchema（回転はラジアン、timeFraction 0..1）。ノード名は EntityNamedNode。
+//   クラブは updateEntityNodeMeshAttachment で右腕に Box を付ける。どれも無ければ静かに何もしない。
+// ---------------------------------------------------------------------
+const Anim = (() => {
+  const kf = (t, r) => ({ timeFraction: t, rotation: { lerpMode: "catmull-rom-spline", point: r } });
+  // ゴルフスイング（3 押しショットに合わせて 2 段階）
+  //   パワー開始 → backswing（アドレス → トップまで振り上げて hold-on-last-frame で止める）
+  //   決定       → downswing（トップ → インパクト(0.18) → フォロースルー → フィニッシュ）
+  //   腕は x 軸（前後）と z 軸（左右）で振り、胴体は y 軸でひねる。パターは小さな振り子。
+  const P_ADDR = { R: [-0.35, 0, 0.12], L: [-0.35, 0, -0.12], T: [0.12, 0, 0], H: [0.35, 0, 0] };
+  function topPose(k) {
+    return { R: [-2.55 * k, 0.2, 1.05 * k], L: [-2.4 * k, 0.2, 0.75 * k], T: [0.12, 0.8 * k, 0], H: [0.38, 0.15, 0], LL: [0.1, 0, -0.08 * k], LR: [-0.05, 0, 0.05] };
+  }
+  const PUTT_TOP = { R: [-0.75, 0, 0.12], L: [-0.75, 0, -0.12], T: [0.15, 0.05, 0], H: [0.4, 0, 0], LL: [0, 0, 0], LR: [0, 0, 0] };
+  function backswingSchema(putter) {
+    const top = putter ? PUTT_TOP : topPose(1);
+    return {
+      animationDurationMs: putter ? 450 : 700, loop: "hold-on-last-frame",
+      nodeAnimations: {
+        ArmRightMesh: { timeline: [kf(0, P_ADDR.R), kf(0.35, [-1.0, 0.05, 0.55]), kf(1, top.R)] },
+        ArmLeftMesh: { timeline: [kf(0, P_ADDR.L), kf(0.35, [-0.95, 0.05, 0.3]), kf(1, top.L)] },
+        TorsoNode: { timeline: [kf(0, P_ADDR.T), kf(1, top.T)] },
+        HeadMesh: { timeline: [kf(0, P_ADDR.H), kf(1, top.H)] },
+        LegLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, top.LL)] },
+        LegRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, top.LR)] },
+      },
+    };
+  }
+  const IMPACT_FRAC = 0.18;
+  function downswingSchema(putter, power) {
+    if (putter) {
+      return {
+        animationDurationMs: 700, loop: false,
+        nodeAnimations: {
+          ArmRightMesh: { timeline: [kf(0, PUTT_TOP.R), kf(0.25, P_ADDR.R), kf(0.55, [0.25, 0, 0.12]), kf(1, P_ADDR.R)] },
+          ArmLeftMesh: { timeline: [kf(0, PUTT_TOP.L), kf(0.25, P_ADDR.L), kf(0.55, [0.25, 0, -0.12]), kf(1, P_ADDR.L)] },
+          TorsoNode: { timeline: [kf(0, PUTT_TOP.T), kf(0.55, [0.15, -0.05, 0]), kf(1, P_ADDR.T)] },
+          HeadMesh: { timeline: [kf(0, PUTT_TOP.H), kf(1, P_ADDR.H)] },
+        },
+      };
+    }
+    const top = topPose(1);
+    const f = 0.6 + 0.4 * U.clamp(power === undefined ? 1 : power, 0, 1); // 弱いショットはフォローも小さい
+    return {
+      animationDurationMs: 950, loop: false,
+      nodeAnimations: {
+        ArmRightMesh: { timeline: [kf(0, top.R), kf(IMPACT_FRAC, [-0.25, 0, 0.05]), kf(0.4, [-1.9 * f, -0.2, -0.9 * f]), kf(0.62, [-2.8 * f, -0.3, -1.15 * f]), kf(0.85, [-2.7 * f, -0.3, -1.05 * f]), kf(1, [0, 0, 0])] },
+        ArmLeftMesh: { timeline: [kf(0, top.L), kf(IMPACT_FRAC, [-0.25, 0, -0.05]), kf(0.4, [-1.8 * f, -0.2, -0.7 * f]), kf(0.62, [-2.6 * f, -0.3, -1.0 * f]), kf(0.85, [-2.5 * f, -0.3, -0.95 * f]), kf(1, [0, 0, 0])] },
+        TorsoNode: { timeline: [kf(0, top.T), kf(IMPACT_FRAC, [0.12, -0.05, 0]), kf(0.55, [0.02, -0.95 * f, 0]), kf(0.85, [0, -0.9 * f, 0]), kf(1, [0, 0, 0])] },
+        HeadMesh: { timeline: [kf(0, top.H), kf(IMPACT_FRAC + 0.05, [0.38, 0, 0]), kf(0.55, [0.05, -0.6, 0]), kf(0.85, [0, -0.65, 0]), kf(1, [0, 0, 0])] },
+        LegLeftMesh: { timeline: [kf(0, top.LL), kf(0.55, [-0.05, 0, 0.12]), kf(0.85, [-0.05, 0, 0.12]), kf(1, [0, 0, 0])] },
+        LegRightMesh: { timeline: [kf(0, top.LR), kf(0.55, [0.4, 0, 0.1]), kf(0.85, [0.4, 0, 0.1]), kf(1, [0, 0, 0])] },
+      },
+    };
+  }
+  // 構え（方向指定・パワー中）：クラブを地面に向けて前傾。hold-on-last-frame で止める
+  const ADDRESS = {
+    animationDurationMs: 300, loop: "hold-on-last-frame",
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [-0.35, 0, 0.12])] },
+      ArmLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [-0.35, 0, -0.12])] },
+      TorsoNode: { timeline: [kf(0, [0, 0, 0]), kf(1, [0.12, 0, 0])] },
+      HeadMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [0.35, 0, 0])] },
+    },
+  };
+  // 歩き（CPU 用。Person メッシュは自動で歩かないので手足を振る）
+  const WALK = {
+    animationDurationMs: 620, loop: true,
+    nodeAnimations: {
+      LegLeftMesh: { timeline: [kf(0, [0.6, 0, 0]), kf(0.5, [-0.6, 0, 0]), kf(1, [0.6, 0, 0])] },
+      LegRightMesh: { timeline: [kf(0, [-0.6, 0, 0]), kf(0.5, [0.6, 0, 0]), kf(1, [-0.6, 0, 0])] },
+      ArmLeftMesh: { timeline: [kf(0, [-0.5, 0, 0]), kf(0.5, [0.5, 0, 0]), kf(1, [-0.5, 0, 0])] },
+      ArmRightMesh: { timeline: [kf(0, [0.4, 0, 0]), kf(0.5, [-0.4, 0, 0]), kf(1, [0.4, 0, 0])] },
+    },
+  };
+  // 殴り（クラブを振り下ろす）
+  const SMASH = {
+    animationDurationMs: 380, loop: false,
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.35, [-2.8, 0, 0.3]), kf(0.6, [-0.4, 0, -0.2]), kf(1, [0, 0, 0])] },
+      TorsoNode: { timeline: [kf(0, [0, 0, 0]), kf(0.35, [-0.1, 0.3, 0]), kf(0.6, [0.25, -0.2, 0]), kf(1, [0, 0, 0])] },
+    },
+  };
+  // 喜び（カップイン）：両手を上げて跳ねる
+  const CHEER = {
+    animationDurationMs: 1400, loop: false,
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.2, [-3.0, 0, 0.3]), kf(0.4, [-2.6, 0, 0.5]), kf(0.6, [-3.0, 0, 0.3]), kf(0.85, [-2.7, 0, 0.4]), kf(1, [0, 0, 0])] },
+      ArmLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.2, [-3.0, 0, -0.3]), kf(0.4, [-2.6, 0, -0.5]), kf(0.6, [-3.0, 0, -0.3]), kf(0.85, [-2.7, 0, -0.4]), kf(1, [0, 0, 0])] },
+      HeadMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.3, [-0.3, 0, 0]), kf(0.7, [-0.3, 0, 0]), kf(1, [0, 0, 0])] },
+    },
+  };
+  const CLUB_COLOR = {
+    driver: [0.15, 0.15, 0.2], iron: [0.75, 0.78, 0.82], wedge: [0.85, 0.7, 0.35], putter: [0.3, 0.3, 0.35],
+  };
+
+  function play(eId, schema, speed) {
+    if (eId === null || eId === undefined) return false;
+    if (!A.has("animateEntity")) return false;
+    try { api.animateEntity(eId, schema, 0, speed || 1); return true; } catch (e) { return false; }
+  }
+  function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
+  function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
+  function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
+  function address(eId) { return play(eId, ADDRESS, 1); }
+  function walk(eId, speed) { return play(eId, WALK, speed || 1); }
+  function smash(eId) { return play(eId, SMASH, 1); }
+  function cheer(eId) { return play(eId, CHEER, 1); }
+  // クラブを右腕に持たせる（club = "driver"|"iron"|"wedge"|"putter"、null で外す）
+  const held = {};
+  function holdClub(eId, club) {
+    if (eId === null || eId === undefined || !A.has("updateEntityNodeMeshAttachment")) return;
+    if (held[eId] === (club || null)) return;
+    held[eId] = club || null;
+    try {
+      if (!club) { api.updateEntityNodeMeshAttachment(eId, "ArmRightMesh", null); delete held[eId]; return; }
+      const c = CLUB_COLOR[club] || CLUB_COLOR.iron;
+      api.updateEntityNodeMeshAttachment(eId, "ArmRightMesh", "Box",
+        { width: club === "driver" ? 0.16 : 0.1, height: club === "putter" ? 1.0 : 1.35, depth: club === "driver" ? 0.16 : 0.1, diffuseColor: c, emissiveColor: [c[0] * 0.3, c[1] * 0.3, c[2] * 0.3] },
+        [0, club === "putter" ? -0.75 : -0.9, 0.12], [0.25, 0, 0]);
+    } catch (e) { delete held[eId]; }
+  }
+  function forget(eId) { delete held[eId]; }
+  return { IMPACT_FRAC, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
 })();
 
 // ---------------------------------------------------------------------
@@ -2389,6 +2868,9 @@ const Core = (() => {
     }
   }
 
+  // アニメーションを当てるエンティティ（CPU は Person メッシュ、人はプレイヤー本人）
+  function animEnt(pid) { return Virt.has(pid) ? Cpu.meshOf(pid) : pid; }
+
   function shotClub(pid, pl, s) { return clubBySlot(currentSlot(pid)) || suggestClub(s, pl); }
 
   function enterAim(s, pl) {
@@ -2402,6 +2884,7 @@ const Core = (() => {
     pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
     updatePrediction(s, pl, 1);
     updateMapCamera(s, pl, true);
+    Anim.address(animEnt(pid));
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
     UI.msg(pid, "🎯 方向指定：←/→ ボタン（またはマウス）で向き調整・1〜4 でクラブ変更 → もう一度押してパワーへ（X でキャンセル）", "#ffffaa");
   }
@@ -2417,6 +2900,7 @@ const Core = (() => {
     sh.start = U.nowMs();
     sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
+    Anim.backswing(animEnt(pid), club.putter, 1); // テークバック → トップで止まる
     // 打つ方向を後ろから見るカメラ
     const b = pl.ball.pos, d = sh.dir;
     const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 20, b[1], b[2] + d[1] * 20];
@@ -2431,6 +2915,7 @@ const Core = (() => {
     MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
     pl.shot = { state: "idle" };
     UI.clearGauge(pl.pid);
+    Anim.stop(animEnt(pl.pid));
     A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
     if (msg) UI.flying(pl.pid, msg);
   }
@@ -2555,6 +3040,7 @@ const Core = (() => {
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
     BallPhysics.launch(pl.ball, dir, opts);
     pl.ball.blasted = false;
+    Anim.downswing(animEnt(pid), club.putter, power); // ダウンスイング → インパクト → フィニッシュ
     pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null, over: !!over };
     if (over) { for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + "📯 パワー暴走！ 打ちすぎた！", 1500, "#ffaa55"); }
     const p = pl.lastShotPos;
@@ -2707,6 +3193,7 @@ const Core = (() => {
     const lab = scoreLabel(strokes, par);
     const cup = s.course.cupPos();
     Fx.fireworks(cup, strokes <= par - 1 ? 9 : 6);
+    Anim.cheer(animEnt(pid));
     Fx.sound(null, CFG.SFX.fanfare, 1, strokes < par ? 1.2 : 1, cup, 80);
     for (const id of s.order) UI.big(id, (id === pid ? "カップイン！ " : pl.name + " ") + lab.t, 2200, lab.c);
     UI.broadcastIn(s.order, "🏆 " + pl.name + " が " + strokes + " 打でカップイン（" + lab.t + "）" + (dunk ? " ダイレクトイン！" : ""), lab.c);
@@ -2955,6 +3442,7 @@ const Core = (() => {
   }
 
   return {
+    animEnt,
     start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
     sessionOf, get, all, tag, builderOf, arenaBusy: (mode) => !!builders[mode] && builders[mode].busy(), pname, giveClubs, clearExtraSlots,
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
@@ -3650,12 +4138,85 @@ const BItems = (() => {
   }
   function heading(dir) { const l = Math.hypot(dir[0], dir[2]) || 1; return [dir[0] / l, dir[2] / l]; }
 
+  // ---------------- 体に付ける見た目（ノードアタッチメント。期限が来たら playerFxTick が外す） ----------------
+  //   右腕は人ならアイテム・CPU ならクラブを持つので使わない
+  function attach(pl, node, type, opts, offset, ms) {
+    const e = Core.animEnt(pl.pid);
+    if (e === null || e === undefined || !A.has("updateEntityNodeMeshAttachment")) return;
+    try { api.updateEntityNodeMeshAttachment(e, node, type, opts, offset || [0, 0, 0], [0, 0, 0]); } catch (err) { return; }
+    const f = fxOf(pl);
+    (f.att = f.att || {})[node] = now() + ms;
+  }
+  function detachAll(pl, onlyExpired) {
+    const f = fxOf(pl);
+    if (!f.att) return;
+    const T = now();
+    const e = Core.animEnt(pl.pid);
+    for (const node of Object.keys(f.att)) {
+      if (onlyExpired && f.att[node] > T) continue;
+      delete f.att[node];
+      if (e !== null && e !== undefined) A.quiet("updateEntityNodeMeshAttachment", e, node, null);
+    }
+  }
+
+  // ---------------- 地雷（爆弾ブロック＋点滅ランプ） ----------------
+  function killMine(m) { MeshMgr.destroy(m.mesh); MeshMgr.destroy(m.lamp); }
+
+  // ---------------- ゴルフカート（乗り物が出せない時・CPU 用の組み立てモデル） ----------------
+  //   白い車体・緑の屋根・4 本の柱・4 輪・シート。追従は moveCart で全パーツを動かす
+  const CART_PARTS = [
+    // [dx, dy(地面から中心), dz, w, h, d, diffuse, emissive]
+    [0, 0.55, 0, 1.3, 0.45, 2.0, [0.95, 0.95, 0.95], [0.35, 0.35, 0.35]],      // 車体
+    [0, 0.95, -0.45, 1.2, 0.35, 0.7, [0.15, 0.45, 0.2], [0.05, 0.2, 0.08]],     // シート
+    [0, 1.25, -0.8, 1.2, 0.6, 0.15, [0.15, 0.45, 0.2], [0.05, 0.2, 0.08]],      // 背もたれ
+    [0, 2.25, 0, 1.45, 0.12, 2.1, [0.2, 0.7, 0.3], [0.08, 0.35, 0.12]],         // 屋根
+    [0.6, 1.55, 0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],     // 柱 ×4
+    [-0.6, 1.55, 0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [0.6, 1.55, -0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [-0.6, 1.55, -0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [0.68, 0.25, 0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],              // 車輪 ×4
+    [-0.68, 0.25, 0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [0.68, 0.25, -0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [-0.68, 0.25, -0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [0, 0.75, 1.02, 0.5, 0.2, 0.05, [1, 0.95, 0.5], [1, 0.9, 0.3]],              // ライト
+  ];
+  function cartPartPos(p, part, dir) {
+    // 進行方向 dir=[dx,dz] に合わせて車体ローカル (dx,dz) を回す（Box 自体は回らないので幅と奥行きは近似）
+    const fx = dir[0], fz = dir[1];
+    const x = p[0] + part[0] * fz + part[2] * fx;
+    const z = p[2] - part[0] * fx + part[2] * fz;
+    return [x, meshY(p[1] + part[1], part[4]), z];
+  }
+  function buildCart(s, p, ttl) {
+    const ids = [];
+    for (const part of CART_PARTS) {
+      const id = MeshMgr.createTemp(fxTag(s), "Box", { width: part[3], height: part[4], depth: part[5], diffuseColor: part[6], emissiveColor: part[7] },
+        cartPartPos(p, part, [0, 1]), ttl);
+      ids.push(id);
+    }
+    return ids;
+  }
+  function moveCart(ids, p, dir) {
+    for (let k = 0; k < ids.length; k++) if (ids[k] !== null && MeshMgr.exists(ids[k])) MeshMgr.move(ids[k], cartPartPos(p, CART_PARTS[k], dir));
+  }
+  function endCart(pl) {
+    const f = fxOf(pl);
+    if (f.cartVehicle !== undefined && f.cartVehicle !== null) {
+      A.quiet("exitPlayerVehicle", pl.pid);
+      MeshMgr.destroy(f.cartVehicle);
+    }
+    f.cartVehicle = null;
+    if (f.cartMeshes) for (const id of f.cartMeshes) MeshMgr.destroy(id);
+    f.cartMeshes = null;
+  }
+
   // ---------------- セッション / ホール ----------------
   function initSession(s) { st(s); }
 
   function clearHole(s) {
     const t = st(s);
     removeAllWalls(s);
+    for (const pid of s.order) if (s.P[pid]) { endCart(s.P[pid]); s.P[pid].fx.cartUntil = 0; }
     t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; t.cps = []; // メッシュは Core が prefix で削除
   }
 
@@ -3667,6 +4228,8 @@ const BItems = (() => {
   function resetFx(s, pl) {
     const f = fxOf(pl);
     if (f.ghostOn) A.quiet("setPlayerOpacity", pl.pid, 1);
+    endCart(pl);
+    detachAll(pl, false);
     pl.fx = {};
     applyMove(pl, true);
   }
@@ -3853,10 +4416,17 @@ const BItems = (() => {
     if (p) {
       // 氷ブロック（4 枚の板 + 天井で閉じ込める見た目）
       const c = [p[0], p[1], p[2]];
-      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
+      const ice = Blocks.get("ice");
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, texture: ice, diffuseColor: [0.75, 0.9, 1], emissiveColor: [0.3, 0.55, 0.8] },
         [c[0], meshY(c[1] + 1.05, 2.3), c[2]], F.FREEZE_MS);
-      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, texture: ice, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
         [c[0], meshY(c[1] + 2.3, 0.3), c[2]], F.FREEZE_MS);
+      // 足元の氷のトゲ（4 本）
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 2 + 0.6;
+        MeshMgr.createTemp(fxTag(s), "Box", { width: 0.3, height: 0.9, depth: 0.3, texture: ice, diffuseColor: [0.8, 0.95, 1], emissiveColor: [0.4, 0.6, 0.9] },
+          [c[0] + Math.cos(a) * 1.1, meshY(c[1] + 0.45, 0.9), c[2] + Math.sin(a) * 1.1], F.FREEZE_MS);
+      }
     }
     UI.big(pl.pid, "❄ 氷漬け！", 1500, "#99ddff");
     applyMove(pl, true);
@@ -3946,8 +4516,16 @@ const BItems = (() => {
     if (up) { const h = Math.sqrt(d[0] * d[0] + d[2] * d[2]) || 1; d = [d[0] / h, Math.max(d[1], 0) + up, d[2] / h]; const l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); d = [d[0] / l, d[1] / l, d[2] / l]; }
     const p = [e.eye[0] + d[0] * 1.0, e.eye[1] + d[1] * 1.0 - 0.2, e.eye[2] + d[2] * 1.0];
     const ttl = Math.round((range / speed) * 1000) + 3000;
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size * (kind === "rocket" ? 2.2 : 1), diffuseColor: color, emissiveColor: color }, p, ttl);
-    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, traveled: 0, range, target: target || null });
+    // 見た目：ロケット＝金属の胴体＋赤い弾頭、フリーズボム＝氷の結晶ブロック、トルネードボム＝白い綿ブロック
+    let mesh = null, head = null;
+    if (kind === "rocket") {
+      mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, texture: Blocks.get("metalBlk"), diffuseColor: [0.8, 0.8, 0.85], emissiveColor: [0.2, 0.2, 0.2] }, p, ttl);
+      head = MeshMgr.createTemp(fxTag(s), "Box", { width: size * 0.7, height: size * 0.7, depth: size * 0.7, diffuseColor: color, emissiveColor: color }, p, ttl);
+    } else {
+      mesh = MeshMgr.createTemp(fxTag(s), "BloxdBlock", { blockName: Blocks.get(kind === "freeze" ? "iceBomb" : "puffBlk"), size }, p, ttl);
+    }
+    if (mesh === null) mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, diffuseColor: color, emissiveColor: color }, p, ttl);
+    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, head, traveled: 0, range, target: target || null });
   }
 
   function projTick(s, ms) {
@@ -3993,9 +4571,17 @@ const BItems = (() => {
       }
       if (!hit && pr.traveled > pr.range) hit = pr.kind === "rocket" ? "air" : "ground";
       MeshMgr.move(pr.mesh, pr.pos);
-      if (pr.kind === "rocket") Fx.trail(pr.pos);
+      if (pr.head !== null && pr.head !== undefined) {
+        const vl = Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) || 1;
+        MeshMgr.move(pr.head, [pr.pos[0] + pr.vel[0] / vl * 0.45, pr.pos[1] + pr.vel[1] / vl * 0.45, pr.pos[2] + pr.vel[2] / vl * 0.45]);
+      }
+      if (pr.kind === "rocket") {
+        Fx.trail(pr.pos);
+        Fx.particles({ texture: "pixel_puff_6", pos1: pr.pos, pos2: pr.pos, life0: 0.2, life1: 0.4, pow0: 0.2, pow1: 0.5, size0: 0.25, size1: 0.45, gravity: [0, 0.5, 0], count: 2,
+          colors: [{ timeFraction: 0, minColor: [255, 150, 40, 1], maxColor: [255, 230, 120, 1] }] });
+      } else if ((st(s).accFx | 0) % 2 === 0) Fx.dot(pr.pos, pr.kind === "freeze" ? [150, 220, 255] : [230, 230, 240], 0.25);
       if (!hit) { keep.push(pr); continue; }
-      MeshMgr.destroy(pr.mesh);
+      MeshMgr.destroy(pr.mesh); MeshMgr.destroy(pr.head);
       if (hit === "void") continue;
       if (hit === "shield") { Fx.burst(pr.pos, [120, 200, 255], 30, 5); UI.flyingThrottled(pr.target, "電磁シールドがロケットを防いだ！"); continue; }
       if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14, F.STUN_ROCKET_MS);
@@ -4011,7 +4597,7 @@ const BItems = (() => {
     Fx.particles({ texture: "snowflake", pos1: [p[0] - F.BLAST_R, p[1], p[2] - F.BLAST_R], pos2: [p[0] + F.BLAST_R, p[1] + 2, p[2] + F.BLAST_R],
       life0: 0.8, life1: 1.5, pow0: 0.5, pow1: 1.5, size0: 0.2, size1: 0.35, gravity: [0, -1, 0], count: 60,
       colors: [{ timeFraction: 0, minColor: [200, 240, 255, 1], maxColor: [255, 255, 255, 1] }] });
-    MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
+    MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, texture: Blocks.get("ice"), diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
       [p[0], meshY(p[1] + 0.08, 0.15), p[2]], F.FREEZE_MS);
     Fx.sound(null, CFG.SFX.freeze, 1, 0.8, p, 50);
     for (const pid of enemies(s, owner)) {
@@ -4027,9 +4613,15 @@ const BItems = (() => {
 
   // ---------------- 竜巻 ----------------
   function spawnTornado(s, p, owner) {
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 9, depth: 1.6, diffuseColor: [0.75, 0.75, 0.8], emissiveColor: [0.35, 0.35, 0.4], autoRotate: true },
-      [p[0], meshY(p[1] + 4.5, 9), p[2]], F.TORNADO_MS);
-    st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, mesh, hitAt: {}, ballAt: {} });
+    // じょうご形：下が細く上が太い回転する 5 段
+    const meshes = [];
+    for (let k = 0; k < 5; k++) {
+      const w = 0.9 + k * 0.75, h = 2.0, y = p[1] + 1 + k * 2;
+      const g = 0.62 + k * 0.06;
+      meshes.push(MeshMgr.createTemp(fxTag(s), "Box", { width: w, height: h, depth: w, diffuseColor: [g, g, g + 0.05], emissiveColor: [g * 0.45, g * 0.45, g * 0.5], autoRotate: true },
+        [p[0], meshY(y, h), p[2]], F.TORNADO_MS));
+    }
+    st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, meshes, hitAt: {}, ballAt: {} });
     Fx.sound(null, CFG.SFX.horn, 0.8, 0.6, p, 50);
   }
   function randDir() { const a = Math.random() * Math.PI * 2; return [Math.cos(a), Math.sin(a)]; }
@@ -4037,7 +4629,13 @@ const BItems = (() => {
     const t = st(s);
     const T = now();
     t.tornados = t.tornados.filter((tn) => {
-      if (T >= tn.until) { MeshMgr.destroy(tn.mesh); return false; }
+      if (T >= tn.until) { for (const m of tn.meshes) MeshMgr.destroy(m); return false; }
+      // 段ごとに少しずつ揺らす
+      const wob = (T % 1200) / 1200 * Math.PI * 2;
+      for (let k = 0; k < tn.meshes.length; k++) {
+        const r = 0.15 + k * 0.12;
+        MeshMgr.move(tn.meshes[k], [tn.pos[0] + Math.cos(wob + k) * r, meshY(tn.pos[1] + 1 + k * 2, 2), tn.pos[2] + Math.sin(wob + k) * r]);
+      }
       const p = tn.pos;
       if ((t.accFx | 0) === 0) {
         for (let k = 0; k < 3; k++) {
@@ -4072,22 +4670,29 @@ const BItems = (() => {
     const t = st(s);
     const T = now();
     t.mines = t.mines.filter((m) => {
-      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) return false;
-      if (T > m.expire) { MeshMgr.destroy(m.mesh); return false; }
+      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) { killMine(m); return false; }
+      if (T > m.expire) { killMine(m); return false; }
       if (T < m.armAt) return true;
+      // 起動中：赤いランプが点滅（1 秒周期）＋小さな火花
+      const blink = Math.floor((T - m.armAt) / 500) % 2 === 0;
+      if (blink !== m.blink) {
+        m.blink = blink;
+        MeshMgr.update(m.lamp, "Box", { width: 0.2, height: 0.12, depth: 0.2, diffuseColor: blink ? [1, 0.1, 0.1] : [0.3, 0.05, 0.05], emissiveColor: blink ? [1, 0, 0] : [0.1, 0, 0] });
+        if (blink && (t.accFx | 0) % 3 === 0) Fx.dot([m.pos[0], m.pos[1] + 0.55, m.pos[2]], [255, 40, 40], 0.25);
+      }
       for (const pid of enemies(s, m.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
         if (!q || Math.abs(q[1] - m.pos[1]) > 1.8) continue;
         const d = hdist(q, m.pos);
         if (d <= F.MINE_DISARM_R && A.quiet("isPlayerCrouching", pid) === true) {
-          MeshMgr.destroy(m.mesh);
+          killMine(m);
           Fx.burst([m.pos[0], m.pos[1] + 0.3, m.pos[2]], [200, 200, 200], 15, 2);
           UI.big(pid, "🔧 地雷を解除した！", 1200, "#aaffaa");
           return false;
         }
         if (d > F.MINE_R || ghost(pl)) continue;
-        MeshMgr.destroy(m.mesh);
+        killMine(m);
         Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
         if (!protectedFrom(pl, "item")) {
           A.quiet("setVelocity", pid, U.rand(-2, 2), 24, U.rand(-2, 2));
@@ -4137,7 +4742,7 @@ const BItems = (() => {
     let speed = 1, jump = 8;
     if ((f.freezeUntil || 0) > T || (f.stunUntil || 0) > T) { speed = 0.02; jump = 0; }
     else {
-      if ((f.cartUntil || 0) > T) speed = Math.max(speed, F.CART_SPEED);
+      if ((f.cartUntil || 0) > T) speed = Math.max(speed, f.cartVehicle ? F.CART_SPEED_VEHICLE : F.CART_SPEED);
       if ((f.coffeeUntil || 0) > T) speed = Math.max(speed, F.COFFEE_SPEED);
       if ((f.boostUntil || 0) > T) speed = Math.max(speed, B.CLUB_BOOST);
     }
@@ -4159,7 +4764,17 @@ const BItems = (() => {
       if ((f.cartUntil || 0) > T) {
         const p = posOf(pid);
         if (p) {
-          if (MeshMgr.exists(f.cartMesh)) MeshMgr.move(f.cartMesh, [p[0], meshY(p[1] + 0.35, 0.7), p[2]]);
+          if (f.cartMeshes) {
+            // 進行方向：前回位置からの移動方向（止まっている時は向きを保つ）
+            const lp = f.cartLast || p;
+            const dx = p[0] - lp[0], dz = p[2] - lp[2], dl = Math.hypot(dx, dz);
+            if (dl > 0.05) f.cartDir = [dx / dl, dz / dl];
+            f.cartLast = p;
+            moveCart(f.cartMeshes, p, f.cartDir || [0, 1]);
+            if ((t.accFx | 0) % 2 === 0 && dl > 0.1) Fx.particles({ texture: "pixel_puff_6", pos1: [p[0] - 0.3, p[1] + 0.1, p[2] - 0.3], pos2: [p[0] + 0.3, p[1] + 0.3, p[2] + 0.3],
+              life0: 0.3, life1: 0.6, pow0: 0.2, pow1: 0.6, size0: 0.25, size1: 0.4, gravity: [0, 1, 0], count: 3,
+              colors: [{ timeFraction: 0, minColor: [200, 200, 200, 0.7], maxColor: [240, 240, 240, 0.7] }] });
+          }
           for (const qid of enemies(s, pid)) {
             const q = posOf(qid);
             const key = pid + ">" + qid;
@@ -4172,7 +4787,8 @@ const BItems = (() => {
             }
           }
         }
-      } else if (f.cartMesh !== undefined && f.cartMesh !== null) { MeshMgr.destroy(f.cartMesh); f.cartMesh = null; }
+      } else if (f.cartMeshes || (f.cartVehicle !== undefined && f.cartVehicle !== null)) endCart(pl);
+      if (f.att) detachAll(pl, true);
       // ダイブ中：ぶつかった敵からアイテムを奪う
       if (diving(pl) && !f.stoleThisDive) {
         const p = posOf(pid);
@@ -4322,7 +4938,7 @@ const BItems = (() => {
     // 1. ロケットランチャー：照準の近く（いなければ最寄り）の敵をロックオンして追尾ミサイル
     rocket(s, pl) {
       const tgt = aimedEnemy(s, pl, F.ROCKET_LOCK_DEG, F.ROCKET_RANGE) || nearestEnemy(s, pl, 50);
-      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.4, F.ROCKET_RANGE, tgt ? tgt.pid : null);
+      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.45, F.ROCKET_RANGE, tgt ? tgt.pid : null);
       Fx.sound(null, CFG.SFX.boom, 0.5, 1.6, posOf(pl.pid) || undefined, 40);
       if (tgt) { UI.flying(pl.pid, "🎯 " + tgt.name + " をロックオン！"); UI.big(tgt.pid, "⚠ ロケットに狙われている！ ダイブで避けろ！", 1500, "#ff5544"); }
     },
@@ -4352,20 +4968,35 @@ const BItems = (() => {
       const p = posOf(pl.pid);
       const t = st(s);
       const mine = t.mines.filter((m) => m.owner === pl.pid);
-      if (mine.length >= F.MINE_MAX) { const old = mine[0]; MeshMgr.destroy(old.mesh); t.mines = t.mines.filter((m) => m !== old); }
-      const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.14, depth: 0.7, diffuseColor: [0.6, 0.1, 0.1], emissiveColor: [0.5, 0.05, 0.05] },
-        [p[0], meshY(p[1] + 0.08, 0.14), p[2]], F.MINE_TTL_MS);
-      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
+      if (mine.length >= F.MINE_MAX) { const old = mine[0]; killMine(old); t.mines = t.mines.filter((m) => m !== old); }
+      // 地面に置かれた爆弾ブロック（小さめ）＋上に点滅ランプ。ブロックが出せなければ赤い円盤
+      let mesh = MeshMgr.createTemp(fxTag(s), "BloxdBlock", { blockName: Blocks.get("mineBlk"), size: 0.42 }, [p[0], meshY(p[1] + 0.21, 0.42), p[2]], F.MINE_TTL_MS);
+      if (mesh === null) mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.18, depth: 0.7, diffuseColor: [0.25, 0.25, 0.25], emissiveColor: [0.1, 0.1, 0.1] },
+        [p[0], meshY(p[1] + 0.09, 0.18), p[2]], F.MINE_TTL_MS);
+      const lamp = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.2, height: 0.12, depth: 0.2, diffuseColor: [1, 0.8, 0.1], emissiveColor: [1, 0.7, 0] },
+        [p[0], meshY(p[1] + 0.48, 0.12), p[2]], F.MINE_TTL_MS);
+      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, lamp, blink: null, expire: now() + F.MINE_TTL_MS });
+      Fx.sound(null, CFG.SFX.land, 0.7, 0.7, p, 20);
       UI.flying(pl.pid, "地雷を設置（" + (F.MINE_ARM_MS / 1000) + " 秒後に起動）");
     },
     // 4. ゴルフカート：超高速の突進。体当たりで敵をスタン
     cart(s, pl) {
       const f = fxOf(pl);
       f.cartUntil = now() + F.CART_MS;
-      const p = posOf(pl.pid);
-      if (f.cartMesh) MeshMgr.destroy(f.cartMesh);
-      f.cartMesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 0.7, depth: 1.8, diffuseColor: [1, 1, 1], emissiveColor: [0.3, 0.6, 0.3] },
-        [p[0], meshY(p[1] + 0.35, 0.7), p[2]], F.CART_MS);
+      const p = posOf(pl.pid) || pl.ball.pos;
+      endCart(pl);
+      // 人：本物のカート（乗り物）を出して運転席に乗せる。CPU・出せない時：組み立てたゴルフカートが追従
+      if (!pl.isCpu) {
+        const v = MeshMgr.vehicle(fxTag(s), F.CART_VEHICLES, [p[0], p[1] + 0.2, p[2]], pl.pid);
+        if (v !== null) {
+          f.cartVehicle = v;
+          MeshMgr.setTtl(v, F.CART_MS + 500);
+          if (A.quiet("setPlayerVehicle", pl.pid, v, 0) === false) { /* 戻り値なし */ }
+        }
+      }
+      if (f.cartVehicle === null || f.cartVehicle === undefined) { f.cartMeshes = buildCart(s, p, F.CART_MS + 500); f.cartDir = [0, 1]; }
+      Fx.burst([p[0], p[1] + 0.6, p[2]], [140, 255, 140], 25, 4);
+      Fx.sound(null, CFG.SFX.horn, 0.7, 1.5, p, 40);
       applyMove(pl, true);
       UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりでスタンさせろ", 1500, "#aaffaa");
     },
@@ -4397,6 +5028,8 @@ const BItems = (() => {
       const e = eyeAndDir(pl.pid); const h = heading(e.dir);
       A.quiet("setVelocity", pl.pid, h[0] * F.BOOTS_H, F.BOOTS_V, h[1] * F.BOOTS_H);
       Fx.burst([e.pos[0], e.pos[1] + 0.2, e.pos[2]], [160, 255, 160], 18, 3);
+      // 足にバネ（緑のコイル）を付ける
+      for (const leg of ["LegLeftMesh", "LegRightMesh"]) attach(pl, leg, "Box", { width: 0.32, height: 0.35, depth: 0.32, diffuseColor: [0.3, 1, 0.4], emissiveColor: [0.1, 0.6, 0.2] }, [0, -0.75, 0], 2500);
       UI.big(pl.pid, "🦘 スプリングジャンプ！", 1000, "#aaffaa");
     },
     // 7. 決闘ピストル：単発の高速弾。照準先の敵をスタン
@@ -4408,7 +5041,11 @@ const BItems = (() => {
       else UI.flying(pl.pid, r.tgt.name + " に防がれた");
     },
     // 8. コーヒー：10 秒間 移動速度＆パワー溜め速度 UP
-    coffee(s, pl) { fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true); UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88"); },
+    coffee(s, pl) {
+      fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true);
+      attach(pl, "ArmLeftMesh", "Box", { width: 0.28, height: 0.34, depth: 0.28, diffuseColor: [0.95, 0.95, 0.9], emissiveColor: [0.45, 0.3, 0.15] }, [0, -0.7, 0.15], F.COFFEE_MS); // 手にカップ
+      UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88");
+    },
     // 9. エレファントガン（2 発）：強烈な一撃＋自分に大反動。下を向いて撃つと前方へ吹っ飛ぶ
     egun(s, pl) {
       const r = hitscan(s, pl, F.EGUN_RANGE, 10);
@@ -4431,20 +5068,28 @@ const BItems = (() => {
     // 10. 電磁シールド：飛び道具・アイテム攻撃を完全ブロック
     shield(s, pl) {
       fxOf(pl).shieldUntil = now() + F.SHIELD_MS;
+      attach(pl, "HeadMesh", "Box", { width: 0.9, height: 0.06, depth: 0.9, diffuseColor: [0.5, 0.85, 1], emissiveColor: [0.3, 0.75, 1] }, [0, 0.75, 0], F.SHIELD_MS); // 頭上の光輪
+      attach(pl, "TorsoNode", "Box", { width: 1.0, height: 0.08, depth: 0.7, diffuseColor: [0.5, 0.85, 1], emissiveColor: [0.3, 0.75, 1] }, [0, 0, 0], F.SHIELD_MS); // 胴のリング
       const p = posOf(pl.pid);
       if (p) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.4);
       UI.big(pl.pid, "🛡 電磁シールド展開（" + (F.SHIELD_MS / 1000) + " 秒）", 1400, "#88ccff");
     },
     // 11. フリーズボム：投げて着弾範囲の敵を氷漬け
-    freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.4, 80); },
+    freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.5, 80); },
     // 12. ロケットドライバー：次の 1 打が超飛距離＋着弾地点で爆発
     rdriver(s, pl) { fxOf(pl).rdriver = true; UI.big(pl.pid, "🚀 次のショットが超強化！", 1500, "#ffaa44"); },
     // 13. トルネードボム：着弾地点に竜巻。敵とボールをランダムな方向へ吹き飛ばす
-    tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.4, 80); },
+    tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.5, 80); },
     // 14. カップマグネット：10 秒間、カップ 3 ブロック以内の自分のボールを吸い込む
     magnet(s, pl) {
       fxOf(pl).magnetUntil = now() + F.MAGNET_MS;
-      Fx.ring(s.course.cupPos(), [255, 80, 80], F.MAGNET_R);
+      const c = s.course.cupPos();
+      Fx.ring(c, [255, 80, 80], F.MAGNET_R);
+      // カップの上に浮かぶ U 字磁石（赤い本体＋銀の先端）
+      const U3 = [[-0.6, 3.2, 0, 0.35, 1.2, 0.35, [0.9, 0.1, 0.1]], [0.6, 3.2, 0, 0.35, 1.2, 0.35, [0.9, 0.1, 0.1]], [0, 3.95, 0, 1.55, 0.35, 0.35, [0.9, 0.1, 0.1]],
+        [-0.6, 2.45, 0, 0.36, 0.3, 0.36, [0.85, 0.85, 0.9]], [0.6, 2.45, 0, 0.36, 0.3, 0.36, [0.85, 0.85, 0.9]]];
+      for (const u of U3) MeshMgr.createTemp(fxTag(s), "Box", { width: u[3], height: u[4], depth: u[5], diffuseColor: u[6], emissiveColor: [u[6][0] * 0.5, u[6][1] * 0.5, u[6][2] * 0.5] },
+        [c[0] + u[0], meshY(c[1] + u[1], u[4]), c[2] + u[2]], F.MAGNET_MS);
       UI.big(pl.pid, "🧲 カップマグネット ON（" + (F.MAGNET_MS / 1000) + " 秒）", 1500, "#ff8888");
     },
     // 15. バリアウォール：背後に 3×3 の壁を一時的に出す
@@ -4773,27 +5418,57 @@ const Cpu = (() => {
   }
   function isCpuMesh(eId) { for (const id in bots) if (bots[id].mesh === eId) return id; return null; }
 
+  // 見た目：人型の NPC（Person メッシュ＋NPC スキン）。作れなければ従来の Box にフォールバック
+  const SKINS = ["general", "trader_blue", "monster_hunter_lorenzo", "farmer", "chef", "painter_spencer", "wizard", "trader"];
+  function spawnMesh(c) {
+    const skin = SKINS[(+c.id.split(":")[1] || 1) % SKINS.length];
+    c.person = true;
+    c.mesh = MeshMgr.create(c.meshTag, "Person", { size: 1, pose: "standing", textures: { head: skin } }, c.pos, "🤖 " + c.name);
+    if (c.mesh === null) {
+      c.person = false;
+      c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
+        [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
+    }
+    if (c.mesh === null) return;
+    // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
+    A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "canAttack", true, true);
+    if (c.person) {
+      A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "lockHeadToBody", true, true); // 体ごと向きを変える
+      c.anim = ""; c.yaw = null;
+      Anim.holdClub(c.mesh, "iron");
+    }
+  }
+  function meshOf(id) { const c = bots[id]; return c && c.person && c.mesh !== null ? c.mesh : null; }
+
   function onHoleBuilt(s) {
     for (const pid of s.order) {
       const c = bots[pid];
       if (!c) continue;
-      c.job = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
-      if (c.mesh === null || !MeshMgr.exists(c.mesh)) {
-        c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
-          [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
-        if (c.mesh !== null) {
-          // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
-          A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "canAttack", true, true);
-        }
-      }
+      c.job = null; c.pending = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
+      if (c.mesh === null || !MeshMgr.exists(c.mesh)) spawnMesh(c);
       syncMesh(c);
     }
   }
-  function syncMesh(c) { if (c.mesh !== null) MeshMgr.move(c.mesh, [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]]); }
+  function syncMesh(c) {
+    if (c.mesh === null) return;
+    if (!c.person) { MeshMgr.move(c.mesh, [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]]); return; }
+    MeshMgr.move(c.mesh, c.pos);
+    const yaw = Math.atan2(c.facing[0], c.facing[2]);
+    if (c.yaw === null || Math.abs(yaw - c.yaw) > 0.04) { c.yaw = yaw; A.quiet("setEntityRotation", c.mesh, 0, yaw, 0); }
+  }
+  // 体の動き：walk / idle / swing（スイング中は他のアニメで上書きしない）
+  function setAnim(c, kind) {
+    if (!c.person || c.mesh === null || c.anim === kind) return;
+    if (c.anim === "swing" && now() < c.swingAnimUntil && kind !== "swing") return;
+    c.anim = kind;
+    if (kind === "walk") Anim.walk(c.mesh, U.clamp(c.speedMul || 1, 0.6, 2.2));
+    else if (kind === "idle") Anim.stop(c.mesh);
+  }
 
   function endSession(s) {
     for (const id of Object.keys(bots)) {
       if (bots[id].sid !== s.id) continue;
+      Anim.forget(bots[id].mesh);
       MeshMgr.destroy(bots[id].mesh);
       delete bots[id];
       Virt.remove(id);
@@ -4821,8 +5496,9 @@ const Cpu = (() => {
       const T = now();
       const stopped = (pl.fx.stunUntil || 0) > T || (pl.fx.freezeUntil || 0) > T;
       let target = null;
+      let walking = false;
       if (!pl.holed) target = pl.ball.pos;
-      if (target && !stopped) {
+      if (target && !stopped && !c.pending) {
         const dx = target[0] - c.pos[0], dz = target[2] - c.pos[2];
         const d = Math.hypot(dx, dz);
         const want = pl.ball.moving ? 0.8 : 1.4;
@@ -4833,8 +5509,10 @@ const Cpu = (() => {
           const ny = i >= 0 ? course.standY(nx, nz, Math.max(c.pos[1], target[1] - 0.2)) : c.pos[1]; // 奈落の上はホバーして渡る（ロボットなので）
           c.pos = [nx, ny, nz];
           c.facing = [dx / d, 0, dz / d];
+          walking = sp > 0.02;
         }
       }
+      if (!c.pending) setAnim(c, walking ? "walk" : "idle");
     }
     if (c.pos[1] < CFG.BASE_Y + B.VOID_Y) {
       const r = MODES.battle.respawnPos(s, pl) || course.teePos();
@@ -4845,9 +5523,18 @@ const Cpu = (() => {
 
   // ---- ショット ----
   function shotTick(s, c, pl) {
-    if (pl.holed || pl.ball.moving || c.air) { c.job = null; return; }
-    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; return; }
-    if (BItems.blocked(s, pl)) return;
+    if (pl.holed || pl.ball.moving || c.air) { c.job = null; c.pending = null; return; }
+    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; c.pending = null; return; }
+    if (BItems.blocked(s, pl)) { if (c.pending) { c.pending = null; setAnim(c, "idle"); } return; }
+    // 構え → テークバック（トップで止まる）→ 打つ（ダウンスイングは Core.fire 側で再生）
+    if (c.pending) {
+      if (now() < c.pending.at) return;
+      const pd = c.pending;
+      c.pending = null;
+      c.anim = "swing"; c.swingAnimUntil = now() + 1000;
+      Core.cpuShoot(s, pl, pd.club, pd.dir, pd.gauge, pd.traj);
+      return;
+    }
     if (!c.job) { c.job = CpuPlanner.start(s.course, pl.ball.pos, s.wind); c.thinkUntil = now() + B.CPU_THINK_MS; return; }
     if (!CpuPlanner.step(c.job, 45)) return;
     if (now() < c.thinkUntil) return;
@@ -4860,8 +5547,19 @@ const Cpu = (() => {
     const dir = Core.rotate(b.dir, U.randn() * B.CPU_AIM_ERR_DEG);
     const power = U.clamp(b.power * (1 + U.randn() * B.CPU_POWER_ERR), 0.03, 1);
     const gauge = Math.pow(power, 1 / (b.club.gaugeCurve || 1));
-    face(c, [pl.ball.pos[0] + dir[0] * 10, pl.ball.pos[1], pl.ball.pos[2] + dir[1] * 10]);
-    Core.cpuShoot(s, pl, b.club, dir, gauge, b.traj || 0);
+    // ボールの横（打つ方向に対して左側）に立って構える
+    const bp = pl.ball.pos;
+    const side = [dir[1], -dir[0]];
+    const st = [bp[0] - side[0] * 0.9 - dir[0] * 0.15, bp[2] - side[1] * 0.9 - dir[1] * 0.15];
+    if (s.course.idx(st[0], st[1]) >= 0) c.pos = [st[0], s.course.standY(st[0], st[1], bp[1]), st[1]];
+    face(c, [c.pos[0] + side[0] * 10, c.pos[1] + 1, c.pos[2] + side[1] * 10]);
+    c.pending = { club: b.club, dir, gauge, traj: b.traj || 0, at: now() + (b.club.putter ? 650 : 900) };
+    if (c.person) {
+      Anim.holdClub(c.mesh, b.club.id);
+      c.anim = "swing"; c.swingAnimUntil = now() + 3000;
+      Anim.backswing(c.mesh, b.club.putter, 1);
+    }
+    syncMesh(c);
   }
 
   // ---- アイテム・クラブ殴り ----
@@ -4891,6 +5589,7 @@ const Cpu = (() => {
     if (near && nd < 1.7 && T >= c.swingAt && Math.random() < 0.6) {
       c.swingAt = T + B.CLUB_CD_MS * 2;
       face(c, near.q);
+      if (c.person) { Anim.holdClub(c.mesh, "iron"); Anim.smash(c.mesh); c.anim = "swing"; c.swingAnimUntil = now() + 450; }
       MODES.battle.clubHit(s, pl.pid, near.pid);
     }
   }
@@ -4919,7 +5618,7 @@ const Cpu = (() => {
     return true;
   }
 
-  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, bots };
+  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, meshOf, bots };
 })();
 
 // ----- 11_hub.js ---------------------------------------------------
@@ -5321,7 +6020,8 @@ const Hub = (() => {
   function isProtected(x, y, z) {
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
-      if (x >= a.x - 2 && x <= a.x + CFG.MAX_HOLE_W + 2 && z >= a.z - 2 && z <= a.z + CFG.MAX_HOLE_L + 2 &&
+      const e = BuilderStatic.extent();
+      if (x >= a.x + e.x0 - 2 && x <= a.x + e.x1 + 2 && z >= a.z + e.z0 - 2 && z <= a.z + e.z1 + 2 &&
           y >= BuilderStatic.floorY() - 1 && y <= BuilderStatic.clearTop() + 6) return true;
     }
     const inDisc = (c, r) => Math.abs(x - c[0]) <= r + 2 && Math.abs(z - c[2]) <= r + 2 && y >= c[1] - 5 && y <= c[1] + CFG.WALL_HEIGHT + 3;
@@ -5642,7 +6342,8 @@ const Main = (() => {
     const out = Hub.regions();
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
-      out.push([[a.x - 4, BuilderStatic.floorY() - 4, a.z - 4], [a.x + CFG.MAX_HOLE_W + 4, BuilderStatic.clearTop() + 45, a.z + CFG.MAX_HOLE_L + 4]]);
+      const e = BuilderStatic.extent();
+      out.push([[a.x + e.x0 - 4, BuilderStatic.floorY() - 4, a.z + e.z0 - 4], [a.x + e.x1 + 4, BuilderStatic.clearTop() + 45, a.z + e.z1 + 4]]);
     }
     return out;
   }

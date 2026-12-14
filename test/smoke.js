@@ -281,10 +281,10 @@ function scenario(code, cfg) {
   // ラウンド後のコース片付け（最大 60 秒）→ アリーナにブロックが残っていないか
   for (let i = 0; i < 1200 && G("['normal','score','battle'].some(m => Core.arenaBusy(m))"); i++) step(1);
   let arenaBlocksLeft = 0;
-  const arenas = G("CFG.ARENAS"), MW = G("CFG.MAX_HOLE_W"), ML = G("CFG.MAX_HOLE_L");
+  const arenas = G("CFG.ARENAS"), ext = G("BuilderStatic.extent()");
   for (const k of st.blocks.keys()) {
     const [x, , z] = k.split(",").map(Number);
-    for (const m in arenas) if (x >= arenas[m].x && x < arenas[m].x + MW && z >= arenas[m].z && z < arenas[m].z + ML) arenaBlocksLeft++;
+    for (const m in arenas) if (x >= arenas[m].x + ext.x0 && x <= arenas[m].x + ext.x1 && z >= arenas[m].z + ext.z0 && z <= arenas[m].z + ext.z1) arenaBlocksLeft++;
   }
   checks.arenaBlocksLeft = arenaBlocksLeft;
   if (cfg.legacy) checks.legacyLeft = st.blocks.get("1036,70,963") || null;
@@ -295,6 +295,7 @@ function scenario(code, cfg) {
   return {
     name: cfg.name, ticks, stats, holes, activeLeft, checks,
     meshesLeft: Object.keys(st.meshes).length - G("MeshMgr.countTag('hub')"), // ホームの常設メッシュ以外が残っていないか
+    visuals: { created: st.created, animations: st.animations, vehicles: st.vehicles, rides: st.rides, attachments: st.attachments },
     maxMeshes: st.maxMeshes, errors, setBlocks: st.setBlockCount, impulses: st.impulses, db: st.db,
     results: st.messages.filter((m) => /最終|結果（PAR/.test(m[1])).map((m) => m[1]).slice(0, 3),
     unknownCalls: Object.keys(st.calls).filter((k) => !(k in mock.impl)),
@@ -316,13 +317,16 @@ function runSmoke(code, opts) {
     { name: "score attack (records persist)", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
       check: (r) => r.db.p1.sa_plays === 2 },
     { name: "battle 3p stage1 + all 17 items", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], items: true, expect: { battle: 5 },
-      check: (r) => Object.keys(r.stats.itemsUsed).length === 17 && r.stats.ran > 0 && r.impulses > 0 },
+      // 見た目：スイングのアニメーション・カートの乗り物・地雷の爆弾ブロック・体に付ける小物
+      check: (r) => Object.keys(r.stats.itemsUsed).length === 17 && r.stats.ran > 0 && r.impulses > 0 &&
+        r.visuals.animations > 0 && r.visuals.vehicles > 0 && r.visuals.rides > 0 && (r.visuals.created.BloxdBlock || 0) > 0 && r.visuals.attachments > 0 },
     { name: "all 3 modes at once (5p)", players: 5, groups: [{ mode: "normal", pids: ["p1", "p2"] }, { mode: "battle", pids: ["p3", "p4"] }, { mode: "score", pids: ["p5"] }],
       items: true, expect: { normal: 5, battle: 5, score: 5 } },
     { name: "battle stage2 desert canyon", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 2 }], expect: { battle: 5 } },
     { name: "battle stage3 frost valley (ice/bumpers)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 3 }], items: true, expect: { battle: 5 } },
     { name: "battle solo vs CPU stage4 magma", players: 1, groups: [{ mode: "battle", pids: ["p1"], stage: 4 }], expect: { battle: 5 },
-      check: (r) => r.results.join("\n").indexOf("CPU") >= 0 },
+      // CPU は人型の NPC（Person メッシュ）でスイングする
+      check: (r) => r.results.join("\n").indexOf("CPU") >= 0 && (r.visuals.created.Person || 0) > 0 && r.visuals.animations > 0 && r.visuals.attachments > 0 },
     { name: "battle stage5 sky (void)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 5 }], expect: { battle: 5 } },
     { name: "battle stage6 neon + small load radius", players: 2, loadRadius: 70, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 6 }], items: true, expect: { battle: 5 } },
   ];
@@ -339,6 +343,8 @@ function runSmoke(code, opts) {
       (r.checks.restart ? " restart(meshes " + r.checks.restart.before + "→" + r.checks.restart.after + ")" : "") + " maxMeshes=" + r.maxMeshes +
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
+      (r.visuals.animations ? " anim=" + r.visuals.animations : "") + (r.visuals.created.Person ? " npc=" + r.visuals.created.Person : "") +
+      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
       (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
     if (opts.verbose || !pass) {

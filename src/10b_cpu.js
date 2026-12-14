@@ -244,27 +244,57 @@ const Cpu = (() => {
   }
   function isCpuMesh(eId) { for (const id in bots) if (bots[id].mesh === eId) return id; return null; }
 
+  // 見た目：人型の NPC（Person メッシュ＋NPC スキン）。作れなければ従来の Box にフォールバック
+  const SKINS = ["general", "trader_blue", "monster_hunter_lorenzo", "farmer", "chef", "painter_spencer", "wizard", "trader"];
+  function spawnMesh(c) {
+    const skin = SKINS[(+c.id.split(":")[1] || 1) % SKINS.length];
+    c.person = true;
+    c.mesh = MeshMgr.create(c.meshTag, "Person", { size: 1, pose: "standing", textures: { head: skin } }, c.pos, "🤖 " + c.name);
+    if (c.mesh === null) {
+      c.person = false;
+      c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
+        [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
+    }
+    if (c.mesh === null) return;
+    // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
+    A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "canAttack", true, true);
+    if (c.person) {
+      A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "lockHeadToBody", true, true); // 体ごと向きを変える
+      c.anim = ""; c.yaw = null;
+      Anim.holdClub(c.mesh, "iron");
+    }
+  }
+  function meshOf(id) { const c = bots[id]; return c && c.person && c.mesh !== null ? c.mesh : null; }
+
   function onHoleBuilt(s) {
     for (const pid of s.order) {
       const c = bots[pid];
       if (!c) continue;
-      c.job = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
-      if (c.mesh === null || !MeshMgr.exists(c.mesh)) {
-        c.mesh = MeshMgr.create(c.meshTag, "Box", { width: 0.6, height: 1.8, depth: 0.6, diffuseColor: [0.55, 0.35, 0.95], emissiveColor: [0.3, 0.15, 0.6] },
-          [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]], c.name);
-        if (c.mesh !== null) {
-          // クラブで殴れるように（onPlayerDamagingMeshEntity でスタンに置き換える）
-          A.quiet("setTargetedPlayerSettingForEveryone", c.mesh, "canAttack", true, true);
-        }
-      }
+      c.job = null; c.pending = null; c.vel = [0, 0, 0]; c.air = false; c.nextItemAt = now() + 4000;
+      if (c.mesh === null || !MeshMgr.exists(c.mesh)) spawnMesh(c);
       syncMesh(c);
     }
   }
-  function syncMesh(c) { if (c.mesh !== null) MeshMgr.move(c.mesh, [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]]); }
+  function syncMesh(c) {
+    if (c.mesh === null) return;
+    if (!c.person) { MeshMgr.move(c.mesh, [c.pos[0], c.pos[1] + (CFG.MESH_ORIGIN_CENTER ? 0.9 : 0), c.pos[2]]); return; }
+    MeshMgr.move(c.mesh, c.pos);
+    const yaw = Math.atan2(c.facing[0], c.facing[2]);
+    if (c.yaw === null || Math.abs(yaw - c.yaw) > 0.04) { c.yaw = yaw; A.quiet("setEntityRotation", c.mesh, 0, yaw, 0); }
+  }
+  // 体の動き：walk / idle / swing（スイング中は他のアニメで上書きしない）
+  function setAnim(c, kind) {
+    if (!c.person || c.mesh === null || c.anim === kind) return;
+    if (c.anim === "swing" && now() < c.swingAnimUntil && kind !== "swing") return;
+    c.anim = kind;
+    if (kind === "walk") Anim.walk(c.mesh, U.clamp(c.speedMul || 1, 0.6, 2.2));
+    else if (kind === "idle") Anim.stop(c.mesh);
+  }
 
   function endSession(s) {
     for (const id of Object.keys(bots)) {
       if (bots[id].sid !== s.id) continue;
+      Anim.forget(bots[id].mesh);
       MeshMgr.destroy(bots[id].mesh);
       delete bots[id];
       Virt.remove(id);
@@ -292,8 +322,9 @@ const Cpu = (() => {
       const T = now();
       const stopped = (pl.fx.stunUntil || 0) > T || (pl.fx.freezeUntil || 0) > T;
       let target = null;
+      let walking = false;
       if (!pl.holed) target = pl.ball.pos;
-      if (target && !stopped) {
+      if (target && !stopped && !c.pending) {
         const dx = target[0] - c.pos[0], dz = target[2] - c.pos[2];
         const d = Math.hypot(dx, dz);
         const want = pl.ball.moving ? 0.8 : 1.4;
@@ -304,8 +335,10 @@ const Cpu = (() => {
           const ny = i >= 0 ? course.standY(nx, nz, Math.max(c.pos[1], target[1] - 0.2)) : c.pos[1]; // 奈落の上はホバーして渡る（ロボットなので）
           c.pos = [nx, ny, nz];
           c.facing = [dx / d, 0, dz / d];
+          walking = sp > 0.02;
         }
       }
+      if (!c.pending) setAnim(c, walking ? "walk" : "idle");
     }
     if (c.pos[1] < CFG.BASE_Y + B.VOID_Y) {
       const r = MODES.battle.respawnPos(s, pl) || course.teePos();
@@ -316,9 +349,18 @@ const Cpu = (() => {
 
   // ---- ショット ----
   function shotTick(s, c, pl) {
-    if (pl.holed || pl.ball.moving || c.air) { c.job = null; return; }
-    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; return; }
-    if (BItems.blocked(s, pl)) return;
+    if (pl.holed || pl.ball.moving || c.air) { c.job = null; c.pending = null; return; }
+    if (MODES.battle.distPlayerBall(pl) > B.REACH - 0.2) { c.job = null; c.pending = null; return; }
+    if (BItems.blocked(s, pl)) { if (c.pending) { c.pending = null; setAnim(c, "idle"); } return; }
+    // 構え → テークバック（トップで止まる）→ 打つ（ダウンスイングは Core.fire 側で再生）
+    if (c.pending) {
+      if (now() < c.pending.at) return;
+      const pd = c.pending;
+      c.pending = null;
+      c.anim = "swing"; c.swingAnimUntil = now() + 1000;
+      Core.cpuShoot(s, pl, pd.club, pd.dir, pd.gauge, pd.traj);
+      return;
+    }
     if (!c.job) { c.job = CpuPlanner.start(s.course, pl.ball.pos, s.wind); c.thinkUntil = now() + B.CPU_THINK_MS; return; }
     if (!CpuPlanner.step(c.job, 45)) return;
     if (now() < c.thinkUntil) return;
@@ -331,8 +373,19 @@ const Cpu = (() => {
     const dir = Core.rotate(b.dir, U.randn() * B.CPU_AIM_ERR_DEG);
     const power = U.clamp(b.power * (1 + U.randn() * B.CPU_POWER_ERR), 0.03, 1);
     const gauge = Math.pow(power, 1 / (b.club.gaugeCurve || 1));
-    face(c, [pl.ball.pos[0] + dir[0] * 10, pl.ball.pos[1], pl.ball.pos[2] + dir[1] * 10]);
-    Core.cpuShoot(s, pl, b.club, dir, gauge, b.traj || 0);
+    // ボールの横（打つ方向に対して左側）に立って構える
+    const bp = pl.ball.pos;
+    const side = [dir[1], -dir[0]];
+    const st = [bp[0] - side[0] * 0.9 - dir[0] * 0.15, bp[2] - side[1] * 0.9 - dir[1] * 0.15];
+    if (s.course.idx(st[0], st[1]) >= 0) c.pos = [st[0], s.course.standY(st[0], st[1], bp[1]), st[1]];
+    face(c, [c.pos[0] + side[0] * 10, c.pos[1] + 1, c.pos[2] + side[1] * 10]);
+    c.pending = { club: b.club, dir, gauge, traj: b.traj || 0, at: now() + (b.club.putter ? 650 : 900) };
+    if (c.person) {
+      Anim.holdClub(c.mesh, b.club.id);
+      c.anim = "swing"; c.swingAnimUntil = now() + 3000;
+      Anim.backswing(c.mesh, b.club.putter, 1);
+    }
+    syncMesh(c);
   }
 
   // ---- アイテム・クラブ殴り ----
@@ -362,6 +415,7 @@ const Cpu = (() => {
     if (near && nd < 1.7 && T >= c.swingAt && Math.random() < 0.6) {
       c.swingAt = T + B.CLUB_CD_MS * 2;
       face(c, near.q);
+      if (c.person) { Anim.holdClub(c.mesh, "iron"); Anim.smash(c.mesh); c.anim = "swing"; c.swingAnimUntil = now() + 450; }
       MODES.battle.clubHit(s, pl.pid, near.pid);
     }
   }
@@ -390,5 +444,5 @@ const Cpu = (() => {
     return true;
   }
 
-  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, bots };
+  return { create, onHoleBuilt, tick, endSession, onMeshHit, isCpuMesh, meshOf, bots };
 })();

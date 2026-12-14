@@ -495,7 +495,259 @@ function Course(grid, arena) {
 const BuilderStatic = {
   floorY() { return CFG.BASE_Y + CFG.H_MIN - CFG.FLOOR_DEPTH; },
   clearTop() { return CFG.BASE_Y + CFG.CLEAR_HEIGHT; },
+  margin() { return CFG.SCENERY && CFG.SCENERY.ON ? CFG.SCENERY.MARGIN : 0; },
+  // アリーナでブロックを置きうる範囲（ローカル x,z の [lo, hi]）。保護・残骸掃除・テストで使う
+  extent() { const m = BuilderStatic.margin(); return { x0: -m, z0: -m, x1: CFG.MAX_HOLE_W + m - 1, z1: CFG.MAX_HOLE_L + m - 1 }; },
 };
+
+// =====================================================================
+// Scenery：コースの周りの景色（テーマ別）。純関数（api を呼ばない）。
+//   column(ctx, wx, wz) → そのワールド列に置くブロックの区間 [[y1, y2, key], …]（下から順・重なりなし）
+//   key は CFG.BLOCKS / THEMES[*].blocks のキー（"scGround" など）。builder が実名に解決する。
+//   ctx = { theme, dist(wx,wz) → コースの外側への距離（列数・チェビシェフ）, fy, cy }
+//   ワールド座標基準のノイズなので、同じテーマなら同じ場所に同じ景色ができる（差分生成が効く）。
+//   コースのすぐ外（dist <= 2）は低い平地にして、コースの縁が見やすく・歩いて落ちても戻りやすくする。
+// =====================================================================
+const Scenery = (() => {
+  function hash(x, z, seed) {
+    let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(seed | 0, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const sm = (t) => t * t * (3 - 2 * t);
+  function vnoise(x, z, seed) {
+    const ix = Math.floor(x), iz = Math.floor(z), fx = sm(x - ix), fz = sm(z - iz);
+    const a = hash(ix, iz, seed), b = hash(ix + 1, iz, seed), c = hash(ix, iz + 1, seed), d = hash(ix + 1, iz + 1, seed);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz;
+  }
+  function fbm(x, z, seed) { return vnoise(x, z, seed) * 0.6 + vnoise(x * 2.03, z * 2.03, seed + 7) * 0.28 + vnoise(x * 4.1, z * 4.1, seed + 13) * 0.12; }
+  const ramp = (d, a, b) => U.clamp((d - a) / (b - a), 0, 1);
+
+  // ---- 地形の高さ（BASE_Y からの相対。null = 地面なし） ----
+  function height(theme, wx, wz, d) {
+    const r = ramp(d, 2, 16);
+    const n1 = fbm(wx / 30, wz / 30, 11), n2 = fbm(wx / 9, wz / 9, 23);
+    switch (theme) {
+      case "sky": return null;
+      case "neon": return -1;
+      case "desert": {
+        // メサ（台地）：ノイズが高い所を 3 段刻みの段々にする
+        const m = fbm(wx / 24, wz / 24, 31);
+        let h = -1 + Math.round(n2 * 2 * r);
+        if (m > 0.52) h = Math.max(h, Math.floor((3 + (m - 0.52) * 55) * r / 3) * 3);
+        return Math.min(h, 22);
+      }
+      case "ice": return Math.min(24, -1 + Math.round(r * (3 + n1 * 22 + n2 * 4)));
+      case "lava": return Math.min(20, -2 + Math.round(r * (n1 * 14 + n2 * 7)));
+      default: return Math.min(20, -1 + Math.round(r * (2 + n1 * 15 + n2 * 3)));
+    }
+  }
+  function surfaceKey(theme, h, wx, wz) {
+    const n = hash(wx, wz, 77);
+    switch (theme) {
+      case "ice": return h >= 12 ? (n < 0.3 ? "scRock" : "scSnow") : "scGround";
+      case "lava": return fbm(wx / 7, wz / 7, 5) > 0.66 ? "scAccent" : (h >= 8 ? "scRock2" : "scGround");
+      case "desert": return h >= 3 ? "scSnow" : (n < 0.15 ? "scAccent" : "scGround");
+      case "neon": return "scGround";
+      default: return h >= 15 ? "scSnow" : h >= 10 ? (n < 0.5 ? "scRock" : "scRock2") : "scGround";
+    }
+  }
+  // 地中：地表の下 3 段は土、それより下は岩（メサは 2 段ごとの縞模様）
+  function underKey(theme, y, top) {
+    if (theme === "desert" && top - y > 1) return Math.floor(y / 2) % 2 ? "scRock" : "scRock2";
+    return top - y <= 3 ? "scSoil" : "scRock";
+  }
+
+  // ---- 物（木・サボテン・岩・塔・雲・浮島・ビル）：セル（格子）ごとに最大 1 個。周りの列から参照される ----
+  const CELL = { meadow: 7, desert: 8, ice: 7, lava: 8, sky: 11, neon: 16 };
+  function objectAt(ctx, cx, cz) {
+    const th = ctx.theme, C = CELL[th] || 7;
+    const h0 = hash(cx, cz, 101);
+    const x = cx * C + 1 + Math.floor(hash(cx, cz, 102) * (C - 2));
+    const z = cz * C + 1 + Math.floor(hash(cx, cz, 103) * (C - 2));
+    const d = ctx.dist(x, z);
+    const t = hash(cx, cz, 104);
+    if (th === "neon") {
+      // ビル：セルの中央に正方形。近くは低く、遠くほど高い
+      if (d < 4) return null;
+      const half = 2 + Math.floor(t * 3);
+      const bx = cx * C + 8, bz = cz * C + 8;
+      if (ctx.dist(bx, bz) < half + 3) return null;
+      const H = Math.round(6 + ramp(ctx.dist(bx, bz), 4, 20) * (8 + hash(cx, cz, 105) * 14));
+      return { kind: "tower", x: bx, z: bz, half, H, neon: ["scNeonA", "scNeonB", "scNeonC", "scNeonD"][Math.floor(hash(cx, cz, 106) * 4)] };
+    }
+    if (th === "sky") {
+      if (d < 4 || h0 > 0.75) return null;
+      const y = Math.round(-6 + hash(cx, cz, 107) * 26);
+      if (t < 0.3) return { kind: "islet", x, z, r: 2 + Math.floor(hash(cx, cz, 108) * 2), y: Math.min(y, 12) };
+      return { kind: "cloud", x, z, rx: 3 + Math.floor(hash(cx, cz, 109) * 4), rz: 2 + Math.floor(hash(cx, cz, 110) * 3), y };
+    }
+    if (d < 4 || h0 > 0.62) return null;
+    const gh = height(th, x, z, d);
+    if (gh === null) return null;
+    if (th === "desert") {
+      if (gh >= 3) return null;
+      if (t < 0.7) return { kind: "cactus", x, z, gh, H: 2 + Math.floor(hash(cx, cz, 111) * 3) };
+      return { kind: "palm", x, z, gh, H: 5 + Math.floor(hash(cx, cz, 112) * 2) };
+    }
+    if (th === "ice") {
+      if (gh >= 14) return null;
+      if (t < 0.25) return { kind: "spike", x, z, gh, H: 4 + Math.floor(hash(cx, cz, 113) * 6) };
+      return { kind: "pine", x, z, gh, H: 6 + Math.floor(hash(cx, cz, 114) * 3) };
+    }
+    if (th === "lava") {
+      if (t < 0.55) return { kind: "spire", x, z, gh, H: 5 + Math.floor(hash(cx, cz, 115) * 10) };
+      return { kind: "boulder", x, z, gh, r: 1 + Math.floor(hash(cx, cz, 116) * 2) };
+    }
+    // 草原：広葉樹・桜・岩
+    if (gh >= 10) return t < 0.4 ? { kind: "boulder", x, z, gh, r: 1 } : null;
+    if (t < 0.15) return { kind: "boulder", x, z, gh, r: 1 + Math.floor(hash(cx, cz, 117) * 2) };
+    return { kind: t < 0.35 ? "cherry" : "tree", x, z, gh, H: 4 + Math.floor(hash(cx, cz, 118) * 2) };
+  }
+
+  // 物がこの列に置くブロックを塗る（paint(y, key)）
+  function paintObject(o, wx, wz, paint) {
+    const B = CFG.BASE_Y;
+    const dx = wx - o.x, dz = wz - o.z, ad = Math.max(Math.abs(dx), Math.abs(dz)), e2 = dx * dx + dz * dz;
+    switch (o.kind) {
+      case "tree": case "cherry": {
+        const base = B + o.gh + 1, top = base + o.H;
+        if (dx === 0 && dz === 0) for (let y = base; y < top; y++) paint(y, o.kind === "cherry" ? "scTrunk2" : "scTrunk");
+        const lk = o.kind === "cherry" ? "scLeaves2" : "scLeaves";
+        for (let y = top - 2; y <= top + 1; y++) {
+          const rr = y >= top + 1 ? 1 : 2;
+          if (e2 <= rr * rr + (rr > 1 ? 1 : 0) && !(dx === 0 && dz === 0 && y < top)) paint(y, lk);
+        }
+        return;
+      }
+      case "pine": {
+        const base = B + o.gh + 1, top = base + o.H;
+        if (dx === 0 && dz === 0) for (let y = base; y < top - 1; y++) paint(y, "scTrunk");
+        for (let y = base + 2; y <= top; y++) {
+          const rr = Math.max(0, Math.round((top - y) * 0.45));
+          if (ad <= rr && e2 <= rr * rr + 1 && !(dx === 0 && dz === 0 && y < top - 1)) paint(y, (y - base) % 3 === 0 ? "scSnow" : "scLeaves");
+        }
+        return;
+      }
+      case "cactus": {
+        if (dx === 0 && dz === 0) for (let y = B + o.gh + 1; y <= B + o.gh + o.H; y++) paint(y, "scTrunk");
+        // 腕（高いサボテンだけ）
+        if (o.H >= 4 && Math.abs(dx) === 1 && dz === 0) paint(B + o.gh + 2 + (dx > 0 ? 0 : 1), "scTrunk");
+        return;
+      }
+      case "palm": {
+        const top = B + o.gh + o.H;
+        if (dx === 0 && dz === 0) for (let y = B + o.gh + 1; y <= top; y++) paint(y, "scTrunk2");
+        if ((dx === 0 || dz === 0) && ad <= 2 && ad > 0) paint(top + (ad === 2 ? 0 : 1), "scLeaves2");
+        if (dx === 0 && dz === 0) paint(top + 1, "scLeaves2");
+        return;
+      }
+      case "spike": {
+        const rr = o.H >= 7 ? 1 : 0;
+        if (ad > rr) return;
+        const H = ad === 0 ? o.H : Math.floor(o.H / 2);
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, "scAccent");
+        return;
+      }
+      case "spire": {
+        if (ad > 1) return;
+        const H = ad === 0 ? o.H : (Math.abs(dx) + Math.abs(dz) === 1 ? Math.floor(o.H * 0.45) : 1);
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, y === B + o.gh + o.H ? "scAccent" : "scTrunk");
+        return;
+      }
+      case "boulder": {
+        if (e2 > o.r * o.r + 1) return;
+        const H = e2 <= o.r * o.r - 1 ? o.r + 1 : 1;
+        for (let y = B + o.gh + 1; y <= B + o.gh + H; y++) paint(y, (wx + y + wz) % 3 ? "scRock" : "scRock2");
+        return;
+      }
+      case "cloud": {
+        const q = (dx * dx) / (o.rx * o.rx) + (dz * dz) / (o.rz * o.rz);
+        if (q > 1) return;
+        const y0 = B + o.y;
+        paint(y0, "scCloud");
+        if (q < 0.55) paint(y0 + 1, "scCloud");
+        if (q < 0.25) paint(y0 - 1, "scCloud");
+        return;
+      }
+      case "islet": {
+        if (e2 > o.r * o.r + 1) return;
+        const y0 = B + o.y;
+        paint(y0, "scGround");
+        const depth = Math.max(1, o.r + 1 - Math.round(Math.sqrt(e2)));
+        for (let k = 1; k <= depth; k++) paint(y0 - k, k === 1 ? "scSoil" : "scRock");
+        if (dx === 0 && dz === 0) { for (let y = y0 + 1; y <= y0 + 3; y++) paint(y, "scTrunk"); }
+        if (e2 <= 2 && !(dx === 0 && dz === 0)) { paint(y0 + 3, "scLeaves"); paint(y0 + 4, "scLeaves"); }
+        if (dx === 0 && dz === 0) { paint(y0 + 4, "scLeaves"); paint(y0 + 5, "scLeaves"); }
+        return;
+      }
+      case "tower": {
+        if (ad > o.half) return;
+        const y0 = B, top = B + o.H;
+        const edge = ad === o.half;
+        for (let y = y0; y <= top; y++) {
+          let k = "scRock";
+          if (edge) {
+            const lvl = y - y0;
+            if (lvl % 4 === 3) k = o.neon;                               // 階ごとのネオンの帯
+            else if ((dx + dz + 64) % 2 === 0 && lvl % 4 !== 0) k = "scGlass"; // 窓
+          }
+          if (y === top) k = ad === 0 ? o.neon : (edge ? o.neon : "scRock2"); // 屋上
+          paint(y, k);
+        }
+        return;
+      }
+    }
+  }
+
+  function column(ctx, wx, wz) {
+    const th = ctx.theme;
+    const fy = ctx.fy, cy = ctx.cy;
+    const N = cy - fy + 1;
+    const col = new Array(N).fill(null);
+    const paint = (y, key) => { if (y >= fy && y <= cy) col[y - fy] = key; };
+    const d = ctx.dist(wx, wz);
+    const h = height(th, wx, wz, d);
+    if (h !== null) {
+      const top = CFG.BASE_Y + h;
+      // 崖の側面に穴が開かないよう、4 近傍の低い地表の 1 段下まで埋める
+      let lo = top - 3;
+      for (const q of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const h2 = height(th, wx + q[0], wz + q[1], ctx.dist(wx + q[0], wz + q[1]));
+        if (h2 !== null && CFG.BASE_Y + h2 - 1 < lo) lo = CFG.BASE_Y + h2 - 1;
+      }
+      for (let y = Math.max(fy, lo); y < top; y++) paint(y, underKey(th, y, top));
+      if (th === "neon") {
+        // 道路（16 マスごと）と中央線
+        const mx = ((wx % 16) + 16) % 16, mz = ((wz % 16) + 16) % 16;
+        const road = mx < 3 || mz < 3;
+        paint(top, road ? ((mx === 1 && mz >= 3 && wz % 4 !== 0) || (mz === 1 && mx >= 3 && wx % 4 !== 0) ? "scLine" : "scRoad") : "scGround");
+      } else paint(top, surfaceKey(th, h, wx, wz));
+      // 草花・枯れ草（地面の上に 1 ブロック）
+      if (th !== "neon" && th !== "lava" && d >= 3) {
+        const f = hash(wx, wz, 55);
+        if (f < (th === "meadow" ? 0.07 : 0.02) && h < 10) paint(top + 1, f < 0.03 ? "scFlower" : "scFlower2");
+      }
+    }
+    const C = CELL[th] || 7;
+    const ccx = Math.floor(wx / C), ccz = Math.floor(wz / C);
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      const o = objectAt(ctx, ccx + ox, ccz + oz);
+      if (o) paintObject(o, wx, wz, paint);
+    }
+    // 区間にまとめる
+    const out = [];
+    for (let k = 0; k < N; k++) {
+      if (col[k] === null) continue;
+      const last = out[out.length - 1];
+      if (last && last[2] === col[k] && last[1] === fy + k - 1) last[1]++;
+      else out.push([fy + k, fy + k, col[k]]);
+    }
+    return out;
+  }
+  return { column, height, hash };
+})();
 
 // アリーナごとに 1 つ作る
 //  高速化：前回このアリーナに「どの列のどの高さまで何を置いたか」を覚えておき、次のホールでは差分だけ書き換える
@@ -505,8 +757,11 @@ const BuilderStatic = {
 function makeBuilder(arena) {
   let job = null;
   const MW = CFG.MAX_HOLE_W, ML = CFG.MAX_HOLE_L;
+  const M = BuilderStatic.margin(); // 周りの景色の幅（列）。生成範囲は [-M, W+M) × [-M, L+M)
+  const RW = MW + 2 * M, RL = ML + 2 * M;
   // 列ごとの記録（ワールドに残っている非 Air の範囲）。known=false の列は中身不明（全掃除が必要）
-  const rec = { known: new Uint8Array(MW * ML), lo: new Int16Array(MW * ML), hi: new Int16Array(MW * ML), top: new Int16Array(MW * ML), soil: new Array(MW * ML).fill(null) };
+  //   sig = 景色の列の中身（同じなら書き込みゼロ）
+  const rec = { known: new Uint8Array(RW * RL), lo: new Int16Array(RW * RL), hi: new Int16Array(RW * RL), top: new Int16Array(RW * RL), soil: new Array(RW * RL).fill(null), sig: new Array(RW * RL).fill(null) };
   let lastExtent = [MW, ML]; // 起動直後は最大範囲が不明
 
   function floorY() { return BuilderStatic.floorY(); }
@@ -532,8 +787,16 @@ function makeBuilder(arena) {
     const prev = lastExtent || [0, 0];
     const EW = Math.max(grid.W, prev[0]), EL = Math.max(grid.L, prev[1]);
     const T = (k) => Blocks.theme(grid.theme, k);
+    const TW = EW + 2 * M, TL = EL + 2 * M;
+    const W = grid.W, L = grid.L;
     job = {
-      grid, EW, EL, total: EW * EL, next: 0, deferred: [], deferredSince: 0,
+      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0,
+      // 景色：片付け（W=0）の時は作らない
+      scenery: M > 0 && W > 0 ? {
+        theme: grid.theme || "meadow", fy: floorY(), cy: clearTop(),
+        dist: (wx, wz) => { const lx = wx - arena.x, lz = wz - arena.z; return Math.max(-lx, lx - (W - 1), -lz, lz - (L - 1)); },
+      } : null,
+      scBlocks: {},
       loadedChunks: {}, startedAt: U.nowMs(), done: false, forced: false,
       blocks: {
         soil: T("soil"), sandSoil: T("sandSoil"), trunk: T("trunk"), leaves: T("leaves"), wall: T("wall"),
@@ -568,21 +831,51 @@ function makeBuilder(arena) {
     return g.s[j] === SURF.VOID ? null : CFG.BASE_Y + g.h[j];
   }
 
-  // 1 列 (x,z) を設置。戻り値 = 設置したブロック数（予算計算用）
+  // 景色の 1 列：前回と同じ中身なら何もしない。違えば、新しい区間を置き、それ以外の前回の範囲を Air に
+  function scBlock(key) {
+    if (!job.scBlocks[key]) job.scBlocks[key] = Blocks.theme(job.scenery.theme, key);
+    return job.scBlocks[key];
+  }
+  function buildScenery(ri, wx, wz, known, pLo, pHi) {
+    const segs = Scenery.column(job.scenery, wx, wz);
+    let sig = "";
+    for (const sg of segs) { sg[2] = scBlock(sg[2]); sig += sg[0] + "," + sg[1] + "," + sg[2] + ";"; } // 実名で比較（テーマが変われば書き直す）
+    if (known && rec.sig[ri] === sig) return 0;
+    let n = 0;
+    if (pHi >= pLo) {
+      let y = pLo;
+      for (const sg of segs) {
+        if (y > pHi) break;
+        if (sg[0] > y) n += rect(wx, y, wz, Math.min(pHi, sg[0] - 1), "Air");
+        y = Math.max(y, sg[1] + 1);
+      }
+      if (y <= pHi) n += rect(wx, y, wz, pHi, "Air");
+    }
+    for (const sg of segs) n += rect(wx, sg[0], wz, sg[1], sg[2]);
+    rec.known[ri] = 1;
+    rec.lo[ri] = segs.length ? segs[0][0] : 0; rec.hi[ri] = segs.length ? segs[segs.length - 1][1] : -1;
+    rec.top[ri] = 0; rec.soil[ri] = null; rec.sig[ri] = sig;
+    return n;
+  }
+
+  // 1 列を設置。ci は生成範囲 [-M, EW+M) × [-M, EL+M) の通し番号。戻り値 = 設置したブロック数（予算計算用）
+  function colXZ(ci) { return [ci % job.TW - M, Math.floor(ci / job.TW) - M]; }
   function buildColumn(ci) {
     const g = job.grid;
-    const x = ci % job.EW, z = Math.floor(ci / job.EW);
+    const xz = colXZ(ci), x = xz[0], z = xz[1];
     const wx = arena.x + x, wz = arena.z + z;
     const fy = floorY(), cy = clearTop();
-    const ri = x < MW && z < ML ? z * MW + x : -1;
-    const known = ri >= 0 && rec.known[ri] === 1;
+    const ri = (z + M) * RW + (x + M);
+    const known = rec.known[ri] === 1;
     const pLo = known ? rec.lo[ri] : fy, pHi = known ? rec.hi[ri] : cy; // 前回の非 Air 範囲（不明なら全部）
     const pTop = known ? rec.top[ri] : null, pSoil = known ? rec.soil[ri] : null;
-    const out = x >= g.W || z >= g.L;
+    const out = x < 0 || z < 0 || x >= g.W || z >= g.L;
+    // コースの外：景色の範囲なら景色、それより外（前のホールの方が大きかった所）は掃除
+    if (out && job.scenery && x >= -M && z >= -M && x < g.W + M && z < g.L + M) return buildScenery(ri, wx, wz, known, pLo, pHi);
     const i = out ? -1 : z * g.W + x;
     const hasDeck = i >= 0 && g.deckH[i] !== NO_DECK;
     let n = 0;
-    const save = (lo, hi, top, soil) => { if (ri < 0) return; rec.known[ri] = 1; rec.lo[ri] = lo; rec.hi[ri] = hi; rec.top[ri] = top; rec.soil[ri] = soil; };
+    const save = (lo, hi, top, soil) => { rec.known[ri] = 1; rec.lo[ri] = lo; rec.hi[ri] = hi; rec.top[ri] = top; rec.soil[ri] = soil; rec.sig[ri] = null; };
     if (out || g.s[i] === SURF.VOID) {
       // 空っぽの列（範囲外・空中島の隙間・橋だけの奈落）：前回の残骸を消す
       if (pHi >= pLo) n += rect(wx, pLo, wz, pHi, "Air");
@@ -656,8 +949,8 @@ function makeBuilder(arena) {
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
-      const x = ci % job.EW, z = Math.floor(ci / job.EW);
-      if (!force && !chunkLoaded(arena.x + x, arena.z + z)) return false;
+      const xz = colXZ(ci);
+      if (!force && !chunkLoaded(arena.x + xz[0], arena.z + xz[1])) return false;
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
@@ -685,7 +978,7 @@ function makeBuilder(arena) {
     if (job.deferred.length && job.next >= job.total) {
       let sx = 0, sz = 0;
       const k = Math.min(job.deferred.length, 200);
-      for (let j = 0; j < k; j++) { const ci = job.deferred[j]; sx += ci % job.EW; sz += Math.floor(ci / job.EW); }
+      for (let j = 0; j < k; j++) { const xz = colXZ(job.deferred[j]); sx += xz[0]; sz += xz[1]; }
       res.needViewerAt = [arena.x + sx / k, arena.z + sz / k];
     }
     return res;

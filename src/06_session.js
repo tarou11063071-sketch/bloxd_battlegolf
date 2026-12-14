@@ -362,6 +362,9 @@ const Core = (() => {
     }
   }
 
+  // アニメーションを当てるエンティティ（CPU は Person メッシュ、人はプレイヤー本人）
+  function animEnt(pid) { return Virt.has(pid) ? Cpu.meshOf(pid) : pid; }
+
   function shotClub(pid, pl, s) { return clubBySlot(currentSlot(pid)) || suggestClub(s, pl); }
 
   function enterAim(s, pl) {
@@ -375,6 +378,7 @@ const Core = (() => {
     pl.shot = { state: "aim", club, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
     updatePrediction(s, pl, 1);
     updateMapCamera(s, pl, true);
+    Anim.address(animEnt(pid));
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
     UI.msg(pid, "🎯 方向指定：←/→ ボタン（またはマウス）で向き調整・1〜4 でクラブ変更 → もう一度押してパワーへ（X でキャンセル）", "#ffffaa");
   }
@@ -390,6 +394,7 @@ const Core = (() => {
     sh.start = U.nowMs();
     sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
+    Anim.backswing(animEnt(pid), club.putter, 1); // テークバック → トップで止まる
     // 打つ方向を後ろから見るカメラ
     const b = pl.ball.pos, d = sh.dir;
     const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 20, b[1], b[2] + d[1] * 20];
@@ -404,6 +409,7 @@ const Core = (() => {
     MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
     pl.shot = { state: "idle" };
     UI.clearGauge(pl.pid);
+    Anim.stop(animEnt(pl.pid));
     A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
     if (msg) UI.flying(pl.pid, msg);
   }
@@ -528,6 +534,7 @@ const Core = (() => {
     if (s.rules.modifyShot) opts = s.rules.modifyShot(s, pl, opts, false) || opts;
     BallPhysics.launch(pl.ball, dir, opts);
     pl.ball.blasted = false;
+    Anim.downswing(animEnt(pid), club.putter, power); // ダウンスイング → インパクト → フィニッシュ
     pl.lastShot = { club, power, just, curve, start: pl.lastShotPos.slice(), lie, special: opts.special || null, over: !!over };
     if (over) { for (const id of s.order) UI.big(id, (id === pid ? "" : pl.name + " ") + "📯 パワー暴走！ 打ちすぎた！", 1500, "#ffaa55"); }
     const p = pl.lastShotPos;
@@ -680,6 +687,7 @@ const Core = (() => {
     const lab = scoreLabel(strokes, par);
     const cup = s.course.cupPos();
     Fx.fireworks(cup, strokes <= par - 1 ? 9 : 6);
+    Anim.cheer(animEnt(pid));
     Fx.sound(null, CFG.SFX.fanfare, 1, strokes < par ? 1.2 : 1, cup, 80);
     for (const id of s.order) UI.big(id, (id === pid ? "カップイン！ " : pl.name + " ") + lab.t, 2200, lab.c);
     UI.broadcastIn(s.order, "🏆 " + pl.name + " が " + strokes + " 打でカップイン（" + lab.t + "）" + (dunk ? " ダイレクトイン！" : ""), lab.c);
@@ -928,6 +936,7 @@ const Core = (() => {
   }
 
   return {
+    animEnt,
     start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
     sessionOf, get, all, tag, builderOf, arenaBusy: (mode) => !!builders[mode] && builders[mode].busy(), pname, giveClubs, clearExtraSlots,
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,

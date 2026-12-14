@@ -22,7 +22,8 @@ const Main = (() => {
     const out = Hub.regions();
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
-      out.push([[a.x - 4, BuilderStatic.floorY() - 4, a.z - 4], [a.x + CFG.MAX_HOLE_W + 4, BuilderStatic.clearTop() + 45, a.z + CFG.MAX_HOLE_L + 4]]);
+      const e = BuilderStatic.extent();
+      out.push([[a.x + e.x0 - 4, BuilderStatic.floorY() - 4, a.z + e.z0 - 4], [a.x + e.x1 + 4, BuilderStatic.clearTop() + 45, a.z + e.z1 + 4]]);
     }
     return out;
   }

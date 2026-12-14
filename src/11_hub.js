@@ -396,7 +396,8 @@ const Hub = (() => {
   function isProtected(x, y, z) {
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
-      if (x >= a.x - 2 && x <= a.x + CFG.MAX_HOLE_W + 2 && z >= a.z - 2 && z <= a.z + CFG.MAX_HOLE_L + 2 &&
+      const e = BuilderStatic.extent();
+      if (x >= a.x + e.x0 - 2 && x <= a.x + e.x1 + 2 && z >= a.z + e.z0 - 2 && z <= a.z + e.z1 + 2 &&
           y >= BuilderStatic.floorY() - 1 && y <= BuilderStatic.clearTop() + 6) return true;
     }
     const inDisc = (c, r) => Math.abs(x - c[0]) <= r + 2 && Math.abs(z - c[2]) <= r + 2 && y >= c[1] - 5 && y <= c[1] + CFG.WALL_HEIGHT + 3;

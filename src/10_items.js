@@ -54,12 +54,85 @@ const BItems = (() => {
   }
   function heading(dir) { const l = Math.hypot(dir[0], dir[2]) || 1; return [dir[0] / l, dir[2] / l]; }
 
+  // ---------------- 体に付ける見た目（ノードアタッチメント。期限が来たら playerFxTick が外す） ----------------
+  //   右腕は人ならアイテム・CPU ならクラブを持つので使わない
+  function attach(pl, node, type, opts, offset, ms) {
+    const e = Core.animEnt(pl.pid);
+    if (e === null || e === undefined || !A.has("updateEntityNodeMeshAttachment")) return;
+    try { api.updateEntityNodeMeshAttachment(e, node, type, opts, offset || [0, 0, 0], [0, 0, 0]); } catch (err) { return; }
+    const f = fxOf(pl);
+    (f.att = f.att || {})[node] = now() + ms;
+  }
+  function detachAll(pl, onlyExpired) {
+    const f = fxOf(pl);
+    if (!f.att) return;
+    const T = now();
+    const e = Core.animEnt(pl.pid);
+    for (const node of Object.keys(f.att)) {
+      if (onlyExpired && f.att[node] > T) continue;
+      delete f.att[node];
+      if (e !== null && e !== undefined) A.quiet("updateEntityNodeMeshAttachment", e, node, null);
+    }
+  }
+
+  // ---------------- 地雷（爆弾ブロック＋点滅ランプ） ----------------
+  function killMine(m) { MeshMgr.destroy(m.mesh); MeshMgr.destroy(m.lamp); }
+
+  // ---------------- ゴルフカート（乗り物が出せない時・CPU 用の組み立てモデル） ----------------
+  //   白い車体・緑の屋根・4 本の柱・4 輪・シート。追従は moveCart で全パーツを動かす
+  const CART_PARTS = [
+    // [dx, dy(地面から中心), dz, w, h, d, diffuse, emissive]
+    [0, 0.55, 0, 1.3, 0.45, 2.0, [0.95, 0.95, 0.95], [0.35, 0.35, 0.35]],      // 車体
+    [0, 0.95, -0.45, 1.2, 0.35, 0.7, [0.15, 0.45, 0.2], [0.05, 0.2, 0.08]],     // シート
+    [0, 1.25, -0.8, 1.2, 0.6, 0.15, [0.15, 0.45, 0.2], [0.05, 0.2, 0.08]],      // 背もたれ
+    [0, 2.25, 0, 1.45, 0.12, 2.1, [0.2, 0.7, 0.3], [0.08, 0.35, 0.12]],         // 屋根
+    [0.6, 1.55, 0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],     // 柱 ×4
+    [-0.6, 1.55, 0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [0.6, 1.55, -0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [-0.6, 1.55, -0.9, 0.08, 1.3, 0.08, [0.85, 0.85, 0.85], [0.3, 0.3, 0.3]],
+    [0.68, 0.25, 0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],              // 車輪 ×4
+    [-0.68, 0.25, 0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [0.68, 0.25, -0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [-0.68, 0.25, -0.7, 0.22, 0.5, 0.5, [0.1, 0.1, 0.1], [0, 0, 0]],
+    [0, 0.75, 1.02, 0.5, 0.2, 0.05, [1, 0.95, 0.5], [1, 0.9, 0.3]],              // ライト
+  ];
+  function cartPartPos(p, part, dir) {
+    // 進行方向 dir=[dx,dz] に合わせて車体ローカル (dx,dz) を回す（Box 自体は回らないので幅と奥行きは近似）
+    const fx = dir[0], fz = dir[1];
+    const x = p[0] + part[0] * fz + part[2] * fx;
+    const z = p[2] - part[0] * fx + part[2] * fz;
+    return [x, meshY(p[1] + part[1], part[4]), z];
+  }
+  function buildCart(s, p, ttl) {
+    const ids = [];
+    for (const part of CART_PARTS) {
+      const id = MeshMgr.createTemp(fxTag(s), "Box", { width: part[3], height: part[4], depth: part[5], diffuseColor: part[6], emissiveColor: part[7] },
+        cartPartPos(p, part, [0, 1]), ttl);
+      ids.push(id);
+    }
+    return ids;
+  }
+  function moveCart(ids, p, dir) {
+    for (let k = 0; k < ids.length; k++) if (ids[k] !== null && MeshMgr.exists(ids[k])) MeshMgr.move(ids[k], cartPartPos(p, CART_PARTS[k], dir));
+  }
+  function endCart(pl) {
+    const f = fxOf(pl);
+    if (f.cartVehicle !== undefined && f.cartVehicle !== null) {
+      A.quiet("exitPlayerVehicle", pl.pid);
+      MeshMgr.destroy(f.cartVehicle);
+    }
+    f.cartVehicle = null;
+    if (f.cartMeshes) for (const id of f.cartMeshes) MeshMgr.destroy(id);
+    f.cartMeshes = null;
+  }
+
   // ---------------- セッション / ホール ----------------
   function initSession(s) { st(s); }
 
   function clearHole(s) {
     const t = st(s);
     removeAllWalls(s);
+    for (const pid of s.order) if (s.P[pid]) { endCart(s.P[pid]); s.P[pid].fx.cartUntil = 0; }
     t.proj = []; t.mines = []; t.tornados = []; t.lasers = []; t.boxes = []; t.cps = []; // メッシュは Core が prefix で削除
   }
 
@@ -71,6 +144,8 @@ const BItems = (() => {
   function resetFx(s, pl) {
     const f = fxOf(pl);
     if (f.ghostOn) A.quiet("setPlayerOpacity", pl.pid, 1);
+    endCart(pl);
+    detachAll(pl, false);
     pl.fx = {};
     applyMove(pl, true);
   }
@@ -257,10 +332,17 @@ const BItems = (() => {
     if (p) {
       // 氷ブロック（4 枚の板 + 天井で閉じ込める見た目）
       const c = [p[0], p[1], p[2]];
-      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, diffuseColor: [0.6, 0.85, 1], emissiveColor: [0.3, 0.55, 0.8] },
+      const ice = Blocks.get("ice");
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.4, height: 2.3, depth: 1.4, texture: ice, diffuseColor: [0.75, 0.9, 1], emissiveColor: [0.3, 0.55, 0.8] },
         [c[0], meshY(c[1] + 1.05, 2.3), c[2]], F.FREEZE_MS);
-      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
+      MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 0.3, depth: 1.6, texture: ice, diffuseColor: [0.85, 0.95, 1], emissiveColor: [0.5, 0.7, 0.9] },
         [c[0], meshY(c[1] + 2.3, 0.3), c[2]], F.FREEZE_MS);
+      // 足元の氷のトゲ（4 本）
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 2 + 0.6;
+        MeshMgr.createTemp(fxTag(s), "Box", { width: 0.3, height: 0.9, depth: 0.3, texture: ice, diffuseColor: [0.8, 0.95, 1], emissiveColor: [0.4, 0.6, 0.9] },
+          [c[0] + Math.cos(a) * 1.1, meshY(c[1] + 0.45, 0.9), c[2] + Math.sin(a) * 1.1], F.FREEZE_MS);
+      }
     }
     UI.big(pl.pid, "❄ 氷漬け！", 1500, "#99ddff");
     applyMove(pl, true);
@@ -350,8 +432,16 @@ const BItems = (() => {
     if (up) { const h = Math.sqrt(d[0] * d[0] + d[2] * d[2]) || 1; d = [d[0] / h, Math.max(d[1], 0) + up, d[2] / h]; const l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); d = [d[0] / l, d[1] / l, d[2] / l]; }
     const p = [e.eye[0] + d[0] * 1.0, e.eye[1] + d[1] * 1.0 - 0.2, e.eye[2] + d[2] * 1.0];
     const ttl = Math.round((range / speed) * 1000) + 3000;
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size * (kind === "rocket" ? 2.2 : 1), diffuseColor: color, emissiveColor: color }, p, ttl);
-    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, traveled: 0, range, target: target || null });
+    // 見た目：ロケット＝金属の胴体＋赤い弾頭、フリーズボム＝氷の結晶ブロック、トルネードボム＝白い綿ブロック
+    let mesh = null, head = null;
+    if (kind === "rocket") {
+      mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, texture: Blocks.get("metalBlk"), diffuseColor: [0.8, 0.8, 0.85], emissiveColor: [0.2, 0.2, 0.2] }, p, ttl);
+      head = MeshMgr.createTemp(fxTag(s), "Box", { width: size * 0.7, height: size * 0.7, depth: size * 0.7, diffuseColor: color, emissiveColor: color }, p, ttl);
+    } else {
+      mesh = MeshMgr.createTemp(fxTag(s), "BloxdBlock", { blockName: Blocks.get(kind === "freeze" ? "iceBomb" : "puffBlk"), size }, p, ttl);
+    }
+    if (mesh === null) mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: size, height: size, depth: size, diffuseColor: color, emissiveColor: color }, p, ttl);
+    st(s).proj.push({ kind, owner: pl.pid, pos: p, vel: [d[0] * speed, d[1] * speed, d[2] * speed], speed, gravity, mesh, head, traveled: 0, range, target: target || null });
   }
 
   function projTick(s, ms) {
@@ -397,9 +487,17 @@ const BItems = (() => {
       }
       if (!hit && pr.traveled > pr.range) hit = pr.kind === "rocket" ? "air" : "ground";
       MeshMgr.move(pr.mesh, pr.pos);
-      if (pr.kind === "rocket") Fx.trail(pr.pos);
+      if (pr.head !== null && pr.head !== undefined) {
+        const vl = Math.sqrt(pr.vel[0] ** 2 + pr.vel[1] ** 2 + pr.vel[2] ** 2) || 1;
+        MeshMgr.move(pr.head, [pr.pos[0] + pr.vel[0] / vl * 0.45, pr.pos[1] + pr.vel[1] / vl * 0.45, pr.pos[2] + pr.vel[2] / vl * 0.45]);
+      }
+      if (pr.kind === "rocket") {
+        Fx.trail(pr.pos);
+        Fx.particles({ texture: "pixel_puff_6", pos1: pr.pos, pos2: pr.pos, life0: 0.2, life1: 0.4, pow0: 0.2, pow1: 0.5, size0: 0.25, size1: 0.45, gravity: [0, 0.5, 0], count: 2,
+          colors: [{ timeFraction: 0, minColor: [255, 150, 40, 1], maxColor: [255, 230, 120, 1] }] });
+      } else if ((st(s).accFx | 0) % 2 === 0) Fx.dot(pr.pos, pr.kind === "freeze" ? [150, 220, 255] : [230, 230, 240], 0.25);
       if (!hit) { keep.push(pr); continue; }
-      MeshMgr.destroy(pr.mesh);
+      MeshMgr.destroy(pr.mesh); MeshMgr.destroy(pr.head);
       if (hit === "void") continue;
       if (hit === "shield") { Fx.burst(pr.pos, [120, 200, 255], 30, 5); UI.flyingThrottled(pr.target, "電磁シールドがロケットを防いだ！"); continue; }
       if (pr.kind === "rocket") explodeAt(s, pr.pos, F.BLAST_R, pr.owner, 14, F.STUN_ROCKET_MS);
@@ -415,7 +513,7 @@ const BItems = (() => {
     Fx.particles({ texture: "snowflake", pos1: [p[0] - F.BLAST_R, p[1], p[2] - F.BLAST_R], pos2: [p[0] + F.BLAST_R, p[1] + 2, p[2] + F.BLAST_R],
       life0: 0.8, life1: 1.5, pow0: 0.5, pow1: 1.5, size0: 0.2, size1: 0.35, gravity: [0, -1, 0], count: 60,
       colors: [{ timeFraction: 0, minColor: [200, 240, 255, 1], maxColor: [255, 255, 255, 1] }] });
-    MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
+    MeshMgr.createTemp(fxTag(s), "Box", { width: F.BLAST_R * 1.6, height: 0.15, depth: F.BLAST_R * 1.6, texture: Blocks.get("ice"), diffuseColor: [0.7, 0.9, 1], emissiveColor: [0.4, 0.7, 1] },
       [p[0], meshY(p[1] + 0.08, 0.15), p[2]], F.FREEZE_MS);
     Fx.sound(null, CFG.SFX.freeze, 1, 0.8, p, 50);
     for (const pid of enemies(s, owner)) {
@@ -431,9 +529,15 @@ const BItems = (() => {
 
   // ---------------- 竜巻 ----------------
   function spawnTornado(s, p, owner) {
-    const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.6, height: 9, depth: 1.6, diffuseColor: [0.75, 0.75, 0.8], emissiveColor: [0.35, 0.35, 0.4], autoRotate: true },
-      [p[0], meshY(p[1] + 4.5, 9), p[2]], F.TORNADO_MS);
-    st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, mesh, hitAt: {}, ballAt: {} });
+    // じょうご形：下が細く上が太い回転する 5 段
+    const meshes = [];
+    for (let k = 0; k < 5; k++) {
+      const w = 0.9 + k * 0.75, h = 2.0, y = p[1] + 1 + k * 2;
+      const g = 0.62 + k * 0.06;
+      meshes.push(MeshMgr.createTemp(fxTag(s), "Box", { width: w, height: h, depth: w, diffuseColor: [g, g, g + 0.05], emissiveColor: [g * 0.45, g * 0.45, g * 0.5], autoRotate: true },
+        [p[0], meshY(y, h), p[2]], F.TORNADO_MS));
+    }
+    st(s).tornados.push({ pos: p.slice(), owner, until: now() + F.TORNADO_MS, meshes, hitAt: {}, ballAt: {} });
     Fx.sound(null, CFG.SFX.horn, 0.8, 0.6, p, 50);
   }
   function randDir() { const a = Math.random() * Math.PI * 2; return [Math.cos(a), Math.sin(a)]; }
@@ -441,7 +545,13 @@ const BItems = (() => {
     const t = st(s);
     const T = now();
     t.tornados = t.tornados.filter((tn) => {
-      if (T >= tn.until) { MeshMgr.destroy(tn.mesh); return false; }
+      if (T >= tn.until) { for (const m of tn.meshes) MeshMgr.destroy(m); return false; }
+      // 段ごとに少しずつ揺らす
+      const wob = (T % 1200) / 1200 * Math.PI * 2;
+      for (let k = 0; k < tn.meshes.length; k++) {
+        const r = 0.15 + k * 0.12;
+        MeshMgr.move(tn.meshes[k], [tn.pos[0] + Math.cos(wob + k) * r, meshY(tn.pos[1] + 1 + k * 2, 2), tn.pos[2] + Math.sin(wob + k) * r]);
+      }
       const p = tn.pos;
       if ((t.accFx | 0) === 0) {
         for (let k = 0; k < 3; k++) {
@@ -476,22 +586,29 @@ const BItems = (() => {
     const t = st(s);
     const T = now();
     t.mines = t.mines.filter((m) => {
-      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) return false;
-      if (T > m.expire) { MeshMgr.destroy(m.mesh); return false; }
+      if (m.mesh !== null && !MeshMgr.exists(m.mesh)) { killMine(m); return false; }
+      if (T > m.expire) { killMine(m); return false; }
       if (T < m.armAt) return true;
+      // 起動中：赤いランプが点滅（1 秒周期）＋小さな火花
+      const blink = Math.floor((T - m.armAt) / 500) % 2 === 0;
+      if (blink !== m.blink) {
+        m.blink = blink;
+        MeshMgr.update(m.lamp, "Box", { width: 0.2, height: 0.12, depth: 0.2, diffuseColor: blink ? [1, 0.1, 0.1] : [0.3, 0.05, 0.05], emissiveColor: blink ? [1, 0, 0] : [0.1, 0, 0] });
+        if (blink && (t.accFx | 0) % 3 === 0) Fx.dot([m.pos[0], m.pos[1] + 0.55, m.pos[2]], [255, 40, 40], 0.25);
+      }
       for (const pid of enemies(s, m.owner)) {
         const pl = s.P[pid];
         const q = posOf(pid);
         if (!q || Math.abs(q[1] - m.pos[1]) > 1.8) continue;
         const d = hdist(q, m.pos);
         if (d <= F.MINE_DISARM_R && A.quiet("isPlayerCrouching", pid) === true) {
-          MeshMgr.destroy(m.mesh);
+          killMine(m);
           Fx.burst([m.pos[0], m.pos[1] + 0.3, m.pos[2]], [200, 200, 200], 15, 2);
           UI.big(pid, "🔧 地雷を解除した！", 1200, "#aaffaa");
           return false;
         }
         if (d > F.MINE_R || ghost(pl)) continue;
-        MeshMgr.destroy(m.mesh);
+        killMine(m);
         Fx.explosion([m.pos[0], m.pos[1] + 0.3, m.pos[2]], 2.5, fxTag(s));
         if (!protectedFrom(pl, "item")) {
           A.quiet("setVelocity", pid, U.rand(-2, 2), 24, U.rand(-2, 2));
@@ -541,7 +658,7 @@ const BItems = (() => {
     let speed = 1, jump = 8;
     if ((f.freezeUntil || 0) > T || (f.stunUntil || 0) > T) { speed = 0.02; jump = 0; }
     else {
-      if ((f.cartUntil || 0) > T) speed = Math.max(speed, F.CART_SPEED);
+      if ((f.cartUntil || 0) > T) speed = Math.max(speed, f.cartVehicle ? F.CART_SPEED_VEHICLE : F.CART_SPEED);
       if ((f.coffeeUntil || 0) > T) speed = Math.max(speed, F.COFFEE_SPEED);
       if ((f.boostUntil || 0) > T) speed = Math.max(speed, B.CLUB_BOOST);
     }
@@ -563,7 +680,17 @@ const BItems = (() => {
       if ((f.cartUntil || 0) > T) {
         const p = posOf(pid);
         if (p) {
-          if (MeshMgr.exists(f.cartMesh)) MeshMgr.move(f.cartMesh, [p[0], meshY(p[1] + 0.35, 0.7), p[2]]);
+          if (f.cartMeshes) {
+            // 進行方向：前回位置からの移動方向（止まっている時は向きを保つ）
+            const lp = f.cartLast || p;
+            const dx = p[0] - lp[0], dz = p[2] - lp[2], dl = Math.hypot(dx, dz);
+            if (dl > 0.05) f.cartDir = [dx / dl, dz / dl];
+            f.cartLast = p;
+            moveCart(f.cartMeshes, p, f.cartDir || [0, 1]);
+            if ((t.accFx | 0) % 2 === 0 && dl > 0.1) Fx.particles({ texture: "pixel_puff_6", pos1: [p[0] - 0.3, p[1] + 0.1, p[2] - 0.3], pos2: [p[0] + 0.3, p[1] + 0.3, p[2] + 0.3],
+              life0: 0.3, life1: 0.6, pow0: 0.2, pow1: 0.6, size0: 0.25, size1: 0.4, gravity: [0, 1, 0], count: 3,
+              colors: [{ timeFraction: 0, minColor: [200, 200, 200, 0.7], maxColor: [240, 240, 240, 0.7] }] });
+          }
           for (const qid of enemies(s, pid)) {
             const q = posOf(qid);
             const key = pid + ">" + qid;
@@ -576,7 +703,8 @@ const BItems = (() => {
             }
           }
         }
-      } else if (f.cartMesh !== undefined && f.cartMesh !== null) { MeshMgr.destroy(f.cartMesh); f.cartMesh = null; }
+      } else if (f.cartMeshes || (f.cartVehicle !== undefined && f.cartVehicle !== null)) endCart(pl);
+      if (f.att) detachAll(pl, true);
       // ダイブ中：ぶつかった敵からアイテムを奪う
       if (diving(pl) && !f.stoleThisDive) {
         const p = posOf(pid);
@@ -726,7 +854,7 @@ const BItems = (() => {
     // 1. ロケットランチャー：照準の近く（いなければ最寄り）の敵をロックオンして追尾ミサイル
     rocket(s, pl) {
       const tgt = aimedEnemy(s, pl, F.ROCKET_LOCK_DEG, F.ROCKET_RANGE) || nearestEnemy(s, pl, 50);
-      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.4, F.ROCKET_RANGE, tgt ? tgt.pid : null);
+      launchProj(s, pl, "rocket", F.ROCKET_SPEED, 0, 0, [1, 0.25, 0.1], 0.45, F.ROCKET_RANGE, tgt ? tgt.pid : null);
       Fx.sound(null, CFG.SFX.boom, 0.5, 1.6, posOf(pl.pid) || undefined, 40);
       if (tgt) { UI.flying(pl.pid, "🎯 " + tgt.name + " をロックオン！"); UI.big(tgt.pid, "⚠ ロケットに狙われている！ ダイブで避けろ！", 1500, "#ff5544"); }
     },
@@ -756,20 +884,35 @@ const BItems = (() => {
       const p = posOf(pl.pid);
       const t = st(s);
       const mine = t.mines.filter((m) => m.owner === pl.pid);
-      if (mine.length >= F.MINE_MAX) { const old = mine[0]; MeshMgr.destroy(old.mesh); t.mines = t.mines.filter((m) => m !== old); }
-      const mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.14, depth: 0.7, diffuseColor: [0.6, 0.1, 0.1], emissiveColor: [0.5, 0.05, 0.05] },
-        [p[0], meshY(p[1] + 0.08, 0.14), p[2]], F.MINE_TTL_MS);
-      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, expire: now() + F.MINE_TTL_MS });
+      if (mine.length >= F.MINE_MAX) { const old = mine[0]; killMine(old); t.mines = t.mines.filter((m) => m !== old); }
+      // 地面に置かれた爆弾ブロック（小さめ）＋上に点滅ランプ。ブロックが出せなければ赤い円盤
+      let mesh = MeshMgr.createTemp(fxTag(s), "BloxdBlock", { blockName: Blocks.get("mineBlk"), size: 0.42 }, [p[0], meshY(p[1] + 0.21, 0.42), p[2]], F.MINE_TTL_MS);
+      if (mesh === null) mesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.7, height: 0.18, depth: 0.7, diffuseColor: [0.25, 0.25, 0.25], emissiveColor: [0.1, 0.1, 0.1] },
+        [p[0], meshY(p[1] + 0.09, 0.18), p[2]], F.MINE_TTL_MS);
+      const lamp = MeshMgr.createTemp(fxTag(s), "Box", { width: 0.2, height: 0.12, depth: 0.2, diffuseColor: [1, 0.8, 0.1], emissiveColor: [1, 0.7, 0] },
+        [p[0], meshY(p[1] + 0.48, 0.12), p[2]], F.MINE_TTL_MS);
+      t.mines.push({ owner: pl.pid, pos: p, armAt: now() + F.MINE_ARM_MS, mesh, lamp, blink: null, expire: now() + F.MINE_TTL_MS });
+      Fx.sound(null, CFG.SFX.land, 0.7, 0.7, p, 20);
       UI.flying(pl.pid, "地雷を設置（" + (F.MINE_ARM_MS / 1000) + " 秒後に起動）");
     },
     // 4. ゴルフカート：超高速の突進。体当たりで敵をスタン
     cart(s, pl) {
       const f = fxOf(pl);
       f.cartUntil = now() + F.CART_MS;
-      const p = posOf(pl.pid);
-      if (f.cartMesh) MeshMgr.destroy(f.cartMesh);
-      f.cartMesh = MeshMgr.createTemp(fxTag(s), "Box", { width: 1.3, height: 0.7, depth: 1.8, diffuseColor: [1, 1, 1], emissiveColor: [0.3, 0.6, 0.3] },
-        [p[0], meshY(p[1] + 0.35, 0.7), p[2]], F.CART_MS);
+      const p = posOf(pl.pid) || pl.ball.pos;
+      endCart(pl);
+      // 人：本物のカート（乗り物）を出して運転席に乗せる。CPU・出せない時：組み立てたゴルフカートが追従
+      if (!pl.isCpu) {
+        const v = MeshMgr.vehicle(fxTag(s), F.CART_VEHICLES, [p[0], p[1] + 0.2, p[2]], pl.pid);
+        if (v !== null) {
+          f.cartVehicle = v;
+          MeshMgr.setTtl(v, F.CART_MS + 500);
+          if (A.quiet("setPlayerVehicle", pl.pid, v, 0) === false) { /* 戻り値なし */ }
+        }
+      }
+      if (f.cartVehicle === null || f.cartVehicle === undefined) { f.cartMeshes = buildCart(s, p, F.CART_MS + 500); f.cartDir = [0, 1]; }
+      Fx.burst([p[0], p[1] + 0.6, p[2]], [140, 255, 140], 25, 4);
+      Fx.sound(null, CFG.SFX.horn, 0.7, 1.5, p, 40);
       applyMove(pl, true);
       UI.big(pl.pid, "🚗 ゴルフカート！ 体当たりでスタンさせろ", 1500, "#aaffaa");
     },
@@ -801,6 +944,8 @@ const BItems = (() => {
       const e = eyeAndDir(pl.pid); const h = heading(e.dir);
       A.quiet("setVelocity", pl.pid, h[0] * F.BOOTS_H, F.BOOTS_V, h[1] * F.BOOTS_H);
       Fx.burst([e.pos[0], e.pos[1] + 0.2, e.pos[2]], [160, 255, 160], 18, 3);
+      // 足にバネ（緑のコイル）を付ける
+      for (const leg of ["LegLeftMesh", "LegRightMesh"]) attach(pl, leg, "Box", { width: 0.32, height: 0.35, depth: 0.32, diffuseColor: [0.3, 1, 0.4], emissiveColor: [0.1, 0.6, 0.2] }, [0, -0.75, 0], 2500);
       UI.big(pl.pid, "🦘 スプリングジャンプ！", 1000, "#aaffaa");
     },
     // 7. 決闘ピストル：単発の高速弾。照準先の敵をスタン
@@ -812,7 +957,11 @@ const BItems = (() => {
       else UI.flying(pl.pid, r.tgt.name + " に防がれた");
     },
     // 8. コーヒー：10 秒間 移動速度＆パワー溜め速度 UP
-    coffee(s, pl) { fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true); UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88"); },
+    coffee(s, pl) {
+      fxOf(pl).coffeeUntil = now() + F.COFFEE_MS; applyMove(pl, true);
+      attach(pl, "ArmLeftMesh", "Box", { width: 0.28, height: 0.34, depth: 0.28, diffuseColor: [0.95, 0.95, 0.9], emissiveColor: [0.45, 0.3, 0.15] }, [0, -0.7, 0.15], F.COFFEE_MS); // 手にカップ
+      UI.big(pl.pid, "☕ カフェイン全開！", 1200, "#ffcc88");
+    },
     // 9. エレファントガン（2 発）：強烈な一撃＋自分に大反動。下を向いて撃つと前方へ吹っ飛ぶ
     egun(s, pl) {
       const r = hitscan(s, pl, F.EGUN_RANGE, 10);
@@ -835,20 +984,28 @@ const BItems = (() => {
     // 10. 電磁シールド：飛び道具・アイテム攻撃を完全ブロック
     shield(s, pl) {
       fxOf(pl).shieldUntil = now() + F.SHIELD_MS;
+      attach(pl, "HeadMesh", "Box", { width: 0.9, height: 0.06, depth: 0.9, diffuseColor: [0.5, 0.85, 1], emissiveColor: [0.3, 0.75, 1] }, [0, 0.75, 0], F.SHIELD_MS); // 頭上の光輪
+      attach(pl, "TorsoNode", "Box", { width: 1.0, height: 0.08, depth: 0.7, diffuseColor: [0.5, 0.85, 1], emissiveColor: [0.3, 0.75, 1] }, [0, 0, 0], F.SHIELD_MS); // 胴のリング
       const p = posOf(pl.pid);
       if (p) Fx.ring([p[0], p[1] + 1, p[2]], [120, 200, 255], 1.4);
       UI.big(pl.pid, "🛡 電磁シールド展開（" + (F.SHIELD_MS / 1000) + " 秒）", 1400, "#88ccff");
     },
     // 11. フリーズボム：投げて着弾範囲の敵を氷漬け
-    freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.4, 80); },
+    freeze(s, pl) { launchProj(s, pl, "freeze", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.6, 0.9, 1], 0.5, 80); },
     // 12. ロケットドライバー：次の 1 打が超飛距離＋着弾地点で爆発
     rdriver(s, pl) { fxOf(pl).rdriver = true; UI.big(pl.pid, "🚀 次のショットが超強化！", 1500, "#ffaa44"); },
     // 13. トルネードボム：着弾地点に竜巻。敵とボールをランダムな方向へ吹き飛ばす
-    tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.4, 80); },
+    tornado(s, pl) { launchProj(s, pl, "tornado", F.THROW_SPEED, F.THROW_UP, F.THROW_GRAVITY, [0.8, 0.8, 0.85], 0.5, 80); },
     // 14. カップマグネット：10 秒間、カップ 3 ブロック以内の自分のボールを吸い込む
     magnet(s, pl) {
       fxOf(pl).magnetUntil = now() + F.MAGNET_MS;
-      Fx.ring(s.course.cupPos(), [255, 80, 80], F.MAGNET_R);
+      const c = s.course.cupPos();
+      Fx.ring(c, [255, 80, 80], F.MAGNET_R);
+      // カップの上に浮かぶ U 字磁石（赤い本体＋銀の先端）
+      const U3 = [[-0.6, 3.2, 0, 0.35, 1.2, 0.35, [0.9, 0.1, 0.1]], [0.6, 3.2, 0, 0.35, 1.2, 0.35, [0.9, 0.1, 0.1]], [0, 3.95, 0, 1.55, 0.35, 0.35, [0.9, 0.1, 0.1]],
+        [-0.6, 2.45, 0, 0.36, 0.3, 0.36, [0.85, 0.85, 0.9]], [0.6, 2.45, 0, 0.36, 0.3, 0.36, [0.85, 0.85, 0.9]]];
+      for (const u of U3) MeshMgr.createTemp(fxTag(s), "Box", { width: u[3], height: u[4], depth: u[5], diffuseColor: u[6], emissiveColor: [u[6][0] * 0.5, u[6][1] * 0.5, u[6][2] * 0.5] },
+        [c[0] + u[0], meshY(c[1] + u[1], u[4]), c[2] + u[2]], F.MAGNET_MS);
       UI.big(pl.pid, "🧲 カップマグネット ON（" + (F.MAGNET_MS / 1000) + " 秒）", 1500, "#ff8888");
     },
     // 15. バリアウォール：背後に 3×3 の壁を一時的に出す

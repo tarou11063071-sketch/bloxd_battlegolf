@@ -34,11 +34,25 @@ const MeshMgr = (() => {
     A.quiet("updateMeshEntity", id, type, opts);
   }
 
+  // 乗り物（カート）：attemptSpawnVehicle で出し、destroy で despawnVehicle する（物理メッシュ上限 100 に注意）
+  function vehicle(tag, types, pos, spawnerId) {
+    if (!A.has("attemptSpawnVehicle")) return null;
+    for (const t of types) {
+      let id = null;
+      try { id = api.attemptSpawnVehicle(t, pos[0], pos[1], pos[2], spawnerId ? { spawnerId } : {}); }
+      catch (e) { id = null; }
+      if (id !== null && id !== undefined) { ents[id] = { tag, type: "Vehicle", vehicle: true }; return id; }
+    }
+    return null;
+  }
+
   function destroy(id) {
     if (id === null || id === undefined) return;
     const known = !!ents[id];
+    const veh = known && ents[id].vehicle;
     delete ents[id];
     if (!known) return;
+    if (veh) { A.quiet("despawnVehicle", id); return; }
     let ok = false;
     if (A.has("deleteEntity")) { try { ok = api.deleteEntity(id); } catch (e) { ok = false; } }
     if (!ok && A.has("deleteMeshEntity")) { try { api.deleteMeshEntity(id); } catch (e) { /* 既に消えている */ } }
@@ -97,7 +111,135 @@ const MeshMgr = (() => {
     return n;
   }
 
-  return { create, createTemp, setTtl, exists, sweep, sweepOrphans, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count, countTag };
+  return { create, createTemp, vehicle, setTtl, exists, sweep, sweepOrphans, move, update, destroy, destroyTag, destroyPrefix, destroyAll, count, countTag };
+})();
+
+// ---------------------------------------------------------------------
+// Anim：人型（プレイヤー / Person メッシュ）のアニメーション
+//   animateEntity の AnimationSchema（回転はラジアン、timeFraction 0..1）。ノード名は EntityNamedNode。
+//   クラブは updateEntityNodeMeshAttachment で右腕に Box を付ける。どれも無ければ静かに何もしない。
+// ---------------------------------------------------------------------
+const Anim = (() => {
+  const kf = (t, r) => ({ timeFraction: t, rotation: { lerpMode: "catmull-rom-spline", point: r } });
+  // ゴルフスイング（3 押しショットに合わせて 2 段階）
+  //   パワー開始 → backswing（アドレス → トップまで振り上げて hold-on-last-frame で止める）
+  //   決定       → downswing（トップ → インパクト(0.18) → フォロースルー → フィニッシュ）
+  //   腕は x 軸（前後）と z 軸（左右）で振り、胴体は y 軸でひねる。パターは小さな振り子。
+  const P_ADDR = { R: [-0.35, 0, 0.12], L: [-0.35, 0, -0.12], T: [0.12, 0, 0], H: [0.35, 0, 0] };
+  function topPose(k) {
+    return { R: [-2.55 * k, 0.2, 1.05 * k], L: [-2.4 * k, 0.2, 0.75 * k], T: [0.12, 0.8 * k, 0], H: [0.38, 0.15, 0], LL: [0.1, 0, -0.08 * k], LR: [-0.05, 0, 0.05] };
+  }
+  const PUTT_TOP = { R: [-0.75, 0, 0.12], L: [-0.75, 0, -0.12], T: [0.15, 0.05, 0], H: [0.4, 0, 0], LL: [0, 0, 0], LR: [0, 0, 0] };
+  function backswingSchema(putter) {
+    const top = putter ? PUTT_TOP : topPose(1);
+    return {
+      animationDurationMs: putter ? 450 : 700, loop: "hold-on-last-frame",
+      nodeAnimations: {
+        ArmRightMesh: { timeline: [kf(0, P_ADDR.R), kf(0.35, [-1.0, 0.05, 0.55]), kf(1, top.R)] },
+        ArmLeftMesh: { timeline: [kf(0, P_ADDR.L), kf(0.35, [-0.95, 0.05, 0.3]), kf(1, top.L)] },
+        TorsoNode: { timeline: [kf(0, P_ADDR.T), kf(1, top.T)] },
+        HeadMesh: { timeline: [kf(0, P_ADDR.H), kf(1, top.H)] },
+        LegLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, top.LL)] },
+        LegRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, top.LR)] },
+      },
+    };
+  }
+  const IMPACT_FRAC = 0.18;
+  function downswingSchema(putter, power) {
+    if (putter) {
+      return {
+        animationDurationMs: 700, loop: false,
+        nodeAnimations: {
+          ArmRightMesh: { timeline: [kf(0, PUTT_TOP.R), kf(0.25, P_ADDR.R), kf(0.55, [0.25, 0, 0.12]), kf(1, P_ADDR.R)] },
+          ArmLeftMesh: { timeline: [kf(0, PUTT_TOP.L), kf(0.25, P_ADDR.L), kf(0.55, [0.25, 0, -0.12]), kf(1, P_ADDR.L)] },
+          TorsoNode: { timeline: [kf(0, PUTT_TOP.T), kf(0.55, [0.15, -0.05, 0]), kf(1, P_ADDR.T)] },
+          HeadMesh: { timeline: [kf(0, PUTT_TOP.H), kf(1, P_ADDR.H)] },
+        },
+      };
+    }
+    const top = topPose(1);
+    const f = 0.6 + 0.4 * U.clamp(power === undefined ? 1 : power, 0, 1); // 弱いショットはフォローも小さい
+    return {
+      animationDurationMs: 950, loop: false,
+      nodeAnimations: {
+        ArmRightMesh: { timeline: [kf(0, top.R), kf(IMPACT_FRAC, [-0.25, 0, 0.05]), kf(0.4, [-1.9 * f, -0.2, -0.9 * f]), kf(0.62, [-2.8 * f, -0.3, -1.15 * f]), kf(0.85, [-2.7 * f, -0.3, -1.05 * f]), kf(1, [0, 0, 0])] },
+        ArmLeftMesh: { timeline: [kf(0, top.L), kf(IMPACT_FRAC, [-0.25, 0, -0.05]), kf(0.4, [-1.8 * f, -0.2, -0.7 * f]), kf(0.62, [-2.6 * f, -0.3, -1.0 * f]), kf(0.85, [-2.5 * f, -0.3, -0.95 * f]), kf(1, [0, 0, 0])] },
+        TorsoNode: { timeline: [kf(0, top.T), kf(IMPACT_FRAC, [0.12, -0.05, 0]), kf(0.55, [0.02, -0.95 * f, 0]), kf(0.85, [0, -0.9 * f, 0]), kf(1, [0, 0, 0])] },
+        HeadMesh: { timeline: [kf(0, top.H), kf(IMPACT_FRAC + 0.05, [0.38, 0, 0]), kf(0.55, [0.05, -0.6, 0]), kf(0.85, [0, -0.65, 0]), kf(1, [0, 0, 0])] },
+        LegLeftMesh: { timeline: [kf(0, top.LL), kf(0.55, [-0.05, 0, 0.12]), kf(0.85, [-0.05, 0, 0.12]), kf(1, [0, 0, 0])] },
+        LegRightMesh: { timeline: [kf(0, top.LR), kf(0.55, [0.4, 0, 0.1]), kf(0.85, [0.4, 0, 0.1]), kf(1, [0, 0, 0])] },
+      },
+    };
+  }
+  // 構え（方向指定・パワー中）：クラブを地面に向けて前傾。hold-on-last-frame で止める
+  const ADDRESS = {
+    animationDurationMs: 300, loop: "hold-on-last-frame",
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [-0.35, 0, 0.12])] },
+      ArmLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [-0.35, 0, -0.12])] },
+      TorsoNode: { timeline: [kf(0, [0, 0, 0]), kf(1, [0.12, 0, 0])] },
+      HeadMesh: { timeline: [kf(0, [0, 0, 0]), kf(1, [0.35, 0, 0])] },
+    },
+  };
+  // 歩き（CPU 用。Person メッシュは自動で歩かないので手足を振る）
+  const WALK = {
+    animationDurationMs: 620, loop: true,
+    nodeAnimations: {
+      LegLeftMesh: { timeline: [kf(0, [0.6, 0, 0]), kf(0.5, [-0.6, 0, 0]), kf(1, [0.6, 0, 0])] },
+      LegRightMesh: { timeline: [kf(0, [-0.6, 0, 0]), kf(0.5, [0.6, 0, 0]), kf(1, [-0.6, 0, 0])] },
+      ArmLeftMesh: { timeline: [kf(0, [-0.5, 0, 0]), kf(0.5, [0.5, 0, 0]), kf(1, [-0.5, 0, 0])] },
+      ArmRightMesh: { timeline: [kf(0, [0.4, 0, 0]), kf(0.5, [-0.4, 0, 0]), kf(1, [0.4, 0, 0])] },
+    },
+  };
+  // 殴り（クラブを振り下ろす）
+  const SMASH = {
+    animationDurationMs: 380, loop: false,
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.35, [-2.8, 0, 0.3]), kf(0.6, [-0.4, 0, -0.2]), kf(1, [0, 0, 0])] },
+      TorsoNode: { timeline: [kf(0, [0, 0, 0]), kf(0.35, [-0.1, 0.3, 0]), kf(0.6, [0.25, -0.2, 0]), kf(1, [0, 0, 0])] },
+    },
+  };
+  // 喜び（カップイン）：両手を上げて跳ねる
+  const CHEER = {
+    animationDurationMs: 1400, loop: false,
+    nodeAnimations: {
+      ArmRightMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.2, [-3.0, 0, 0.3]), kf(0.4, [-2.6, 0, 0.5]), kf(0.6, [-3.0, 0, 0.3]), kf(0.85, [-2.7, 0, 0.4]), kf(1, [0, 0, 0])] },
+      ArmLeftMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.2, [-3.0, 0, -0.3]), kf(0.4, [-2.6, 0, -0.5]), kf(0.6, [-3.0, 0, -0.3]), kf(0.85, [-2.7, 0, -0.4]), kf(1, [0, 0, 0])] },
+      HeadMesh: { timeline: [kf(0, [0, 0, 0]), kf(0.3, [-0.3, 0, 0]), kf(0.7, [-0.3, 0, 0]), kf(1, [0, 0, 0])] },
+    },
+  };
+  const CLUB_COLOR = {
+    driver: [0.15, 0.15, 0.2], iron: [0.75, 0.78, 0.82], wedge: [0.85, 0.7, 0.35], putter: [0.3, 0.3, 0.35],
+  };
+
+  function play(eId, schema, speed) {
+    if (eId === null || eId === undefined) return false;
+    if (!A.has("animateEntity")) return false;
+    try { api.animateEntity(eId, schema, 0, speed || 1); return true; } catch (e) { return false; }
+  }
+  function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
+  function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
+  function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
+  function address(eId) { return play(eId, ADDRESS, 1); }
+  function walk(eId, speed) { return play(eId, WALK, speed || 1); }
+  function smash(eId) { return play(eId, SMASH, 1); }
+  function cheer(eId) { return play(eId, CHEER, 1); }
+  // クラブを右腕に持たせる（club = "driver"|"iron"|"wedge"|"putter"、null で外す）
+  const held = {};
+  function holdClub(eId, club) {
+    if (eId === null || eId === undefined || !A.has("updateEntityNodeMeshAttachment")) return;
+    if (held[eId] === (club || null)) return;
+    held[eId] = club || null;
+    try {
+      if (!club) { api.updateEntityNodeMeshAttachment(eId, "ArmRightMesh", null); delete held[eId]; return; }
+      const c = CLUB_COLOR[club] || CLUB_COLOR.iron;
+      api.updateEntityNodeMeshAttachment(eId, "ArmRightMesh", "Box",
+        { width: club === "driver" ? 0.16 : 0.1, height: club === "putter" ? 1.0 : 1.35, depth: club === "driver" ? 0.16 : 0.1, diffuseColor: c, emissiveColor: [c[0] * 0.3, c[1] * 0.3, c[2] * 0.3] },
+        [0, club === "putter" ? -0.75 : -0.9, 0.12], [0.25, 0, 0]);
+    } catch (e) { delete held[eId]; }
+  }
+  function forget(eId) { delete held[eId]; }
+  return { IMPACT_FRAC, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
 })();
 
 // ---------------------------------------------------------------------

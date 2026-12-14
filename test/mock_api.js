@@ -34,6 +34,8 @@ function createMockApi(opts) {
     calls: {},
     loadRadius: opts.loadRadius || 160,
     setBlockCount: 0,
+    created: {},        // メッシュ種別ごとの作成数（Person = CPU の NPC など）
+    animations: 0, vehicles: 0, rides: 0, attachments: 0,
   };
   const key = (x, y, z) => Math.floor(x) + "," + Math.floor(y) + "," + Math.floor(z);
   const checkBlock = (name) => { if (!KNOWN_BLOCKS.has(name)) throw new Error("Invalid block name: " + name); };
@@ -120,9 +122,51 @@ function createMockApi(opts) {
       const id = ++state.meshSeq;
       if (type === "BloxdBlock" && !KNOWN_BLOCKS.has(o.blockName)) throw new Error("bad blockName " + o.blockName);
       state.meshes[id] = { type, opts: o, pos: [0, 0, 0], name };
+      state.created[type] = (state.created[type] || 0) + 1;
       state.maxMeshes = Math.max(state.maxMeshes, Object.keys(state.meshes).length);
       return id;
     },
+    // --- 人型メッシュ / アニメーション / 乗り物（API_REFERENCE.md・MESH_ENTITY_DOCS.md・VEHICLE_SETTINGS.md で確認）---
+    animateEntity: (eId, anim, t0, speed) => {
+      if (!ent(eId)) throw new Error("no entity " + eId);
+      if (anim === null) return;
+      if (typeof anim === "string") { if (anim.length < 1 || anim.length > 128) throw new Error("bad clip name"); return; }
+      if (!(anim.animationDurationMs > 0)) throw new Error("animation needs animationDurationMs");
+      const NODES = ["TorsoNode", "HeadMesh", "ArmRightMesh", "ArmLeftMesh", "LegLeftMesh", "LegRightMesh"];
+      for (const n in anim.nodeAnimations || {}) {
+        if (!NODES.includes(n)) throw new Error("bad node " + n);
+        for (const k of anim.nodeAnimations[n].timeline) if (!(k.timeFraction >= 0 && k.timeFraction <= 1)) throw new Error("bad timeFraction");
+      }
+      state.animations++;
+    },
+    updateEntityNodeMeshAttachment: (eId, node, type, o, offset, rot) => {
+      if (!ent(eId)) throw new Error("no entity " + eId);
+      if (!["TorsoNode", "HeadMesh", "ArmRightMesh", "ArmLeftMesh", "LegLeftMesh", "LegRightMesh"].includes(node)) throw new Error("bad node " + node);
+      if (type !== null && !["Box", "BloxdBlock"].includes(type)) throw new Error("bad attach type " + type);
+      if (type === "BloxdBlock" && !KNOWN_BLOCKS.has(o.blockName)) throw new Error("bad blockName " + o.blockName);
+      const e = ent(eId); e.attach = e.attach || {};
+      if (type !== null) state.attachments++;
+      if (type === null) delete e.attach[node]; else e.attach[node] = type;
+    },
+    setEntityRotation: (eId, x, y, z) => { if (!ent(eId)) throw new Error("no entity " + eId); if (![x, y, z].every(Number.isFinite)) throw new Error("bad rotation"); },
+    setEntityHeading: (eId, h) => { if (!ent(eId)) throw new Error("no entity " + eId); if (!Number.isFinite(h)) throw new Error("bad heading"); },
+    attemptSpawnVehicle: (type, x, y, z, o) => {
+      const KARTS = ["Yellow Kart", "White Kart", "Red Kart", "Purple Kart", "Pink Kart", "Orange Kart", "Magenta Kart", "Lime Kart", "Light Gray Kart", "Light Blue Kart", "Green Kart", "Gray Kart", "Cyan Kart", "Brown Kart", "Blue Kart", "Black Kart", "F1 Racer", "Motorcycle"];
+      if (!KARTS.includes(type)) throw new Error("bad vehicle type " + type);
+      if (![x, y, z].every(Number.isFinite)) throw new Error("bad vehicle pos");
+      const id = ++state.meshSeq;
+      state.meshes[id] = { type: "Vehicle", opts: { type }, pos: [x, y, z], name: type, vehicle: true };
+      state.vehicles++;
+      return id;
+    },
+    setPlayerVehicle: (pid, vId, seat) => {
+      if (!state.players[pid]) throw new Error("no player " + pid);
+      if (!state.meshes[vId] || !state.meshes[vId].vehicle) throw new Error("not a vehicle " + vId);
+      state.players[pid].vehicle = vId;
+      state.rides++;
+    },
+    exitPlayerVehicle: (pid) => { if (state.players[pid]) delete state.players[pid].vehicle; },
+    despawnVehicle: (vId) => { delete state.meshes[vId]; },
     getEntitiesInRect: (a, b) => {
       const out = [];
       const inside = (p) => p[0] >= a[0] && p[0] <= b[0] && p[1] >= a[1] && p[1] <= b[1] && p[2] >= a[2] && p[2] <= b[2];

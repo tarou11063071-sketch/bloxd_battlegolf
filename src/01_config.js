@@ -4,7 +4,7 @@
 // =====================================================================
 
 const CFG = {
-  VERSION: "0.3.0",
+  VERSION: "0.4.0",
   TITLE: "Bloxd Golf",
 
   // ---- ワールド配置 -------------------------------------------------
@@ -24,6 +24,9 @@ const CFG = {
   CLEAR_HEIGHT: 28,      // BASE_Y から上をこの高さまで Air で掃除する（前ホールの残骸・木・橋を消す）
   MAX_HOLE_W: 90,        // 設計図の最大サイズ（アリーナ間隔 200 未満に収める）
   MAX_HOLE_L: 230,
+  // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
+  //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
+  SCENERY: { ON: true, MARGIN: 22 },
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
@@ -225,6 +228,9 @@ const CFG = {
     JAM_MS: 2200, AIRHORN_R: 9, AIRHORN_OVERSHOOT: 1.32,
     MINE_ARM_MS: 1000, MINE_R: 1.3, MINE_TTL_MS: 90000, MINE_MAX: 3, MINE_DISARM_R: 2.2,
     CART_MS: 8000, CART_SPEED: 2.7,
+    // カートの見た目：本物の乗り物（attemptSpawnVehicle）を出して乗せる。出せなければ Box で組んだゴルフカートが追従
+    CART_VEHICLES: ["Lime Kart", "Green Kart", "White Kart", "Yellow Kart"],
+    CART_SPEED_VEHICLE: 1.6, // 乗り物に乗っている時の速度倍率（乗り物自体が速いので控えめ）
     BOOTS_H: 17, BOOTS_V: 15,
     COFFEE_MS: 10000, COFFEE_SPEED: 1.65, COFFEE_GAUGE: 0.65,
     LASER_WARN_MS: 1300, LASER_R: 3.5, LASER_RANGE: 140, PISTOL_RANGE: 60,
@@ -241,26 +247,38 @@ const CFG = {
       blocks: { fairway: ["Sandstone", "Smooth Sandstone", "Sand"], rough: ["Red Sand", "Sand"], ob: ["Red Sand", "Sand"],
         tee: ["Smooth Sandstone", "Sandstone", "Sand"], soil: ["Sandstone", "Sand", "Dirt"], trunk: ["Cactus", "Green Concrete", "Green Wool"],
         leaves: ["Cactus", "Green Wool", "Dirt"], bunker: ["Sand", "Red Sand"], wall: ["Sandstone Bricks", "Sandstone"],
-        deck: ["Sandstone Bricks", "Smooth Sandstone"], bridge: ["Palm Wood Planks", "Maple Wood Planks"] } },
+        deck: ["Sandstone Bricks", "Smooth Sandstone"], bridge: ["Palm Wood Planks", "Maple Wood Planks"],
+        scGround: ["Sand", "Red Sand"], scSoil: ["Sandstone", "Sand"], scRock: ["Red Sandstone", "Sandstone"], scRock2: ["Sandstone", "Smooth Sandstone"],
+        scSnow: ["Smooth Sandstone", "Sandstone"], scTrunk: ["Cactus", "Green Concrete"], scLeaves: ["Cactus", "Green Concrete"], scFlower: ["Dead Bush", "Sand"],
+        scFlower2: ["Dead Bush", "Sand"], scAccent: ["Red Sand", "Sand"], scTrunk2: ["Palm Log", "Maple Log"], scLeaves2: ["Fruity Palm Leaves", "Maple Leaves"] } },
     ice: { name: "氷雪", surf: { 2: { roll: 0.45, lin: 0.5 }, 7: { roll: 0.45 }, 3: { roll: 0.7 } },
       blocks: { fairway: ["Snow", "White Wool", "White Concrete"], rough: ["Packed Snow", "White Concrete", "White Wool"],
         ob: ["White Concrete", "White Wool"], tee: ["Ice Bricks", "Ice", "Snow", "White Wool"], green: ["Light Blue Concrete", "Cyan Concrete", "Lime Concrete"],
         bunker: ["Sand", "Light Blue Wool"], trunk: ["Pine Log", "Maple Log"], leaves: ["Pine Leaves", "White Wool"],
-        wall: ["Ice Bricks", "Packed Snow"], deck: ["Ice Bricks", "Packed Snow"], bumper: ["Light Blue Concrete", "Cyan Concrete"] } },
+        wall: ["Ice Bricks", "Packed Snow"], deck: ["Ice Bricks", "Packed Snow"], bumper: ["Light Blue Concrete", "Cyan Concrete"],
+        scGround: ["Snow", "White Wool"], scSoil: ["Packed Snow", "White Wool", "Dirt"], scRock: ["Snowy Messy Stone", "Stone"], scRock2: ["Stone", "Andesite"],
+        scSnow: ["Snow", "White Wool"], scTrunk: ["Pine Log", "Maple Log"], scLeaves: ["Pine Leaves", "Pine Cone Leaves", "Green Wool"], scFlower: ["Snow", "White Wool"],
+        scFlower2: ["Snow", "White Wool"], scAccent: ["Ice", "Ice Bricks", "Light Blue Concrete"], scTrunk2: ["Pine Log", "Maple Log"], scLeaves2: ["Pine Cone Leaves", "Pine Leaves"] } },
     lava: { name: "溶岩", hazardName: "溶岩",
       blocks: { fairway: ["Gray Concrete", "Stone", "Stone Bricks"], rough: ["Magma", "Dark Red Brick", "Black Concrete", "Stone"], ob: ["Black Concrete", "Stone"],
         tee: ["Stone Bricks", "Stone"], water: ["Lava", "Water"], soil: ["Stone", "Dirt"], bunker: ["Gravel", "Sand"],
         trunk: ["Obsidian", "Stone Bricks"], leaves: ["Red Concrete", "Red Wool"], wall: ["Dark Red Brick", "Obsidian", "Stone Bricks"],
-        deck: ["Dark Red Brick", "Stone Bricks"], bridge: ["Cedar Wood Planks", "Maple Wood Planks"] } },
+        deck: ["Dark Red Brick", "Stone Bricks"], bridge: ["Cedar Wood Planks", "Maple Wood Planks"],
+        scGround: ["Black Concrete", "Stone"], scSoil: ["Stone", "Dirt"], scRock: ["Black Concrete", "Stone"], scRock2: ["Dark Red Brick", "Stone"],
+        scSnow: ["Magma", "Red Concrete"], scTrunk: ["Obsidian", "Black Concrete"], scLeaves: ["Magma", "Red Concrete"], scFlower: ["Gravel", "Stone"],
+        scFlower2: ["Magma", "Red Concrete"], scAccent: ["Magma", "Red Concrete"], scTrunk2: ["Obsidian", "Black Concrete"], scLeaves2: ["Magma", "Red Concrete"] } },
     sky: { name: "空中島",
       blocks: { rough: ["White Wool", "White Concrete"], ob: ["White Wool", "White Concrete"], soil: ["White Wool", "Dirt"],
-        deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"] } },
+        deck: ["White Concrete", "Block of Quartz"], wall: ["Block of Quartz", "White Concrete"],
+        scSoil: ["Dirt"], scRock: ["Stone", "Dirt"] } },
     neon: { name: "ネオン立体", surf: { 2: { roll: 0.8 } },
       blocks: { fairway: ["Cyan Concrete", "Light Blue Concrete", "Blue Concrete"], rough: ["Black Concrete", "Gray Concrete"],
         ob: ["Black Concrete", "Gray Concrete"], green: ["Lime Concrete", "Lime Wool"], tee: ["Magenta Concrete", "Pink Concrete", "Purple Concrete"],
         bunker: ["Yellow Concrete", "Sand"], soil: ["Black Concrete", "Stone"], wall: ["Purple Concrete", "Magenta Concrete", "Blue Concrete"],
         trunk: ["Magenta Concrete", "Purple Concrete"], leaves: ["Pink Concrete", "Magenta Concrete"],
-        deck: ["Gray Concrete", "Black Concrete"], bumper: ["Yellow Concrete", "Pink Concrete"] } },
+        deck: ["Gray Concrete", "Black Concrete"], bumper: ["Yellow Concrete", "Pink Concrete"],
+        scGround: ["Black Concrete", "Gray Concrete"], scSoil: ["Black Concrete", "Stone"], scRock: ["Black Concrete", "Stone"], scRock2: ["Gray Concrete", "Stone"],
+        scAccent: ["Gray Concrete", "Stone"], scLeaves: ["Pink Concrete", "Magenta Concrete"], scTrunk: ["Purple Concrete", "Magenta Concrete"] } },
   },
 
   // ---- 進行 ---------------------------------------------------------
@@ -335,6 +353,32 @@ const CFG = {
     deck:    ["Smooth Stone", "Stone Bricks"],     // 橋・トンネルの天井・上層の本体
     bridge:  ["Maple Wood Planks", "Pine Wood Planks", "Smooth Stone"], // s:"bridge" の床
     viewer:  ["Glass", "Stone Bricks", "Dirt"],
+    // ---- アイテムの見た目（BloxdBlock メッシュ / Box の texture） ----
+    mineBlk:  ["Moonstone Explosive", "Bouncy Bomb Block", "Block of Coal", "Black Concrete"],
+    iceBomb:  ["Crystal Block", "Ice", "Light Blue Concrete"],
+    puffBlk:  ["White Wool", "Light Gray Concrete", "Snow"],
+    metalBlk: ["Block of Iron", "Light Gray Concrete", "Stone"],
+    // ---- コースの周りの景色（既定＝草原。テーマごとに THEMES[*].blocks で上書き） ----
+    scGround: ["Grass Block", "Green Wool"],
+    scSoil:   ["Dirt"],
+    scRock:   ["Stone", "Andesite", "Dirt"],
+    scRock2:  ["Andesite", "Granite", "Stone"],
+    scSnow:   ["Snow", "White Wool"],
+    scTrunk:  ["Maple Log", "Pine Log", "Dirt"],
+    scLeaves: ["Maple Leaves", "Pine Leaves", "Green Wool"],
+    scLeaves2:["Cherry Leaves", "Fruity Cherry Leaves", "Pink Wool", "Maple Leaves"],
+    scTrunk2: ["Cherry Log", "Maple Log"],
+    scFlower: ["Red Tulip", "Daisy", "Tall Grass"],
+    scFlower2:["Daisy", "Tall Grass"],
+    scAccent: ["Stone", "Andesite"],
+    scCloud:  ["White Wool", "White Concrete"],
+    scRoad:   ["Gray Concrete", "Stone"],
+    scLine:   ["Yellow Concrete", "White Concrete"],
+    scGlass:  ["Black Glass", "Gray Glass", "Glass"],
+    scNeonA:  ["Cyan Neon", "Cyan Concrete"],
+    scNeonB:  ["Magenta Neon", "Magenta Concrete"],
+    scNeonC:  ["Yellow Neon", "Yellow Concrete"],
+    scNeonD:  ["Lime Neon", "Lime Concrete"],
   },
 
   // ---- 効果音（失敗しても無視。名前は前方一致で再生される） ----

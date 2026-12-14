@@ -21,7 +21,7 @@ node build.js --smoke --verbose
 
 - **dist_world_code.js は生成物**。直接編集せず `src/` を直して再ビルドする。生成物もコミットする（ユーザーがそのまま Bloxd に貼るため）。
 - 貼り付け方：Bloxd.io のワールドで F8 → World Code に dist_world_code.js の中身を全部貼って保存。
-- smoke テストは「ホーム→端末→待機部屋→開始の導線 / 3 押しショットで全ホール完走（3 モード同時も）/ スコアアタックのリトライと DB 記録 / バトル全 17 アイテム使用 / 全 6 ステージ × 5 ホール完走（バトルのボットは CpuPlanner で打つ）/ 1 人バトルで CPU 参戦 / 例外ログ 0 / 終了後メッシュ 0 個 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
+- smoke テストは「ホーム→端末→待機部屋→開始の導線 / 3 押しショットで全ホール完走（3 モード同時も）/ スコアアタックのリトライと DB 記録 / バトル全 17 アイテム使用 / 全 6 ステージ × 5 ホール完走（バトルのボットは CpuPlanner で打つ）/ 1 人バトルで CPU 参戦（人型 NPC）/ スイングのアニメーション・カートの乗り物・地雷ブロック・体の小物が出る / 例外ログ 0 / 終了後メッシュ 0 個・景色も含めアリーナのブロック 0 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
 
 ## ファイル構成（src/*.js をファイル名順 → src/courses_battle/*.js をファイル名順に連結）
 
@@ -29,16 +29,16 @@ node build.js --smoke --verbose
 |---|---|
 | `src/00_util.js` | `U`(数学・時間)、`Log`、`A`(api の安全呼び出し。`Virt` の仮想 id `cpu:N` は CPU に回す)、`guard()`、`Blocks`(ブロック名検証・テーマ別候補)、`Items`(アイテム名検証)、`Db`(プレイヤー DB) |
 | `src/01_config.js` | `CFG`：アリーナ/ホーム/待機部屋の座標・物理・地面・クラブ・ゲージ・方向指定・スコアアタック・バトル・**17 アイテム定義と数値**・ギミック(`GIMMICK`)・弾道(`TRAJ`)・テーマ・報酬・ブロック候補・効果音。**調整はまずここ** |
-| `src/02_course_gen.js` | `CourseGen.compile(設計図)` → セル格子、`Course(grid, arena)` 地形クエリ（2 層 `level()`：橋/トンネル/2 階建て、ジャンプ台、斜面、動くバンパー `updateMovers`、テーマ別挙動・動的障害物）、`makeBuilder(arena)` tick 予算制のブロック設置 |
+| `src/02_course_gen.js` | `CourseGen.compile(設計図)` → セル格子、`Course(grid, arena)` 地形クエリ（2 層 `level()`：橋/トンネル/2 階建て、ジャンプ台、斜面、動くバンパー `updateMovers`、テーマ別挙動・動的障害物）、`Scenery`（コースの周りのテーマ別の景色。純関数）、`makeBuilder(arena)` tick 予算制のブロック設置（コース＋景色の差分生成） |
 | `src/03_courses_normal.js` | `COURSES_NORMAL`：ノーマル / スコアアタック用 5 ホール |
 | `src/04_ball_physics.js` | `BallPhysics`：重力・風・バウンド・転がり・坂の加速・木・橋/天井・バンパー反射・ジャンプ台・カップ・マグネット・`push`(外力)・`predict`(落下予測)・`withTraj`(弾道)。api を呼ばない |
-| `src/05_mesh_fx.js` | `MeshMgr`(メッシュ一元管理・寿命付き `createTemp`/`sweep`)、`Timers`、`Fx`(パーティクル・爆発・効果音) |
+| `src/05_mesh_fx.js` | `MeshMgr`(メッシュ一元管理・寿命付き `createTemp`/`sweep`・乗り物 `vehicle`)、`Anim`(人型のアニメーション：構え/テークバック/ダウンスイング/歩き/殴り/喜び・クラブを持たせる)、`Timers`、`Fx`(パーティクル・爆発・効果音) |
 | `src/06_session.js` | `Coins`、`MODES`、`Core`：全モード共通のセッションエンジン（ホール生成→紹介→プレイ、**3 押しショット操作**、ボール進行、池/OB/カップイン/ギブアップ） |
 | `src/07_mode_normal.js` | `MODES.normal`：ターン制ルール |
 | `src/08_mode_score.js` | `MODES.score`：1 人用・即リトライ・DB 記録 |
 | `src/09_mode_battle.js` | `MODES.battle`：同時スタート・走って打つ・チェックポイント・クラブ殴り・ダイブ・複合ポイント（着順＋打数＋KO）・オーバータイム・CPU 参戦 |
 | `src/10_items.js` | `BItems`：紫スーツケース・順位連動の抽選・所持 3 個(6〜8 番)・捨てる・全 17 種の効果・追尾ロケット/地雷/竜巻/レーザー/シールド/壁 |
-| `src/10b_cpu.js` | `CpuPlanner`（道のり距離マップ＋物理予測でショット選択。build のクリア検査にも使う）、`Cpu`（Box メッシュの仮想プレイヤー。走る・打つ・アイテム・殴る） |
+| `src/10b_cpu.js` | `CpuPlanner`（道のり距離マップ＋物理予測でショット選択。build のクリア検査にも使う）、`Cpu`（Person メッシュ＋NPC スキンの人型の仮想プレイヤー。歩きアニメで走る・ボールの横で構えてスイング・アイテム・殴る。作れなければ Box） |
 | `src/11_hub.js` | `Hub`：ホーム（3 端末）・待機部屋・エントリー/カウントダウン/キュー・救出・保護範囲 |
 | `src/12_ui.js` | `UI`：RightInfoText HUD・ゲージ/ガイド(middleTextLower)・メッセージ |
 | `src/13_main.js` | Bloxd コールバック登録（エントリポイント）・チャットコマンド |
@@ -67,6 +67,7 @@ node build.js --smoke --verbose
 - アイテム名は `api.getInitialItemMetadata` で検証して候補から選ぶ（`Items.pick`）。
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
+- **景色**（`Scenery`）：コースの外側 `CFG.SCENERY.MARGIN` 列（既定 22）にテーマ別の地形・木・メサ・雪山・尖塔・雲・ビル街を置く。ワールド座標基準のノイズなので同じテーマのホールが続けば景色はほぼ同じ → 列ごとの中身（実ブロック名の区間）を記録して、変わらない列は書かない。アリーナで使う範囲は `BuilderStatic.extent()`（保護・残骸掃除・smoke の片付け検査もこれを使う）。アリーナ間隔 200 なので MARGIN は 50 未満に。
 - **生成は差分方式**（`makeBuilder`）：列ごとに前回置いた非 Air の範囲・地表・土を記録し、次のホールでは変わった所だけ書く（上空の Air 掃除は前回の一番上まで、土は地表の下 `SOIL_SKIN` 段＋崖の側面だけ）。記録が無い（再起動直後の）最初の 1 回だけ全範囲を掃除する。1 ホールの書き込み量は従来の 1/5〜1/40。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
   - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`Core.tag(s,"ball:<pid>")`、`Core.tag(s,"hole")`（旗）、`Core.tag(s,"aim:<pid>")`（落下予測マーカー）、`Core.tag(s,"fx…")`（爆発・レーザー・氷・竜巻・弾・カート・アイテムボックス）、`"hub"`（ホーム端末・常駐）。ホール切替・退出・終了で `destroyTag/destroyPrefix`。
@@ -86,6 +87,12 @@ node build.js --smoke --verbose
 - スコアアタック記録：`getPlayerDbValue` / `setPlayerDbValue`（キー `sa_best_<holeId>` / `sa_best_total` / `sa_hio_<holeId>` / `sa_hio_total` / `sa_plays`）。
 - アイテムの見た目は**右クリックしても何も起きない素材アイテム**（`Siege Core` `Choir Bell` `Frost Shard` …）を使う。食べ物（食べて消える）・乗り物（設置される）・投擲物・武器・ブロックは使わない。
 - 見えない壁：`Invisible Solid`（公式リストで確認済み）。ホーム・各待機部屋の外周に高さ `CFG.WALL_HEIGHT`。
+- **人型・アニメーション**（MESH_ENTITY_DOCS.md / SKINS_AND_POSES.md / README の AnimationSchema）：
+  - CPU：`attemptCreateMeshEntity("Person", {size, pose:"standing", textures:{head:"general"}})`（NPC スキンは head に指定）、`lockHeadToBody` で体ごと `setEntityRotation(eId, 0, yaw, 0)`。
+  - `api.animateEntity(eId, {animationDurationMs, loop, nodeAnimations:{ArmRightMesh:{timeline:[{timeFraction, rotation:[x,y,z]ラジアン}]}}}, 0, speed)`、`null` で停止。ノード名は `EntityNamedNode`（TorsoNode / HeadMesh / ArmRightMesh / ArmLeftMesh / LegLeftMesh / LegRightMesh）。プレイヤーにもかける。
+  - `updateEntityNodeMeshAttachment(eId, node, "Box"|"BloxdBlock"|null, opts, offset, rotation)`：CPU のクラブ（右腕）、アイテムの小物（光輪・バネ・カップ。人の右腕はアイテムを持つので使わない）。
+  - カート：`attemptSpawnVehicle("Lime Kart", x,y,z, {spawnerId})` → `setPlayerVehicle(pid, vId, 0)` → 終了時 `exitPlayerVehicle` → `despawnVehicle`（`MeshMgr.vehicle` が管理。物理メッシュ上限 100 に数える）。
+  - Box メッシュの `texture`（ブロック名）で氷・金属の見た目、`BloxdBlock` メッシュで地雷の爆弾ブロック。
 - その他使用中：`setDirectionArrow`（カップ方向・バトルでは自分のボール方向も）、`groundArrowPath`（グリーン上の狙い線）、`customButtons`（F キーでショット）、`setSelectedInventorySlotI`（おすすめクラブ自動選択）、`shakePlayerCamera`。
 
 ### 実機で要確認（ドキュメントに明記がなく推測しているもの）
@@ -100,6 +107,10 @@ node build.js --smoke --verbose
 - 人のジャンプ台（`setVelocity` に `GIMMICK.PLAYER_PAD_H/V` を掛けた値）で狙った島に届くか。ボールの軌道は物理で検証済みだが、人の重力・空気抵抗は Bloxd 側なので要調整。
 - 氷の `groundFrictionScale`（`GIMMICK.ICE_FRICTION`）の効き具合、`Lava` ブロックに触れた時の Bloxd 標準ダメージ（`onAttemptKillPlayer` で死亡は止めている）。
 - `canSee` を人ごとに切り替えたメッシュの見え方、`invincible:false` でクラブ殴りの `onPlayerDamagingOtherPlayer` が来るか。
+- スイングの回転軸と向き（`Anim` のキーフレーム。x=前後に振る・z=左右・y=ひねり と仮定）。逆に振っていたら `05_mesh_fx.js` の符号を反転。プレイヤー本体への `animateEntity` が標準の歩き・持ち物の動きとどう混ざるか。
+- Person メッシュの原点（足元と仮定）と `setEntityRotation` の yaw の向き（`atan2(dx, dz)` と仮定）。CPU が横を向いて歩いていたら `10b_cpu.js` の `syncMesh` を調整。
+- カートの乗り物に `setPlayerVehicle` で乗せた時の操作感・`speedMultiplier` の効き方（`ITEM_FX.CART_SPEED_VEHICLE`）。乗り物が出せない／すぐ降りる場合は Box のゴルフカート模型で代用。
+- 景色に使うブロック（`Moonstone Explosive`（地雷）・`Cyan Neon` などのネオン・`Magma`・`Cherry Leaves`・`Snowy Messy Stone` …）は公式リストにあるが見た目は未確認。花（`Red Tulip` など）が浮かずに草の上に立つか。
 
 ## コースの仕組み（データ記録 → 都度生成）
 
