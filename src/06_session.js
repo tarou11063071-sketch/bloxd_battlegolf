@@ -95,6 +95,7 @@ const Core = (() => {
       giveClubs(pid);
       clearExtraSlots(pid);
       Coins.init(pid);
+      lockFirstPerson(pid, true);
     }
     if (rules.onStart) rules.onStart(s);
     startHole(s, 0);
@@ -127,6 +128,7 @@ const Core = (() => {
   function resetPlayerView(pid) {
     if (friction[pid] !== undefined) { delete friction[pid]; A.quiet("setClientOption", pid, "groundFrictionScale", 1); }
     A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
+    lockFirstPerson(pid, false);
     A.quiet("clearDirectionArrow", pid, null);
     A.quiet("setClientOption", pid, "groundArrowPath", null);
     UI.clearGauge(pid);
@@ -163,16 +165,19 @@ const Core = (() => {
     s.windSpeed = ws;
     s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
     const tee = s.course.teePos();
-    for (const pid of s.order) {
+    // バトルは全員が横一列に並んでスタート（それぞれ自分のボールの前に立つ）
+    const slots = s.mode === "battle" ? s.course.teeSlots(s.order.length, CFG.BATTLE.TEE_SPACING) : null;
+    s.order.forEach((pid, k) => {
       const pl = s.P[pid];
+      const t = slots ? slots[k] : tee;
       pl.strokes = 0; pl.holed = false; pl.finishOrder = 0; pl.shot = { state: "idle" };
-      pl.ball = BallPhysics.create([tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]]);
+      pl.ball = BallPhysics.create([t[0], t[1] + CFG.PHYS.BALL_R, t[2]]);
       pl.lastShotPos = pl.ball.pos.slice();
-    }
+    });
     s.turn = null;
     s.builder.start(grid);
     s.phase = "build"; s.phaseAt = U.nowMs();
-    s.buildMinEnd = U.nowMs() + 1200;
+    s.buildMinEnd = U.nowMs() + 400;
     const c = s.course.center();
     placeViewer(s, c[0], c[2]);
     for (const pid of s.order) UI.big(pid, "HOLE " + (i + 1) + " を生成中…", 1600, "#ffffff");
@@ -199,8 +204,8 @@ const Core = (() => {
   }
 
   function buildTick(s) {
-    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK);
-    if (!res.done) {
+    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK, CFG.BUILD_MS_PER_TICK);
+    if (!res.done && !res.courseDone) {
       if (res.needViewerAt && s.viewer && U.nowMs() - s.viewer.movedAt > CFG.BUILD_RETRY_MS) placeViewer(s, res.needViewerAt[0], res.needViewerAt[1]);
       s.buildProgress = res.progress;
       return;
@@ -242,8 +247,10 @@ const Core = (() => {
     const distY = U.yards(U.hyp2(cup[0] - tee[0], cup[2] - tee[2]));
     const themeName = course.theme.name ? "［" + course.theme.name + "］" : "";
     s.order.forEach((pid, k) => {
-      const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
-      const px = tee[0] - dir[0] * 2.2 + dir[1] * off, pz = tee[2] - dir[1] * 2.2 - dir[0] * off;
+      // バトル：自分のボールの真後ろ（横一列）。ほかのモード：ティーの後ろに少しずつずらして
+      const bp = s.mode === "battle" ? s.P[pid].ball.pos : tee;
+      const off = s.mode === "battle" ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
+      const px = bp[0] - dir[0] * 2.2 + dir[1] * off, pz = bp[2] - dir[1] * 2.2 - dir[0] * off;
       A.call("setPosition", pid, px, course.standY(px, pz) + 0.05, pz);
       A.quiet("setCameraDirection", pid, [dir[0], -0.2, dir[1]]);
       const mid = [(tee[0] + cup[0]) / 2, CFG.BASE_Y + 26, (tee[2] + cup[2]) / 2];
@@ -372,7 +379,10 @@ const Core = (() => {
   function enterAim(s, pl) {
     const pid = pl.pid;
     const club = shotClub(pid, pl, s);
-    const dir = facingDir(pid) || dirTo(pl.ball.pos, s.course.cupPos());
+    // 向いている方向で構える。カップの方をだいたい向いていれば（AIM.SNAP_DEG 以内）カップへぴったり合わせる
+    const toCup = dirTo(pl.ball.pos, s.course.cupPos());
+    const face = facingDir(pid);
+    const dir = !face || Math.abs((heading(face) - heading(toCup) + 540) % 360 - 180) < CFG.AIM.SNAP_DEG ? toCup : face;
     MeshMgr.destroyTag(tag(s, "aim:" + pid));
     const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
     const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
@@ -393,6 +403,7 @@ const Core = (() => {
     const club = shotClub(pid, pl, s);
     sh.club = club;
     sh.state = "power";
+    sh.pinGauge = undefined;
     sh.start = U.nowMs();
     sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
@@ -406,13 +417,31 @@ const Core = (() => {
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.7);
   }
 
+  // 一人称に戻す（ラウンド中は CFG.CAM.FORCE_FIRST_PERSON で三人称へのズームを禁止している）
+  function firstPerson(pid, blendMs) {
+    A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: blendMs || 0 });
+  }
+  function lockFirstPerson(pid, on) {
+    if (!CFG.CAM.FORCE_FIRST_PERSON || Virt.has(pid)) return;
+    A.quiet("setClientOptions", pid, on ? { playerZoom: 0, maxPlayerZoom: 0 } : { maxPlayerZoom: 15 });
+  }
+
+  // M キー：構えのカメラ（ボールの後ろ ⇔ マップ）を切り替え
+  function toggleAimView(pid) {
+    const s = byPlayer[pid]; if (!s) return;
+    const pl = s.P[pid];
+    pl.aimView = pl.aimView === "map" ? "behind" : "map";
+    UI.flying(pid, pl.aimView === "map" ? "🗺 マップ視点" : "🎥 ボールの後ろの視点");
+    if (pl.shot.state === "aim") updateMapCamera(s, pl, true);
+  }
+
   function cancelShot(s, pl, msg) {
     if (pl.shot.state === "idle") return;
     MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
     pl.shot = { state: "idle" };
     UI.clearGauge(pl.pid);
     Anim.stop(animEnt(pl.pid));
-    A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
+    firstPerson(pl.pid, 250);
     if (msg) UI.flying(pl.pid, msg);
   }
 
@@ -449,12 +478,25 @@ const Core = (() => {
     MeshMgr.move(sh.restMarker, [r[0], meshY(r[1] + 0.05, 0.1), r[2]]);
   }
 
+  // 構えのカメラ：既定はボールの真後ろの三人称（打つ方向を見る）。M キーで真上寄りのマップ視点に切り替え
   function updateMapCamera(s, pl, force) {
     const sh = pl.shot;
     const hd = heading(sh.dir);
-    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 2 && U.nowMs() - sh.camAt < 1000) return;
-    if (!force && U.nowMs() - sh.camAt < 180) return;
+    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 1 && U.nowMs() - sh.camAt < 1000) return;
+    if (!force && U.nowMs() - sh.camAt < 120) return;
     sh.camAt = U.nowMs(); sh.camHeading = hd;
+    if (pl.aimView !== "map") {
+      const b = pl.ball.pos, d = sh.dir, C = CFG.CAM;
+      const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 25, b[1], b[2] + d[1] * 25];
+      const far = U.hyp2(look[0] - b[0], look[2] - b[2]);
+      // 遠くを狙うほど少し高く・後ろから（落下点が画面に入るように）
+      const back = C.AIM_BACK + Math.min(4, far / 40), up = C.AIM_UP + Math.min(5, far / 30);
+      A.quiet("setClientOption", pl.pid, "gameCamera", {
+        mode: "fixed", position: [b[0] - d[0] * back, b[1] + up, b[2] - d[1] * back],
+        lookAt: [b[0] + d[0] * Math.min(far, 40) * 0.6, b[1] + 0.5, b[2] + d[1] * Math.min(far, 40) * 0.6], blendInMs: force ? 300 : 110,
+      });
+      return;
+    }
     const b = pl.ball.pos, cup = s.course.cupPos();
     const targets = [[b[0], b[1], b[2]], [cup[0], cup[1], cup[2]]];
     if (sh.pred) { targets.push(sh.pred.carry.slice()); targets.push(sh.pred.rest.slice()); }
@@ -498,10 +540,28 @@ const Core = (() => {
       return;
     }
     const g = gaugeValue(pl, U.nowMs());
-    const opts = shotOptsFor(s, pl, club, g.value);
-    const est = BallPhysics.estimate(club, Math.pow(g.value, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(U.clamp(Math.pow(g.value, club.gaugeCurve || 1), 0.02, 1))), 2);
-    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est));
+    const est = estCarry(s, pl, club, g.value);
+    if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, club);
+    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est), sh.pinGauge);
     if (U.nowMs() - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) updatePrediction(s, pl, g.value);
+  }
+
+  // ゲージ値 → だいたいの飛距離（ブロック）
+  function estCarry(s, pl, club, gv) {
+    const opts = shotOptsFor(s, pl, club, gv);
+    const p = U.clamp(Math.pow(gv, club.gaugeCurve || 1), 0.02, 1);
+    return BallPhysics.estimate(club, Math.pow(gv, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(p)), 2);
+  }
+  // カップまで届くゲージ値（ゲージの「ピン」の目印）。届かなければ null
+  function pinGauge(s, pl, club) {
+    const cup = s.course.cupPos(), b = pl.ball.pos;
+    const d = U.hyp2(cup[0] - b[0], cup[2] - b[2]);
+    let best = null, bd = 1e9;
+    for (let k = 4; k <= 100; k += 2) {
+      const e = Math.abs(estCarry(s, pl, club, k / 100) - d);
+      if (e < bd) { bd = e; best = k / 100; }
+    }
+    return bd < Math.max(3, d * 0.12) ? best : null;
   }
 
   function fire(s, pl, gaugeVal, rising) {
@@ -551,11 +611,17 @@ const Core = (() => {
     } else if (!club.putter && Math.abs(curve) > club.curveMax * 0.45) {
       UI.flying(pid, curve > 0 ? "フック！（左へ曲がる）" : "スライス！（右へ曲がる）");
     }
-    if (!club.putter && pl.meshId !== null) {
+    // 打った瞬間だけ三人称（ボールの後ろ）で打ち出しを見せ、すぐに一人称へ戻す（走ってボールを追いかけられる）
+    if (!Virt.has(pid)) {
+      const bp = pl.ball.pos;
       A.quiet("setClientOption", pid, "gameCamera", {
-        mode: "follow", target: pl.meshId, offset: [-dir[0] * 6.5, 2.8, -dir[1] * 6.5], avoidTerrain: true, blendInMs: 250,
+        mode: "fixed", position: [bp[0] - dir[0] * CFG.CAM.AIM_BACK, bp[1] + CFG.CAM.AIM_UP, bp[2] - dir[1] * CFG.CAM.AIM_BACK],
+        lookAt: [bp[0] + dir[0] * 20, bp[1] + 3, bp[2] + dir[1] * 20], blendInMs: 0,
       });
-    } else A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 300 });
+      Timers.after(club.putter ? CFG.CAM.AFTER_PUTT_MS : CFG.CAM.AFTER_SHOT_MS, () => {
+        if (pl.shot.state === "idle") firstPerson(pid, 250);
+      }, tag(s, "cam:" + pid));
+    }
     A.quiet("clearDirectionArrow", pid, "cup");
     A.quiet("setClientOption", pid, "groundArrowPath", null);
     if (s.rules.onShot) s.rules.onShot(s, pl);
@@ -655,7 +721,7 @@ const Core = (() => {
     const pid = pl.pid;
     const sid = s.id;
     const alive = () => sessions[s.mode] === s && s.id === sid;
-    Timers.after(900, () => { if (alive() && pl.shot.state === "idle") A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 450 }); }, tag(s, "turn"));
+    Timers.after(300, () => { if (alive() && pl.shot.state === "idle") firstPerson(pid, 250); }, tag(s, "turn"));
     const par = s.holes[s.holeIdx].par;
     if (ev.type === "water" || ev.type === "ob") {
       if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
@@ -774,6 +840,7 @@ const Core = (() => {
     if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
     if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
     if (id === "traj") { cycleTraj(s, pl); return; }
+    if (id === "aim_view") { toggleAimView(pid); return; }
     if (s.rules.onButton) s.rules.onButton(s, pl, id);
   }
   function cycleTraj(s, pl) {
@@ -957,7 +1024,9 @@ const Core = (() => {
     // 片付け中のアリーナ（セッションなし）を少しずつ進める
     for (const mode in builders) {
       const b = builders[mode];
-      if (b.clearing() && !(sessions[mode] && sessions[mode].phase === "build")) guard("arenaClear " + mode, () => b.step(CFG.BUILD_BUDGET_PER_TICK));
+      if (b.clearing() && !(sessions[mode] && sessions[mode].phase === "build")) guard("arenaClear " + mode, () => b.step(CFG.BUILD_BUDGET_PER_TICK, CFG.BUILD_MS_PER_TICK));
+      // コースができてプレイ中：景色の残りを少しずつ裏で作る
+      else if (b.busy() && sessions[mode] && sessions[mode].phase !== "build") guard("arenaBg " + mode, () => b.step(CFG.BUILD_BG_BUDGET_PER_TICK, 6));
     }
     for (const s of all()) {
       guard("session " + s.mode, () => {
@@ -985,6 +1054,7 @@ const Core = (() => {
     start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
     sessionOf, get, all, tag, builderOf, arenaBusy: (mode) => !!builders[mode] && builders[mode].busy(), pname, giveClubs, clearExtraSlots,
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
+    firstPerson, toggleAimView,
     teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
     distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
     scoreLabel, totalStrokes, totalToPar, fire, forceFire, cpuShoot, trajOf, applyTraj, shotOptsFor, lieMul,

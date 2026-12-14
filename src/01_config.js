@@ -40,10 +40,14 @@ const CFG = {
   LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
   ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
+  STRIPES: true,           // フェアウェイ・グリーンに芝刈りの縞模様をつける（ブロック候補 fairway2 / green2）
+
   // ---- 生成エンジン -------------------------------------------------
-  BUILD_BUDGET_PER_TICK: 8000,   // 1tick あたりに設置する最大ブロック数（目安）
-  BUILD_RETRY_MS: 1500,          // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
-  BUILD_GIVEUP_MS: 12000,        // それでも無理なら強制設置
+  BUILD_BUDGET_PER_TICK: 30000,  // 1tick あたりに設置する最大ブロック数（setBlock は大量設置向けに最適化済み）
+  BUILD_MS_PER_TICK: 22,         // 1tick あたりに生成へ使う最大時間（ms）。重いサーバーでも tick を止めない
+  BUILD_BG_BUDGET_PER_TICK: 6000, // プレイ中に裏で景色を作る時の 1tick の量（プレイを重くしない）
+  BUILD_RETRY_MS: 900,           // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
+  BUILD_GIVEUP_MS: 3500,         // それでも無理なら強制設置
   HOLE_INTRO_MS: 3600,           // ホール紹介フライオーバー時間
 
   // Box メッシュの原点が「中心」なら true。実機でボールや旗が浮く/埋まる場合は false にする
@@ -149,9 +153,19 @@ const CFG = {
   },
 
   // ---- 方向指定（エイム）：1 回目の押下でマップ視点 + 落下予測を表示 ----
+  // ---- カメラ：構え〜打った瞬間だけ三人称（ボールの後ろ）、それ以外は一人称 ----
+  CAM: {
+    AIM_BACK: 5.5,            // 構えのカメラ：ボールの何ブロック後ろか（遠くを狙うほど少し下がる）
+    AIM_UP: 2.6,              //                ボールの何ブロック上か
+    AFTER_SHOT_MS: 650,       // 打ってからこの時間だけ打ち出しを見せて一人称へ戻す
+    AFTER_PUTT_MS: 350,
+    FORCE_FIRST_PERSON: true, // ラウンド中は三人称へのズームを禁止（maxPlayerZoom 0）。終われば戻す
+  },
+
   AIM: {
     ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
     TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
+    SNAP_DEG: 30,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
     MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
     MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
     PREDICT_INTERVAL_MS: 120,
@@ -172,6 +186,8 @@ const CFG = {
     HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
     HOLE_TIME_PER_PAR_MS: 25000,
     HOLE_TIME_PER_BLOCK_MS: 300,
+    TEE_HALF_W: 10,             // バトルのティーの半幅（全員が横一列に並んでスタート）
+    TEE_SPACING: 3,             // 横一列の間隔（ブロック）
     OVERTIME_MS: 45000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り（ホールが長いので 45 秒）
     POINTS: [10, 8, 6, 5, 4, 3, 2, 1], // ゴール順位ポイント
     STROKE_BONUS_BASE: 3,       // 打数ボーナス = max(0, PAR + この値 - 打数)
@@ -354,6 +370,8 @@ const CFG = {
     fairway: ["Lime Wool", "Lime Concrete", "Grass Block"],
     rough:   ["Green Wool", "Green Concrete", "Grass Block"],
     green:   ["Lime Concrete", "Lime Wool", "Grass Block"],
+    fairway2:["Lime Baked Clay", "Lime Concrete", "Lime Wool"],  // 芝刈りの縞（フェアウェイ）
+    green2:  ["Lime Wool", "Lime Concrete"],                     // 芝刈りの市松（グリーン）
     tee:     ["Lime Wool", "Lime Concrete", "Grass Block"],
     bunker:  ["Sand", "Dirt"],
     water:   ["Water"],

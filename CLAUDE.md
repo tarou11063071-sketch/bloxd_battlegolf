@@ -8,7 +8,8 @@ Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的�
 | ② バトルゴルフ（6ステージ×5ホール＝30ホール、1〜8 人の乱戦＋全17種アイテム＋CPU 0〜7 人・強さ 3 段階＋ミックス） | 実装済み（ステップ5で全ホールを 220〜300 ブロック級に延長・ダッシュパネル/ワープ・CPU の個性と歩行 AI） |
 | ③ スコアアタック（1人用・DB にベスト/HIO 記録） | 実装済み（ステップ2） |
 
-ホーム（3 つのモード端末）→ 各待機部屋 → ラウンド。ショットは「①方向指定（マップ視点＋落下予測）→②パワー開始→③決定」の 3 押し。
+ホーム（3 つのモード端末）→ 各待機部屋 → ラウンド。ショットは「①方向指定（ボールの後ろの三人称＋落下予測。M でマップ視点）→②パワー開始（ゲージにカップまでの目印 ⛳）→③決定」の 3 押し。
+カメラは**構え〜打った瞬間だけ三人称**、打ったら `CFG.CAM.AFTER_SHOT_MS` で一人称に戻る（ラウンド中は `maxPlayerZoom 0` で三人称ズームを禁止、終われば戻す）。バトルは全員が横一列（`BATTLE.TEE_HALF_W` の横長ティー・`TEE_SPACING` 間隔）に並んでスタート。
 
 ## ビルド・テスト
 
@@ -70,6 +71,8 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - 未ロードチャンク：`api.getBlock` は `"Unloaded"` を返す。`api.isBlockInLoadedChunk` で確認し、未ロード列は後回し→プレイヤー（見学台）を近くへ移して再試行→`BUILD_GIVEUP_MS` で強制設置。
 - `api.setBlock` / `setBlockRect` は大量設置向けに最適化済み。それでも 1 tick の設置量は `CFG.BUILD_BUDGET_PER_TICK` で制限する。
 - **景色**（`Scenery`）：コースの外側 `CFG.SCENERY.MARGIN` 列（既定 22）にテーマ別の地形・木・メサ・雪山・尖塔・雲・ビル街を置く。ワールド座標基準のノイズなので同じテーマのホールが続けば景色はほぼ同じ → 列ごとの中身（実ブロック名の区間）を記録して、変わらない列は書かない。アリーナで使う範囲は `BuilderStatic.extent()`（保護・残骸掃除・smoke の片付け検査もこれを使う）。アリーナ間隔 200 なので MARGIN は 50 未満に。
+- **生成の順番**：コースの列（+1 の縁）を先に作り、できたらすぐプレイ開始。景色・はみ出しの掃除はプレイ中に裏で `BUILD_BG_BUDGET_PER_TICK` ずつ。1 tick の生成は `BUILD_BUDGET_PER_TICK` ブロックかつ `BUILD_MS_PER_TICK` ms まで。未ロードのチャンクは `BUILD_GIVEUP_MS` で強制設置。
+- フェアウェイ・グリーンは芝刈りの縞（`CFG.STRIPES`、ブロック候補 `fairway2` / `green2`。テーマが地面を上書きしていれば縞なし）。
 - **生成は差分方式**（`makeBuilder`）：列ごとに前回置いた非 Air の範囲・地表・土を記録し、次のホールでは変わった所だけ書く（上空の Air 掃除は前回の一番上まで、土は地表の下 `SOIL_SKIN` 段＋崖の側面だけ）。記録が無い（再起動直後の）最初の 1 回だけ全範囲を掃除する。1 ホールの書き込み量は従来の 1/5〜1/40。
 - メッシュ：`api.attemptCreateMeshEntity("Box", {width,height,depth,diffuseColor,emissiveColor}, name, {doPhysics:false})` → `api.setPosition` で移動。**上限 400 個（物理なし）**、各プレイヤーに見えるのは同種の近い 100 個まで。削除は `api.deleteEntity`（失敗時 `deleteMeshEntity`）。
   - **必ず `MeshMgr.create(tag, …)` 経由で作る**。タグ：`Core.tag(s,"ball:<pid>")`、`Core.tag(s,"hole")`（旗）、`Core.tag(s,"aim:<pid>")`（落下予測マーカー）、`Core.tag(s,"fx…")`（爆発・レーザー・氷・竜巻・弾・カート・アイテムボックス）、`"hub"`（ホーム端末・常駐）。ホール切替・退出・終了で `destroyTag/destroyPrefix`。
@@ -81,7 +84,7 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - カメラ：`setClientOption(pid, "gameCamera", {mode:"follow", target: ballMeshId, offset, …})` でボール追従、`{mode:"path", keyframes}` でホール紹介、`{mode:"default"}` で戻す。
 - HUD：`RightInfoText`（CustomTextStyling 配列）。ゲージは `middleTextLower`。大きな告知は `queueMiddleTextUpper`（`queueMiddleTextLower` はゲージと競合するので使わない）。
 - コイン：`api.setCurrency(pid, "golfcoin", {amount, icon:"coins", persistent:true})` で定義してから `giveCurrencyAmount`。
-- 方向指定のマップ：`gameCamera {mode:"frame", targets:[ボール, カップ, 落下点, 停止点], viewElevation, viewHeading}`。パワー中は `{mode:"fixed"}` でボールの後ろから。
+- 構えのカメラ：既定は `{mode:"fixed"}` でボールの後ろ（`CFG.CAM.AIM_BACK/AIM_UP`、遠くを狙うほど高く）。M キーでマップ `gameCamera {mode:"frame", targets:[ボール, カップ, 落下点, 停止点], viewElevation, viewHeading}`。パワー中もボールの後ろ。打ったら一人称（`mode:"default"`）。
 - ホーム端末：`BloxdBlock` メッシュ + `setTargetedPlayerSettingForEveryone(eId,"interactable",true)` / `"interactionPrompt"` → `onPlayerAltAction` の `targetEId` で判定（台座ブロック・パッドでも可）。
 - 方向調整：`customButtons`（ArrowLeft / ArrowRight / KeyX / KeyR / KeyF）＋ `onPlayerPressedButton` / `onPlayerReleasedButton`。
 - バトルの乱戦：`onPlayerDamagingOtherPlayer`（クラブ殴り→スタン。`"preventDamage"` を返す）、`onPlayerDamagingMeshEntity`（CPU を殴る）、`onAttemptKillPlayer`（`"preventDeath"`）、`onPlayerDropItem`（Q で捨てる→`"allowButNoDroppedItemCreated"`）、`setOtherEntitySetting(pid,eId,"canSee"|"canAttack")`（チェックポイントの赤/緑を人ごとに・バトル中だけ殴れる）、`isPlayerCrouching`（地雷解除）、`getPlayerTargetInfo`（レーザーの着弾点）、client option `invincible:false`（バトル中）/ `groundFrictionScale`（氷）。
@@ -106,7 +109,7 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - アイテムの見た目（`CFG.ITEMS[*].items`）は候補の先頭から有効なものを使い、最後は確実にある `Iron Bar` / `Diamond Sword`。
 - `applyImpulse` / `setVelocity` の強さ（ノックバック 6〜16、地雷 26）は SNIPPETS の例（9 前後）からの推測。弱すぎ/強すぎなら `10_items.js` の数値を調整。
 - `speedMultiplier: 0.02` / `jumpAmount: 0` でスタン・凍結中に動けなくしている。
-- `gameCamera` の `frame` モードで見下ろし角 `CFG.AIM.MAP_ELEVATION` が効くか。
+- `gameCamera` の `frame` モードで見下ろし角 `CFG.AIM.MAP_ELEVATION` が効くか。`maxPlayerZoom: 0` で一人称に固定できるか（F5 の三人称切替も止まるか）。fixed カメラ中にマウスで向きが変えられるか（変えられなければ ←/→ で調整）。
 - 人のジャンプ台（`setVelocity` に `GIMMICK.PLAYER_PAD_H/V` を掛けた値）で狙った島に届くか（空中島の多くのジャンプ台はボール用で、人は橋を渡る想定）。ダッシュパネル（`GIMMICK.BOOST_PLAYER`）・ワープの人への効き方。
 - CPU の動き（`CPU_SPEED`・重力・段差ジャンプ）が実際のプレイヤーと比べて速すぎ/遅すぎないか。ダッシュパネル/ワープの色（`Yellow Neon` / `Purple Neon` / `Magenta Neon` …）の見た目。ボールの軌道は物理で検証済みだが、人の重力・空気抵抗は Bloxd 側なので要調整。
 - 氷の `groundFrictionScale`（`GIMMICK.ICE_FRICTION`）の効き具合、`Lava` ブロックに触れた時の Bloxd 標準ダメージ（`onAttemptKillPlayer` で死亡は止めている）。

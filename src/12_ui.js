@@ -26,17 +26,21 @@ const UI = (() => {
     A.quiet("setClientOption", pid, "middleTextLower", content);
   }
 
-  function gauge(pid, value, rising, club, estY) {
+  function gauge(pid, value, rising, club, estY, pinVal) {
     const G = CFG.GAUGE;
     const N = G.BAR_SEGMENTS;
     const filled = Math.round(value * N);
+    const pinK = pinVal === null || pinVal === undefined ? -1 : Math.min(N - 1, Math.max(0, Math.round(pinVal * N) - 1));
     const j0 = club.putter ? -1 : Math.floor(G.JUST_LO * N), j1 = club.putter ? -2 : Math.ceil(G.JUST_HI * N) - 1;
     const segs = [];
     let cur = null;
     for (let k = 0; k < N; k++) {
       const isJust = k >= j0 && k <= j1;
       let color, ch;
-      if (k < filled) {
+      if (k === pinK) {
+        ch = "⛳";
+        color = "#55ddff";
+      } else if (k < filled) {
         ch = "■";
         color = isJust ? "#ffd84a" : (k / N < 0.5 ? "#7cff6b" : k / N < 0.8 ? "#ffe066" : "#ff8a4a");
       } else {
@@ -49,7 +53,7 @@ const UI = (() => {
     const pct = Math.round(value * 100);
     const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
     const head = st("② パワー  " + club.name + "  ", "#ffffff");
-    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
+    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + (pinK >= 0 ? "  ⛳=カップまで" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
     setLower(pid, [head].concat(segs, [tail]), "g" + pct + (rising ? "u" : "d") + club.id);
   }
 
@@ -68,8 +72,12 @@ const UI = (() => {
       const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
       const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠ハザード" : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
       const tj = sh.club.putter ? "" : "［" + Core.trajOf(pl).name + "］";
-      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
-        st("   ←/→ で調整・T で弾道・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj);
+      const cup = s.course.cupPos();
+      const pin = U.yards(U.hyp2(cup[0] - pl.ball.pos[0], cup[2] - pl.ball.pos[2]));
+      const w = windText(s, pl.ball.pos, cup);
+      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("ピンまで " + pin + "y  ", "#55ddff"),
+        st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"), st("  風 " + w.arrow + " " + w.text, "#aaddff"),
+        st("   ←/→ 調整・1〜4 クラブ・T 弾道・M 視点・もう一度押してパワーへ・X やめる", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj + pin + w.arrow);
       return;
     }
     const ok = s.rules.canShoot(s, pl);

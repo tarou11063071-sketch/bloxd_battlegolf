@@ -54,6 +54,7 @@ const Main = (() => {
     { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
     { id: "traj", icon: "arrows-up-down", keycode: "KeyT", description: "弾道切替（標準 / 高弾道 / 低弾道）" },
     { id: "dive", icon: "person-running", keycode: "KeyV", description: "バトル：ダイブ（回避・アイテム奪取）" },
+    { id: "aim_view", icon: "map", keycode: "KeyM", description: "構えの視点切替（ボールの後ろ / マップ）" },
   ];
 
   function onJoin(pid) {

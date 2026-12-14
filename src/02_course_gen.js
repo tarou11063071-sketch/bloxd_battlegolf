@@ -187,10 +187,13 @@ const CourseGen = (() => {
         if (!isHazard(s[i]) && s[i] !== SURF.VOID) { s[i] = SURF.OB; padIdx[i] = -1; }
       }
     }
-    // ティーグラウンド（5x4）
-    const tx = d.tee[0], tz = d.tee[1];
-    for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
-      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) { s[z * W + x] = SURF.TEE; padIdx[z * W + x] = -1; }
+    // ティーグラウンド（既定 5x4。teeHalfW で横長に＝バトルは全員が横一列に並ぶ。void・池・溶岩・OB の上には広げない）
+    const tx = d.tee[0], tz = d.tee[1], thw = d.teeHalfW || 2;
+    for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - thw; x <= tx + thw; x++) {
+      if (x < 0 || z < 0 || x >= W || z >= L) continue;
+      const i = z * W + x, far = Math.abs(x - tx) > 2;
+      if (s[i] === SURF.VOID || (far && (isHazard(s[i]) || s[i] === SURF.OB))) continue;
+      s[i] = SURF.TEE; padIdx[i] = -1;
     }
 
     // ワープホール（入口の円）。出口は to のセル
@@ -311,7 +314,8 @@ const CourseGen = (() => {
     }
     // ティーマーカー（左右に 1 個ずつ）
     const marks = [];
-    for (const mx of [tx - 3, tx + 3]) {
+    const mk = thw > 2 ? thw : 3; // 横長ティー（バトル）は両端に。並んだ人の邪魔にならないように
+    for (const mx of [tx - mk, tx + mk]) {
       if (mx >= 0 && mx < W) {
         const i = tz * W + mx;
         if (s[i] !== SURF.VOID && obstKind[i] === OBST.NONE) { obstTop[i] = topBlockY(i) + 2; obstKind[i] = OBST.STAKE; marks.push(i); }
@@ -456,6 +460,26 @@ function Course(grid, arena) {
     cupPos() { return self.cellCenter(grid.cup[0], grid.cup[1]); },
     cupIdx() { return grid.cup[1] * W + grid.cup[0]; },
     teePos() { return self.cellCenter(grid.tee[0], grid.tee[1]); },
+    // 横一列のティー位置（中央から左右交互に spacing ずつ）。ティー面・障害物なし・橋なし・同じ高さの所だけ。足りなければ中央
+    teeSlots(n, spacing) {
+      const out = [], tx = grid.tee[0], tz0 = grid.tee[1], h0 = grid.h[tz0 * W + tx];
+      const sp = Math.max(1, Math.round(spacing));
+      // 1 列目に入りきらなければ（細い崖道など）2 段後ろにもう 1 列（半分ずらす）
+      for (const row of [[tz0, 0], [tz0 - 2, Math.floor(sp / 2)]]) {
+        const tz = row[0];
+        if (tz < 0) continue;
+        for (let k = 0; out.length < n && k < 40; k++) {
+          const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+          const x = tx + off * sp + row[1];
+          if (x < 0 || x >= W) continue;
+          const i = tz * W + x;
+          if (grid.s[i] !== SURF.TEE || grid.h[i] !== h0 || grid.deckH[i] !== NO_DECK || self.obstTop(i) > self.top(i)) continue;
+          out.push(self.cellCenter(x, tz));
+        }
+      }
+      while (out.length < n) out.push(self.teePos());
+      return out;
+    },
     // プレイヤーが立てる高さ。nearY を渡すとその高さに近い層（橋の上 / 下）を選ぶ
     standY(wx, wz, nearY) {
       const i = self.idx(wx, wz);
@@ -812,6 +836,16 @@ function makeBuilder(arena) {
         return d > pd.r - 0.75 ? B("warpEdge") : B("warp");
       }
     }
+    // 芝刈りの縞（フェアウェイは 3 列ごとの帯、グリーンは 2x2 の市松）。テーマが地面を上書きしていて縞を決めていなければ縞なし
+    if ((code === SURF.FAIRWAY || code === SURF.GREEN) && i !== undefined && i >= 0 && CFG.STRIPES) {
+      const key = code === SURF.FAIRWAY ? "fairway" : "green";
+      const tb = (CFG.THEMES[g.theme] || {}).blocks || {};
+      if (!tb[key] || tb[key + "2"]) {
+        const x = i % g.W, z = Math.floor(i / g.W);
+        const alt = code === SURF.FAIRWAY ? Math.floor(z / 3) % 2 === 1 : (Math.floor(x / 2) + Math.floor(z / 2)) % 2 === 1;
+        if (alt) return B(key + "2");
+      }
+    }
     switch (code) {
       case SURF.FAIRWAY: return B("fairway");
       case SURF.GREEN: return B("green");
@@ -834,8 +868,16 @@ function makeBuilder(arena) {
     const T = (k) => Blocks.theme(grid.theme, k);
     const TW = EW + 2 * M, TL = EL + 2 * M;
     const W = grid.W, L = grid.L;
+    // 並び順：コース（+1 列の縁）を先に、景色・はみ出しの掃除は後（コースができたらプレイ開始、景色は裏で続ける）
+    const order = [], rest = [];
+    for (let ci = 0; ci < TW * TL; ci++) {
+      const x = ci % TW - M, z = Math.floor(ci / TW) - M;
+      (x >= -1 && z >= -1 && x <= W && z <= L ? order : rest).push(ci);
+    }
+    const nCourse = order.length;
+    for (const ci of rest) order.push(ci);
     job = {
-      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0,
+      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0, order, nCourse,
       // 景色：片付け（W=0）の時は作らない
       scenery: M > 0 && W > 0 ? {
         theme: grid.theme || "meadow", fy: floorY(), cy: clearTop(),
@@ -986,11 +1028,13 @@ function makeBuilder(arena) {
   }
 
   // 予算分だけ進める。戻り値 { done, progress(0..1), needViewerAt?:[x,z] }
-  function step(budget) {
-    if (!job) return { done: true, progress: 1 };
-    if (job.done) return { done: true, progress: 1 };
+  function step(budget, msBudget) {
+    if (!job) return { done: true, progress: 1, courseDone: true };
+    if (job.done) return { done: true, progress: 1, courseDone: true };
     let used = 0;
     const now = U.nowMs();
+    const tEnd = msBudget ? Date.now() + msBudget : 0;
+    const timeUp = () => tEnd > 0 && Date.now() > tEnd;
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
@@ -999,11 +1043,14 @@ function makeBuilder(arena) {
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
+    let k = 0;
     while (job.next < job.total && used < budget) {
-      const ci = job.next++;
+      if ((++k & 63) === 0 && timeUp()) break;
+      const ci = job.order[job.next++];
       if (!tryCol(ci)) job.deferred.push(ci);
     }
-    if (job.next >= job.total && job.deferred.length && used < budget) {
+    // 未ロードで後回しにした列：コースの列を優先して再試行
+    if ((job.next >= job.total || job.next >= job.nCourse) && job.deferred.length && used < budget && !timeUp()) {
       if (!job.deferredSince) job.deferredSince = now;
       const keep = [];
       for (const ci of job.deferred) {
@@ -1016,9 +1063,12 @@ function makeBuilder(arena) {
     if (remaining === 0) {
       job.done = true;
       lastExtent = [job.grid.W, job.grid.L]; // 外側は Air になった
-      return { done: true, progress: 1 };
+      return { done: true, progress: 1, courseDone: true };
     }
-    const res = { done: false, progress };
+    // コースの列が全部できたか（後回しの列にコースの列が残っていないか）
+    let courseDone = job.next >= job.nCourse;
+    if (courseDone) for (const ci of job.deferred) { const xz = colXZ(ci); if (xz[0] >= -1 && xz[1] >= -1 && xz[0] <= job.grid.W && xz[1] <= job.grid.L) { courseDone = false; break; } }
+    const res = { done: false, progress: Math.min(1, job.next / Math.max(1, job.nCourse)), courseDone };
     // 未ロード列が残り続けている → 視点（プレイヤー）をその付近へ移す提案
     if (job.deferred.length && job.next >= job.total) {
       let sx = 0, sz = 0;

@@ -274,6 +274,7 @@ function scenario(code, cfg) {
           retryDone = 2; stats.retries++;
         }
       }
+      if (SG(g.mode, "s.phase") === "build") checks.buildTicks = (checks.buildTicks || 0) + 1; // 生成待ちの tick 数
       if (g.mode === "battle" && cfg.items) feedItem(g);
       // CPU の打数（全ホールの合計の最大値を記録）
       if (g.mode === "battle" && ticks % 20 === 0) {
@@ -354,7 +355,7 @@ function runSmoke(code, opts) {
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +
       (r.stats.retries ? " retries=" + r.stats.retries : "") +
       (r.visuals.animations ? " anim=" + r.visuals.animations : "") + (r.visuals.created.Person ? " npc=" + r.visuals.created.Person : "") +
-      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") + (r.checks.cpuShots ? " cpuShots=" + r.checks.cpuShots : "") +
+      (r.visuals.vehicles ? " karts=" + r.visuals.vehicles : "") + (r.checks.cpuShots ? " cpuShots=" + r.checks.cpuShots : "") + (r.checks.buildTicks ? " buildSec=" + (r.checks.buildTicks / 20).toFixed(1) : "") +
       (r.unknownCalls.length ? " UNKNOWN_API=" + r.unknownCalls.join(",") : "") +
       (r.activeLeft.length ? " STILL_ACTIVE=" + r.activeLeft.join(",") : ""));
     if (opts.verbose || !pass) {

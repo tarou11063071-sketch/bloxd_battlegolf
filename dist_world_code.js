@@ -227,10 +227,14 @@ const CFG = {
   LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
   ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
+  STRIPES: true,           // フェアウェイ・グリーンに芝刈りの縞模様をつける（ブロック候補 fairway2 / green2）
+
   // ---- 生成エンジン -------------------------------------------------
-  BUILD_BUDGET_PER_TICK: 8000,   // 1tick あたりに設置する最大ブロック数（目安）
-  BUILD_RETRY_MS: 1500,          // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
-  BUILD_GIVEUP_MS: 12000,        // それでも無理なら強制設置
+  BUILD_BUDGET_PER_TICK: 30000,  // 1tick あたりに設置する最大ブロック数（setBlock は大量設置向けに最適化済み）
+  BUILD_MS_PER_TICK: 22,         // 1tick あたりに生成へ使う最大時間（ms）。重いサーバーでも tick を止めない
+  BUILD_BG_BUDGET_PER_TICK: 6000, // プレイ中に裏で景色を作る時の 1tick の量（プレイを重くしない）
+  BUILD_RETRY_MS: 900,           // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
+  BUILD_GIVEUP_MS: 3500,         // それでも無理なら強制設置
   HOLE_INTRO_MS: 3600,           // ホール紹介フライオーバー時間
 
   // Box メッシュの原点が「中心」なら true。実機でボールや旗が浮く/埋まる場合は false にする
@@ -336,9 +340,19 @@ const CFG = {
   },
 
   // ---- 方向指定（エイム）：1 回目の押下でマップ視点 + 落下予測を表示 ----
+  // ---- カメラ：構え〜打った瞬間だけ三人称（ボールの後ろ）、それ以外は一人称 ----
+  CAM: {
+    AIM_BACK: 5.5,            // 構えのカメラ：ボールの何ブロック後ろか（遠くを狙うほど少し下がる）
+    AIM_UP: 2.6,              //                ボールの何ブロック上か
+    AFTER_SHOT_MS: 650,       // 打ってからこの時間だけ打ち出しを見せて一人称へ戻す
+    AFTER_PUTT_MS: 350,
+    FORCE_FIRST_PERSON: true, // ラウンド中は三人称へのズームを禁止（maxPlayerZoom 0）。終われば戻す
+  },
+
   AIM: {
     ROT_DEG_PER_SEC: 70,   // ←/→ ボタン長押しの回転速度
     TAP_DEG: 1.5,          // ←/→ を 1 回押した時の回転
+    SNAP_DEG: 30,          // 構えた時、カップとの角度がこれ以内ならカップへぴったり向ける
     MOUSE_FOLLOW: true,    // マップ中にプレイヤーの向き（マウス）が変わったらエイムにも反映
     MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
     PREDICT_INTERVAL_MS: 120,
@@ -359,6 +373,8 @@ const CFG = {
     HOLE_TIME_BASE_MS: 40000,   //   制限時間 = BASE + PAR × PER_PAR + ティー〜カップの距離 × PER_BLOCK
     HOLE_TIME_PER_PAR_MS: 25000,
     HOLE_TIME_PER_BLOCK_MS: 300,
+    TEE_HALF_W: 10,             // バトルのティーの半幅（全員が横一列に並んでスタート）
+    TEE_SPACING: 3,             // 横一列の間隔（ブロック）
     OVERTIME_MS: 45000,         // 1 着が出たら残りはこの時間（オーバータイム）で締め切り（ホールが長いので 45 秒）
     POINTS: [10, 8, 6, 5, 4, 3, 2, 1], // ゴール順位ポイント
     STROKE_BONUS_BASE: 3,       // 打数ボーナス = max(0, PAR + この値 - 打数)
@@ -541,6 +557,8 @@ const CFG = {
     fairway: ["Lime Wool", "Lime Concrete", "Grass Block"],
     rough:   ["Green Wool", "Green Concrete", "Grass Block"],
     green:   ["Lime Concrete", "Lime Wool", "Grass Block"],
+    fairway2:["Lime Baked Clay", "Lime Concrete", "Lime Wool"],  // 芝刈りの縞（フェアウェイ）
+    green2:  ["Lime Wool", "Lime Concrete"],                     // 芝刈りの市松（グリーン）
     tee:     ["Lime Wool", "Lime Concrete", "Grass Block"],
     bunker:  ["Sand", "Dirt"],
     water:   ["Water"],
@@ -836,10 +854,13 @@ const CourseGen = (() => {
         if (!isHazard(s[i]) && s[i] !== SURF.VOID) { s[i] = SURF.OB; padIdx[i] = -1; }
       }
     }
-    // ティーグラウンド（5x4）
-    const tx = d.tee[0], tz = d.tee[1];
-    for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - 2; x <= tx + 2; x++) {
-      if (x >= 0 && z >= 0 && x < W && z < L && s[z * W + x] !== SURF.VOID) { s[z * W + x] = SURF.TEE; padIdx[z * W + x] = -1; }
+    // ティーグラウンド（既定 5x4。teeHalfW で横長に＝バトルは全員が横一列に並ぶ。void・池・溶岩・OB の上には広げない）
+    const tx = d.tee[0], tz = d.tee[1], thw = d.teeHalfW || 2;
+    for (let z = tz - 2; z <= tz + 1; z++) for (let x = tx - thw; x <= tx + thw; x++) {
+      if (x < 0 || z < 0 || x >= W || z >= L) continue;
+      const i = z * W + x, far = Math.abs(x - tx) > 2;
+      if (s[i] === SURF.VOID || (far && (isHazard(s[i]) || s[i] === SURF.OB))) continue;
+      s[i] = SURF.TEE; padIdx[i] = -1;
     }
 
     // ワープホール（入口の円）。出口は to のセル
@@ -960,7 +981,8 @@ const CourseGen = (() => {
     }
     // ティーマーカー（左右に 1 個ずつ）
     const marks = [];
-    for (const mx of [tx - 3, tx + 3]) {
+    const mk = thw > 2 ? thw : 3; // 横長ティー（バトル）は両端に。並んだ人の邪魔にならないように
+    for (const mx of [tx - mk, tx + mk]) {
       if (mx >= 0 && mx < W) {
         const i = tz * W + mx;
         if (s[i] !== SURF.VOID && obstKind[i] === OBST.NONE) { obstTop[i] = topBlockY(i) + 2; obstKind[i] = OBST.STAKE; marks.push(i); }
@@ -1105,6 +1127,26 @@ function Course(grid, arena) {
     cupPos() { return self.cellCenter(grid.cup[0], grid.cup[1]); },
     cupIdx() { return grid.cup[1] * W + grid.cup[0]; },
     teePos() { return self.cellCenter(grid.tee[0], grid.tee[1]); },
+    // 横一列のティー位置（中央から左右交互に spacing ずつ）。ティー面・障害物なし・橋なし・同じ高さの所だけ。足りなければ中央
+    teeSlots(n, spacing) {
+      const out = [], tx = grid.tee[0], tz0 = grid.tee[1], h0 = grid.h[tz0 * W + tx];
+      const sp = Math.max(1, Math.round(spacing));
+      // 1 列目に入りきらなければ（細い崖道など）2 段後ろにもう 1 列（半分ずらす）
+      for (const row of [[tz0, 0], [tz0 - 2, Math.floor(sp / 2)]]) {
+        const tz = row[0];
+        if (tz < 0) continue;
+        for (let k = 0; out.length < n && k < 40; k++) {
+          const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+          const x = tx + off * sp + row[1];
+          if (x < 0 || x >= W) continue;
+          const i = tz * W + x;
+          if (grid.s[i] !== SURF.TEE || grid.h[i] !== h0 || grid.deckH[i] !== NO_DECK || self.obstTop(i) > self.top(i)) continue;
+          out.push(self.cellCenter(x, tz));
+        }
+      }
+      while (out.length < n) out.push(self.teePos());
+      return out;
+    },
     // プレイヤーが立てる高さ。nearY を渡すとその高さに近い層（橋の上 / 下）を選ぶ
     standY(wx, wz, nearY) {
       const i = self.idx(wx, wz);
@@ -1461,6 +1503,16 @@ function makeBuilder(arena) {
         return d > pd.r - 0.75 ? B("warpEdge") : B("warp");
       }
     }
+    // 芝刈りの縞（フェアウェイは 3 列ごとの帯、グリーンは 2x2 の市松）。テーマが地面を上書きしていて縞を決めていなければ縞なし
+    if ((code === SURF.FAIRWAY || code === SURF.GREEN) && i !== undefined && i >= 0 && CFG.STRIPES) {
+      const key = code === SURF.FAIRWAY ? "fairway" : "green";
+      const tb = (CFG.THEMES[g.theme] || {}).blocks || {};
+      if (!tb[key] || tb[key + "2"]) {
+        const x = i % g.W, z = Math.floor(i / g.W);
+        const alt = code === SURF.FAIRWAY ? Math.floor(z / 3) % 2 === 1 : (Math.floor(x / 2) + Math.floor(z / 2)) % 2 === 1;
+        if (alt) return B(key + "2");
+      }
+    }
     switch (code) {
       case SURF.FAIRWAY: return B("fairway");
       case SURF.GREEN: return B("green");
@@ -1483,8 +1535,16 @@ function makeBuilder(arena) {
     const T = (k) => Blocks.theme(grid.theme, k);
     const TW = EW + 2 * M, TL = EL + 2 * M;
     const W = grid.W, L = grid.L;
+    // 並び順：コース（+1 列の縁）を先に、景色・はみ出しの掃除は後（コースができたらプレイ開始、景色は裏で続ける）
+    const order = [], rest = [];
+    for (let ci = 0; ci < TW * TL; ci++) {
+      const x = ci % TW - M, z = Math.floor(ci / TW) - M;
+      (x >= -1 && z >= -1 && x <= W && z <= L ? order : rest).push(ci);
+    }
+    const nCourse = order.length;
+    for (const ci of rest) order.push(ci);
     job = {
-      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0,
+      grid, EW, EL, TW, TL, total: TW * TL, next: 0, deferred: [], deferredSince: 0, order, nCourse,
       // 景色：片付け（W=0）の時は作らない
       scenery: M > 0 && W > 0 ? {
         theme: grid.theme || "meadow", fy: floorY(), cy: clearTop(),
@@ -1635,11 +1695,13 @@ function makeBuilder(arena) {
   }
 
   // 予算分だけ進める。戻り値 { done, progress(0..1), needViewerAt?:[x,z] }
-  function step(budget) {
-    if (!job) return { done: true, progress: 1 };
-    if (job.done) return { done: true, progress: 1 };
+  function step(budget, msBudget) {
+    if (!job) return { done: true, progress: 1, courseDone: true };
+    if (job.done) return { done: true, progress: 1, courseDone: true };
     let used = 0;
     const now = U.nowMs();
+    const tEnd = msBudget ? Date.now() + msBudget : 0;
+    const timeUp = () => tEnd > 0 && Date.now() > tEnd;
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
@@ -1648,11 +1710,14 @@ function makeBuilder(arena) {
       try { used += buildColumn(ci); } catch (e) { Log.err("buildColumn", e); used += 20; }
       return true;
     };
+    let k = 0;
     while (job.next < job.total && used < budget) {
-      const ci = job.next++;
+      if ((++k & 63) === 0 && timeUp()) break;
+      const ci = job.order[job.next++];
       if (!tryCol(ci)) job.deferred.push(ci);
     }
-    if (job.next >= job.total && job.deferred.length && used < budget) {
+    // 未ロードで後回しにした列：コースの列を優先して再試行
+    if ((job.next >= job.total || job.next >= job.nCourse) && job.deferred.length && used < budget && !timeUp()) {
       if (!job.deferredSince) job.deferredSince = now;
       const keep = [];
       for (const ci of job.deferred) {
@@ -1665,9 +1730,12 @@ function makeBuilder(arena) {
     if (remaining === 0) {
       job.done = true;
       lastExtent = [job.grid.W, job.grid.L]; // 外側は Air になった
-      return { done: true, progress: 1 };
+      return { done: true, progress: 1, courseDone: true };
     }
-    const res = { done: false, progress };
+    // コースの列が全部できたか（後回しの列にコースの列が残っていないか）
+    let courseDone = job.next >= job.nCourse;
+    if (courseDone) for (const ci of job.deferred) { const xz = colXZ(ci); if (xz[0] >= -1 && xz[1] >= -1 && xz[0] <= job.grid.W && xz[1] <= job.grid.L) { courseDone = false; break; } }
+    const res = { done: false, progress: Math.min(1, job.next / Math.max(1, job.nCourse)), courseDone };
     // 未ロード列が残り続けている → 視点（プレイヤー）をその付近へ移す提案
     if (job.deferred.length && job.next >= job.total) {
       let sx = 0, sz = 0;
@@ -2729,6 +2797,7 @@ const Core = (() => {
       giveClubs(pid);
       clearExtraSlots(pid);
       Coins.init(pid);
+      lockFirstPerson(pid, true);
     }
     if (rules.onStart) rules.onStart(s);
     startHole(s, 0);
@@ -2761,6 +2830,7 @@ const Core = (() => {
   function resetPlayerView(pid) {
     if (friction[pid] !== undefined) { delete friction[pid]; A.quiet("setClientOption", pid, "groundFrictionScale", 1); }
     A.quiet("setClientOption", pid, "gameCamera", { mode: "default" });
+    lockFirstPerson(pid, false);
     A.quiet("clearDirectionArrow", pid, null);
     A.quiet("setClientOption", pid, "groundArrowPath", null);
     UI.clearGauge(pid);
@@ -2797,16 +2867,19 @@ const Core = (() => {
     s.windSpeed = ws;
     s.wind = [Math.cos(wa) * ws, Math.sin(wa) * ws];
     const tee = s.course.teePos();
-    for (const pid of s.order) {
+    // バトルは全員が横一列に並んでスタート（それぞれ自分のボールの前に立つ）
+    const slots = s.mode === "battle" ? s.course.teeSlots(s.order.length, CFG.BATTLE.TEE_SPACING) : null;
+    s.order.forEach((pid, k) => {
       const pl = s.P[pid];
+      const t = slots ? slots[k] : tee;
       pl.strokes = 0; pl.holed = false; pl.finishOrder = 0; pl.shot = { state: "idle" };
-      pl.ball = BallPhysics.create([tee[0], tee[1] + CFG.PHYS.BALL_R, tee[2]]);
+      pl.ball = BallPhysics.create([t[0], t[1] + CFG.PHYS.BALL_R, t[2]]);
       pl.lastShotPos = pl.ball.pos.slice();
-    }
+    });
     s.turn = null;
     s.builder.start(grid);
     s.phase = "build"; s.phaseAt = U.nowMs();
-    s.buildMinEnd = U.nowMs() + 1200;
+    s.buildMinEnd = U.nowMs() + 400;
     const c = s.course.center();
     placeViewer(s, c[0], c[2]);
     for (const pid of s.order) UI.big(pid, "HOLE " + (i + 1) + " を生成中…", 1600, "#ffffff");
@@ -2833,8 +2906,8 @@ const Core = (() => {
   }
 
   function buildTick(s) {
-    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK);
-    if (!res.done) {
+    const res = s.builder.step(CFG.BUILD_BUDGET_PER_TICK, CFG.BUILD_MS_PER_TICK);
+    if (!res.done && !res.courseDone) {
       if (res.needViewerAt && s.viewer && U.nowMs() - s.viewer.movedAt > CFG.BUILD_RETRY_MS) placeViewer(s, res.needViewerAt[0], res.needViewerAt[1]);
       s.buildProgress = res.progress;
       return;
@@ -2876,8 +2949,10 @@ const Core = (() => {
     const distY = U.yards(U.hyp2(cup[0] - tee[0], cup[2] - tee[2]));
     const themeName = course.theme.name ? "［" + course.theme.name + "］" : "";
     s.order.forEach((pid, k) => {
-      const off = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
-      const px = tee[0] - dir[0] * 2.2 + dir[1] * off, pz = tee[2] - dir[1] * 2.2 - dir[0] * off;
+      // バトル：自分のボールの真後ろ（横一列）。ほかのモード：ティーの後ろに少しずつずらして
+      const bp = s.mode === "battle" ? s.P[pid].ball.pos : tee;
+      const off = s.mode === "battle" ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 1.2;
+      const px = bp[0] - dir[0] * 2.2 + dir[1] * off, pz = bp[2] - dir[1] * 2.2 - dir[0] * off;
       A.call("setPosition", pid, px, course.standY(px, pz) + 0.05, pz);
       A.quiet("setCameraDirection", pid, [dir[0], -0.2, dir[1]]);
       const mid = [(tee[0] + cup[0]) / 2, CFG.BASE_Y + 26, (tee[2] + cup[2]) / 2];
@@ -3006,7 +3081,10 @@ const Core = (() => {
   function enterAim(s, pl) {
     const pid = pl.pid;
     const club = shotClub(pid, pl, s);
-    const dir = facingDir(pid) || dirTo(pl.ball.pos, s.course.cupPos());
+    // 向いている方向で構える。カップの方をだいたい向いていれば（AIM.SNAP_DEG 以内）カップへぴったり合わせる
+    const toCup = dirTo(pl.ball.pos, s.course.cupPos());
+    const face = facingDir(pid);
+    const dir = !face || Math.abs((heading(face) - heading(toCup) + 540) % 360 - 180) < CFG.AIM.SNAP_DEG ? toCup : face;
     MeshMgr.destroyTag(tag(s, "aim:" + pid));
     const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
     const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
@@ -3027,6 +3105,7 @@ const Core = (() => {
     const club = shotClub(pid, pl, s);
     sh.club = club;
     sh.state = "power";
+    sh.pinGauge = undefined;
     sh.start = U.nowMs();
     sh.gaugeMs = club.gaugeMs * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
     sh.predAt = 0;
@@ -3040,13 +3119,31 @@ const Core = (() => {
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.7);
   }
 
+  // 一人称に戻す（ラウンド中は CFG.CAM.FORCE_FIRST_PERSON で三人称へのズームを禁止している）
+  function firstPerson(pid, blendMs) {
+    A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: blendMs || 0 });
+  }
+  function lockFirstPerson(pid, on) {
+    if (!CFG.CAM.FORCE_FIRST_PERSON || Virt.has(pid)) return;
+    A.quiet("setClientOptions", pid, on ? { playerZoom: 0, maxPlayerZoom: 0 } : { maxPlayerZoom: 15 });
+  }
+
+  // M キー：構えのカメラ（ボールの後ろ ⇔ マップ）を切り替え
+  function toggleAimView(pid) {
+    const s = byPlayer[pid]; if (!s) return;
+    const pl = s.P[pid];
+    pl.aimView = pl.aimView === "map" ? "behind" : "map";
+    UI.flying(pid, pl.aimView === "map" ? "🗺 マップ視点" : "🎥 ボールの後ろの視点");
+    if (pl.shot.state === "aim") updateMapCamera(s, pl, true);
+  }
+
   function cancelShot(s, pl, msg) {
     if (pl.shot.state === "idle") return;
     MeshMgr.destroyTag(tag(s, "aim:" + pl.pid));
     pl.shot = { state: "idle" };
     UI.clearGauge(pl.pid);
     Anim.stop(animEnt(pl.pid));
-    A.quiet("setClientOption", pl.pid, "gameCamera", { mode: "default", blendInMs: 300 });
+    firstPerson(pl.pid, 250);
     if (msg) UI.flying(pl.pid, msg);
   }
 
@@ -3083,12 +3180,25 @@ const Core = (() => {
     MeshMgr.move(sh.restMarker, [r[0], meshY(r[1] + 0.05, 0.1), r[2]]);
   }
 
+  // 構えのカメラ：既定はボールの真後ろの三人称（打つ方向を見る）。M キーで真上寄りのマップ視点に切り替え
   function updateMapCamera(s, pl, force) {
     const sh = pl.shot;
     const hd = heading(sh.dir);
-    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 2 && U.nowMs() - sh.camAt < 1000) return;
-    if (!force && U.nowMs() - sh.camAt < 180) return;
+    if (!force && sh.camHeading !== null && Math.abs(hd - sh.camHeading) < 1 && U.nowMs() - sh.camAt < 1000) return;
+    if (!force && U.nowMs() - sh.camAt < 120) return;
     sh.camAt = U.nowMs(); sh.camHeading = hd;
+    if (pl.aimView !== "map") {
+      const b = pl.ball.pos, d = sh.dir, C = CFG.CAM;
+      const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 25, b[1], b[2] + d[1] * 25];
+      const far = U.hyp2(look[0] - b[0], look[2] - b[2]);
+      // 遠くを狙うほど少し高く・後ろから（落下点が画面に入るように）
+      const back = C.AIM_BACK + Math.min(4, far / 40), up = C.AIM_UP + Math.min(5, far / 30);
+      A.quiet("setClientOption", pl.pid, "gameCamera", {
+        mode: "fixed", position: [b[0] - d[0] * back, b[1] + up, b[2] - d[1] * back],
+        lookAt: [b[0] + d[0] * Math.min(far, 40) * 0.6, b[1] + 0.5, b[2] + d[1] * Math.min(far, 40) * 0.6], blendInMs: force ? 300 : 110,
+      });
+      return;
+    }
     const b = pl.ball.pos, cup = s.course.cupPos();
     const targets = [[b[0], b[1], b[2]], [cup[0], cup[1], cup[2]]];
     if (sh.pred) { targets.push(sh.pred.carry.slice()); targets.push(sh.pred.rest.slice()); }
@@ -3132,10 +3242,28 @@ const Core = (() => {
       return;
     }
     const g = gaugeValue(pl, U.nowMs());
-    const opts = shotOptsFor(s, pl, club, g.value);
-    const est = BallPhysics.estimate(club, Math.pow(g.value, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(U.clamp(Math.pow(g.value, club.gaugeCurve || 1), 0.02, 1))), 2);
-    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est));
+    const est = estCarry(s, pl, club, g.value);
+    if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, club);
+    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est), sh.pinGauge);
     if (U.nowMs() - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) updatePrediction(s, pl, g.value);
+  }
+
+  // ゲージ値 → だいたいの飛距離（ブロック）
+  function estCarry(s, pl, club, gv) {
+    const opts = shotOptsFor(s, pl, club, gv);
+    const p = U.clamp(Math.pow(gv, club.gaugeCurve || 1), 0.02, 1);
+    return BallPhysics.estimate(club, Math.pow(gv, club.gaugeCurve || 1)).total * Math.pow(opts.speed / Math.max(0.01, club.vmax * Math.sqrt(p)), 2);
+  }
+  // カップまで届くゲージ値（ゲージの「ピン」の目印）。届かなければ null
+  function pinGauge(s, pl, club) {
+    const cup = s.course.cupPos(), b = pl.ball.pos;
+    const d = U.hyp2(cup[0] - b[0], cup[2] - b[2]);
+    let best = null, bd = 1e9;
+    for (let k = 4; k <= 100; k += 2) {
+      const e = Math.abs(estCarry(s, pl, club, k / 100) - d);
+      if (e < bd) { bd = e; best = k / 100; }
+    }
+    return bd < Math.max(3, d * 0.12) ? best : null;
   }
 
   function fire(s, pl, gaugeVal, rising) {
@@ -3185,11 +3313,17 @@ const Core = (() => {
     } else if (!club.putter && Math.abs(curve) > club.curveMax * 0.45) {
       UI.flying(pid, curve > 0 ? "フック！（左へ曲がる）" : "スライス！（右へ曲がる）");
     }
-    if (!club.putter && pl.meshId !== null) {
+    // 打った瞬間だけ三人称（ボールの後ろ）で打ち出しを見せ、すぐに一人称へ戻す（走ってボールを追いかけられる）
+    if (!Virt.has(pid)) {
+      const bp = pl.ball.pos;
       A.quiet("setClientOption", pid, "gameCamera", {
-        mode: "follow", target: pl.meshId, offset: [-dir[0] * 6.5, 2.8, -dir[1] * 6.5], avoidTerrain: true, blendInMs: 250,
+        mode: "fixed", position: [bp[0] - dir[0] * CFG.CAM.AIM_BACK, bp[1] + CFG.CAM.AIM_UP, bp[2] - dir[1] * CFG.CAM.AIM_BACK],
+        lookAt: [bp[0] + dir[0] * 20, bp[1] + 3, bp[2] + dir[1] * 20], blendInMs: 0,
       });
-    } else A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 300 });
+      Timers.after(club.putter ? CFG.CAM.AFTER_PUTT_MS : CFG.CAM.AFTER_SHOT_MS, () => {
+        if (pl.shot.state === "idle") firstPerson(pid, 250);
+      }, tag(s, "cam:" + pid));
+    }
     A.quiet("clearDirectionArrow", pid, "cup");
     A.quiet("setClientOption", pid, "groundArrowPath", null);
     if (s.rules.onShot) s.rules.onShot(s, pl);
@@ -3289,7 +3423,7 @@ const Core = (() => {
     const pid = pl.pid;
     const sid = s.id;
     const alive = () => sessions[s.mode] === s && s.id === sid;
-    Timers.after(900, () => { if (alive() && pl.shot.state === "idle") A.quiet("setClientOption", pid, "gameCamera", { mode: "default", blendInMs: 450 }); }, tag(s, "turn"));
+    Timers.after(300, () => { if (alive() && pl.shot.state === "idle") firstPerson(pid, 250); }, tag(s, "turn"));
     const par = s.holes[s.holeIdx].par;
     if (ev.type === "water" || ev.type === "ob") {
       if (ev.type === "water") { Fx.splash(pl.ball.pos); Fx.sound(null, CFG.SFX.splash, 0.8, 1, pl.ball.pos, 50); }
@@ -3408,6 +3542,7 @@ const Core = (() => {
     if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
     if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
     if (id === "traj") { cycleTraj(s, pl); return; }
+    if (id === "aim_view") { toggleAimView(pid); return; }
     if (s.rules.onButton) s.rules.onButton(s, pl, id);
   }
   function cycleTraj(s, pl) {
@@ -3591,7 +3726,9 @@ const Core = (() => {
     // 片付け中のアリーナ（セッションなし）を少しずつ進める
     for (const mode in builders) {
       const b = builders[mode];
-      if (b.clearing() && !(sessions[mode] && sessions[mode].phase === "build")) guard("arenaClear " + mode, () => b.step(CFG.BUILD_BUDGET_PER_TICK));
+      if (b.clearing() && !(sessions[mode] && sessions[mode].phase === "build")) guard("arenaClear " + mode, () => b.step(CFG.BUILD_BUDGET_PER_TICK, CFG.BUILD_MS_PER_TICK));
+      // コースができてプレイ中：景色の残りを少しずつ裏で作る
+      else if (b.busy() && sessions[mode] && sessions[mode].phase !== "build") guard("arenaBg " + mode, () => b.step(CFG.BUILD_BG_BUDGET_PER_TICK, 6));
     }
     for (const s of all()) {
       guard("session " + s.mode, () => {
@@ -3619,6 +3756,7 @@ const Core = (() => {
     start, end, tick, press, onAltAction, onButton, onSelectSlot, leave, rescuePos,
     sessionOf, get, all, tag, builderOf, arenaBusy: (mode) => !!builders[mode] && builders[mode].busy(), pname, giveClubs, clearExtraSlots,
     startHole, nextHoleOrFinish, holeOut, checkGiveUp, cancelShot, resetPlayerView,
+    firstPerson, toggleAimView,
     teleportBehindBall, showCupGuides, spawnBallMesh, syncBallMesh, dirTo, rotate, heading, facingDir,
     distToCup, lieOf, suggestClub, clubBySlot, clubById, currentSlot, gaugeValue,
     scoreLabel, totalStrokes, totalToPar, fire, forceFire, cpuShoot, trajOf, applyTraj, shotOptsFor, lieMul,
@@ -6871,17 +7009,21 @@ const UI = (() => {
     A.quiet("setClientOption", pid, "middleTextLower", content);
   }
 
-  function gauge(pid, value, rising, club, estY) {
+  function gauge(pid, value, rising, club, estY, pinVal) {
     const G = CFG.GAUGE;
     const N = G.BAR_SEGMENTS;
     const filled = Math.round(value * N);
+    const pinK = pinVal === null || pinVal === undefined ? -1 : Math.min(N - 1, Math.max(0, Math.round(pinVal * N) - 1));
     const j0 = club.putter ? -1 : Math.floor(G.JUST_LO * N), j1 = club.putter ? -2 : Math.ceil(G.JUST_HI * N) - 1;
     const segs = [];
     let cur = null;
     for (let k = 0; k < N; k++) {
       const isJust = k >= j0 && k <= j1;
       let color, ch;
-      if (k < filled) {
+      if (k === pinK) {
+        ch = "⛳";
+        color = "#55ddff";
+      } else if (k < filled) {
         ch = "■";
         color = isJust ? "#ffd84a" : (k / N < 0.5 ? "#7cff6b" : k / N < 0.8 ? "#ffe066" : "#ff8a4a");
       } else {
@@ -6894,7 +7036,7 @@ const UI = (() => {
     const pct = Math.round(value * 100);
     const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
     const head = st("② パワー  " + club.name + "  ", "#ffffff");
-    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
+    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + (pinK >= 0 ? "  ⛳=カップまで" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
     setLower(pid, [head].concat(segs, [tail]), "g" + pct + (rising ? "u" : "d") + club.id);
   }
 
@@ -6913,8 +7055,12 @@ const UI = (() => {
       const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
       const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠ハザード" : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
       const tj = sh.club.putter ? "" : "［" + Core.trajOf(pl).name + "］";
-      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"),
-        st("   ←/→ で調整・T で弾道・もう一度押してパワーへ・X でキャンセル", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj);
+      const cup = s.course.cupPos();
+      const pin = U.yards(U.hyp2(cup[0] - pl.ball.pos[0], cup[2] - pl.ball.pos[2]));
+      const w = windText(s, pl.ball.pos, cup);
+      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("ピンまで " + pin + "y  ", "#55ddff"),
+        st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"), st("  風 " + w.arrow + " " + w.text, "#aaddff"),
+        st("   ←/→ 調整・1〜4 クラブ・T 弾道・M 視点・もう一度押してパワーへ・X やめる", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj + pin + w.arrow);
       return;
     }
     const ok = s.rules.canShoot(s, pl);
@@ -7178,6 +7324,7 @@ const Main = (() => {
     { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
     { id: "traj", icon: "arrows-up-down", keycode: "KeyT", description: "弾道切替（標準 / 高弾道 / 低弾道）" },
     { id: "dive", icon: "person-running", keycode: "KeyV", description: "バトル：ダイブ（回避・アイテム奪取）" },
+    { id: "aim_view", icon: "map", keycode: "KeyM", description: "構えの視点切替（ボールの後ろ / マップ）" },
   ];
 
   function onJoin(pid) {
@@ -7344,7 +7491,7 @@ const BattleCourses = (() => {
     if (cache) return cache;
     const raw = [STAGE_MEADOW, STAGE_DESERT, STAGE_ICE, STAGE_LAVA, STAGE_SKY, STAGE_NEON];
     cache = raw.map((st, k) => {
-      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1) }, h));
+      const holes = st.holes.map((h, i) => Object.assign({ theme: st.themeId, id: "B" + (k + 1) + "-" + (i + 1), teeHalfW: CFG.BATTLE.TEE_HALF_W }, h));
       return Object.assign({}, st, { no: k + 1, holes });
     });
     return cache;
