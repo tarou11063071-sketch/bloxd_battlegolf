@@ -578,8 +578,9 @@ const Core = (() => {
     if (changed) { sh.bandsDirty = true; sh.dirty = true; }
     const now = U.nowMs();
     const g = gaugeValue(pl, now);
-    if (now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { updatePrediction(s, pl, g.value); if (sh.dirty) { sh.dirty = false; updateMapCamera(s, pl, false); } }
-    if (sh.bandsDirty && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
+    if (now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS * 3) { updatePrediction(s, pl, g.value); if (sh.dirty) { sh.dirty = false; updateMapCamera(s, pl, false); } }
+    if (sh.bandsDirty && !sh.bandJob && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
+    bandStep(s, pl);
     if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, sh.club);
     UI.gauge(pl.pid, g.value, g.rising, sh.club, U.yards(estCarry(s, pl, sh.club, g.value)), sh.pinGauge, sh.bands);
     moveBarCursor(s, pl, g.value);
@@ -606,17 +607,26 @@ const Core = (() => {
     }
   }
   // マス k（下から）を打った時の結果を全マス分予測する
+  //   重いので 1 tick に BANDS_PER_TICK マスずつ計算し（実行時間の上限対策）、全部そろったら描く
   function updateBands(s, pl, force) {
-    const sh = pl.shot, N = CFG.GAUGE.BAND_SEGMENTS;
+    const sh = pl.shot;
     sh.bandAt = U.nowMs(); sh.bandsDirty = false;
-    const bands = [];
-    for (let k = 0; k < N; k++) {
-      const gv = (k + 0.5) / N;
+    sh.bandJob = { k: 0, out: [], force: !!force || !sh.bands };
+    if (!sh.bands) sh.bands = new Array(CFG.GAUGE.BAND_SEGMENTS).fill("rough");
+  }
+  function bandStep(s, pl) {
+    const sh = pl.shot, job = sh.bandJob, N = CFG.GAUGE.BAND_SEGMENTS;
+    if (!job) return;
+    for (let n = 0; n < CFG.GAUGE.BANDS_PER_TICK && job.k < N; n++, job.k++) {
+      if (A.has("isNearInterrupt") && api.isNearInterrupt()) return;
+      const gv = (job.k + 0.5) / N;
       const pred = BallPhysics.predict(pl.ball.pos, sh.dir, shotOptsFor(s, pl, sh.club, gv), s.course, s.wind);
-      bands.push(outcomeKey(s, pred));
+      job.out.push(outcomeKey(s, pred));
     }
-    sh.bands = bands;
-    if (!Virt.has(pl.pid)) drawBar(s, pl, force);
+    if (job.k < N) return;
+    sh.bandJob = null;
+    sh.bands = job.out;
+    if (!Virt.has(pl.pid)) drawBar(s, pl, job.force);
   }
   function barBase(pl) {
     const sh = pl.shot, b = pl.ball.pos, G = CFG.GAUGE;

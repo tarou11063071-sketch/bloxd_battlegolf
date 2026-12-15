@@ -2,7 +2,7 @@
 // Bloxd Golf  World Code  (version 0.5.0)
 // 自動生成ファイル：直接編集せず src/ を編集して `node build.js` を実行してください。
 // 使い方：Bloxd.io のワールドで F8 → World Code にこのファイルの中身を全部貼り付けて保存。
-// files: 00_util.js, 01_config.js, 02_course_gen.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 09_mode_battle.js, 10_items.js, 10b_cpu.js, 11_hub.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
+// files: 00_util.js, 01_config.js, 02_course_gen.js, 04_ball_physics.js, 05_mesh_fx.js, 06_session.js, 09_mode_battle.js, 10_items.js, 10b_cpu.js, 11_hub.js, 11c_cleanup.js, 12_ui.js, 13_main.js, courses_battle/00_index.js, courses_battle/01_meadow.js, courses_battle/02_desert.js, courses_battle/03_ice.js, courses_battle/04_lava.js, courses_battle/05_sky.js, courses_battle/06_neon.js
 // =====================================================================
 
 // ----- 00_util.js --------------------------------------------------
@@ -211,7 +211,7 @@ const CFG = {
   MAX_HOLE_L: 330,
   // コースの周りの景色（テーマ別の山・木・メサ・雪山・火山岩・雲・ビル街）。コースの外側 MARGIN 列に生成し、片付けも一緒に行う
   //   ワールド座標基準のノイズなので、同じテーマのホールが続けば景色はほぼ変わらず差分書き込みもごくわずか
-  SCENERY: { ON: true, MARGIN: 14 },
+  SCENERY: { ON: false, MARGIN: 14 }, // 生成を速くするため既定はオフ（true で景色あり）
 
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
@@ -221,7 +221,26 @@ const CFG = {
   WALL_HEIGHT: 7,          // ホーム・待機部屋を囲む見えない壁の高さ
   // 旧バージョン（ステップ1）のロビー。見つけたら一度だけ片付ける
   LEGACY_LOBBY: { center: [1036, 70, 960], radius: 8, pad: [1036, 70, 963] },
-  ORPHAN_SWEEP_MS: 5000,   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
+  ORPHAN_SWEEP_MS: 5000,
+  // 使わなくなった場所（旧ノーマル / スコアアタックのコース・待機部屋、旧バトルの景色）を Air にする。
+  //   ワールドに 1 回だけ（終わったら MARK に目印ブロックを置き、次の起動からは何もしない）
+  CLEANUP: {
+    ON: true,
+    MARK: [1000, 8, 1000],       // 完了の目印（地下深く）
+    RECTS_PER_TICK: 40,          // 1 tick の setBlockRect 回数の上限
+    MS_PER_TICK: 8,
+    // [x1, y1, z1, x2, y2, z2]（両端含む）
+    BOXES: [
+      [ 984, 56,  984, 1105, 130, 1345],   // 旧ノーマルのコース（景色込み）
+      [1184, 56,  984, 1305, 130, 1345],   // 旧スコアアタックのコース
+      [1384, 56,  984, 1399, 130, 1345],   // 旧バトルの景色（左右・前後のはみ出し。コース本体 1400..1489 / 1000..1329 は除く）
+      [1490, 56,  984, 1505, 130, 1345],
+      [1400, 56,  984, 1489, 130,  999],
+      [1400, 56, 1330, 1489, 130, 1345],
+      [1148, 62,  896, 1172,  86,  920],   // 旧ノーマル待機部屋
+      [1188, 62,  906, 1212,  86,  930],   // 旧スコアアタック待機部屋
+    ],
+  },   // 管理外のメッシュ（再起動前の旗など）を探して消す間隔
 
   // バトルの自動の地形・構造物（ラフに丘・塔・家・アーチ・柱。ホールごとに決まった形）
   AUTO_DECOR: {
@@ -235,7 +254,7 @@ const CFG = {
   // ---- 生成エンジン -------------------------------------------------
   RECT_MAX: 360,                 // setBlockRect 1 回の上限（実機の ApiError より）
   BUILD_BUDGET_PER_TICK: 30000,  // 1tick あたりに設置する最大ブロック数（setBlock は大量設置向けに最適化済み）
-  BUILD_MS_PER_TICK: 22,         // 1tick あたりに生成へ使う最大時間（ms）。重いサーバーでも tick を止めない
+  BUILD_MS_PER_TICK: 32,         // 1tick あたりに生成へ使う最大時間（ms）。重いサーバーでも tick を止めない
   BUILD_BG_BUDGET_PER_TICK: 6000, // プレイ中に裏で景色を作る時の 1tick の量（プレイを重くしない）
   BUILD_RETRY_MS: 900,           // 未ロードチャンクを待つ最大時間（以後は視点移動して再試行）
   BUILD_GIVEUP_MS: 3500,         // それでも無理なら強制設置
@@ -350,7 +369,8 @@ const CFG = {
     BAR_SEGMENTS: 20,      // 文字のゲージ（画面下）のマス数
     // 縦のパワーゲージ（ボールの横に立つメッシュ。構えた瞬間から上下に動く）。マスの色 = その強さで打った時に止まる場所
     BAND_SEGMENTS: 10,     // 縦ゲージのマス数（= 落下予測の回数。多いほど重い）
-    BAND_INTERVAL_MS: 450, // 向き・クラブを変えた時に色を計算し直す最短間隔
+    BAND_INTERVAL_MS: 450,
+    BANDS_PER_TICK: 2,     // 1 tick に計算するマス数（重さ対策で何 tick かに分ける） // 向き・クラブを変えた時に色を計算し直す最短間隔
     BAR_SIDE: 1.7,         // ボールから右へ何ブロック離して立てるか
     BAR_H: 3.2,            // 縦ゲージの高さ（ブロック）
     OUTCOME: {             // 止まる場所ごとの色（hex は画面下の文字ゲージ・rgb は縦ゲージ）
@@ -371,6 +391,9 @@ const CFG = {
   },
 
   // ---- 方向指定（エイム）：1 回目の押下でマップ視点 + 落下予測を表示 ----
+  // ---- スイングの向き（実機で逆に振っていたので左右を反転。前後が逆なら FLIP_X: true） ----
+  SWING: { MIRROR: true, FLIP_X: false },
+
   // ---- カメラ：構え〜打った瞬間だけ三人称（ボールの後ろ）、それ以外は一人称 ----
   CAM: {
     AIM_BACK: 5.5,            // 構えのカメラ：ボールの何ブロック後ろか（遠くを狙うほど少し下がる）
@@ -1832,7 +1855,7 @@ function makeBuilder(arena) {
     let used = 0;
     const now = U.nowMs();
     const tEnd = msBudget ? Date.now() + msBudget : 0;
-    const timeUp = () => tEnd > 0 && Date.now() > tEnd;
+    const timeUp = () => (tEnd > 0 && Date.now() > tEnd) || (A.has("isNearInterrupt") && api.isNearInterrupt());
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {
@@ -2555,9 +2578,24 @@ const Anim = (() => {
     try { api.animateEntity(eId, schema, 0, speed || 1); return true; } catch (e) { return false; }
   }
   function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
-  function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
-  function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
-  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, gaugeSwingSchema(!!putter, gaugeMs), 1); }
+  // スイングの向き補正（実機で逆に振っていた → CFG.SWING.MIRROR で左右（y・z 回転）、FLIP_X で前後を反転）
+  function fixSwing(schema) {
+    const S = CFG.SWING || {};
+    if (!S.MIRROR && !S.FLIP_X) return schema;
+    const out = { animationDurationMs: schema.animationDurationMs, loop: schema.loop, nodeAnimations: {} };
+    const swap = { ArmRightMesh: "ArmLeftMesh", ArmLeftMesh: "ArmRightMesh", LegLeftMesh: "LegRightMesh", LegRightMesh: "LegLeftMesh" };
+    for (const node in schema.nodeAnimations) {
+      const dst = S.MIRROR && swap[node] ? swap[node] : node; // 左右反転は左右の手足も入れ替える
+      out.nodeAnimations[dst] = { timeline: schema.nodeAnimations[node].timeline.map((k) => {
+        const p = k.rotation.point;
+        return kf(k.timeFraction, [S.FLIP_X ? -p[0] : p[0], S.MIRROR ? -p[1] : p[1], S.MIRROR ? -p[2] : p[2]]);
+      }) };
+    }
+    return out;
+  }
+  function backswing(eId, putter, speed) { return play(eId, fixSwing(backswingSchema(!!putter)), speed || 1); }
+  function downswing(eId, putter, power) { return play(eId, fixSwing(downswingSchema(!!putter, power)), 1); }
+  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, fixSwing(gaugeSwingSchema(!!putter, gaugeMs)), 1); }
   function address(eId) { return play(eId, ADDRESS, 1); }
   function walk(eId, speed) { return play(eId, WALK, speed || 1); }
   function smash(eId) { return play(eId, SMASH, 1); }
@@ -3318,8 +3356,9 @@ const Core = (() => {
     if (changed) { sh.bandsDirty = true; sh.dirty = true; }
     const now = U.nowMs();
     const g = gaugeValue(pl, now);
-    if (now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { updatePrediction(s, pl, g.value); if (sh.dirty) { sh.dirty = false; updateMapCamera(s, pl, false); } }
-    if (sh.bandsDirty && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
+    if (now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS * 3) { updatePrediction(s, pl, g.value); if (sh.dirty) { sh.dirty = false; updateMapCamera(s, pl, false); } }
+    if (sh.bandsDirty && !sh.bandJob && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
+    bandStep(s, pl);
     if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, sh.club);
     UI.gauge(pl.pid, g.value, g.rising, sh.club, U.yards(estCarry(s, pl, sh.club, g.value)), sh.pinGauge, sh.bands);
     moveBarCursor(s, pl, g.value);
@@ -3346,17 +3385,26 @@ const Core = (() => {
     }
   }
   // マス k（下から）を打った時の結果を全マス分予測する
+  //   重いので 1 tick に BANDS_PER_TICK マスずつ計算し（実行時間の上限対策）、全部そろったら描く
   function updateBands(s, pl, force) {
-    const sh = pl.shot, N = CFG.GAUGE.BAND_SEGMENTS;
+    const sh = pl.shot;
     sh.bandAt = U.nowMs(); sh.bandsDirty = false;
-    const bands = [];
-    for (let k = 0; k < N; k++) {
-      const gv = (k + 0.5) / N;
+    sh.bandJob = { k: 0, out: [], force: !!force || !sh.bands };
+    if (!sh.bands) sh.bands = new Array(CFG.GAUGE.BAND_SEGMENTS).fill("rough");
+  }
+  function bandStep(s, pl) {
+    const sh = pl.shot, job = sh.bandJob, N = CFG.GAUGE.BAND_SEGMENTS;
+    if (!job) return;
+    for (let n = 0; n < CFG.GAUGE.BANDS_PER_TICK && job.k < N; n++, job.k++) {
+      if (A.has("isNearInterrupt") && api.isNearInterrupt()) return;
+      const gv = (job.k + 0.5) / N;
       const pred = BallPhysics.predict(pl.ball.pos, sh.dir, shotOptsFor(s, pl, sh.club, gv), s.course, s.wind);
-      bands.push(outcomeKey(s, pred));
+      job.out.push(outcomeKey(s, pred));
     }
-    sh.bands = bands;
-    if (!Virt.has(pl.pid)) drawBar(s, pl, force);
+    if (job.k < N) return;
+    sh.bandJob = null;
+    sh.bands = job.out;
+    if (!Virt.has(pl.pid)) drawBar(s, pl, job.force);
   }
   function barBase(pl) {
     const sh = pl.shot, b = pl.ball.pos, G = CFG.GAUGE;
@@ -6483,6 +6531,12 @@ const Hub = (() => {
     label([c[0] + 0.5, y + 10, c[2] + 0.5], "⛳ " + CFG.TITLE + " ⛳");
     label([c[0] + 0.5, y + 2.5, c[2] - 6.5], "↓ 奥の端末を右クリック（E / タップ）でバトルゴルフへ ↓");
     sparkles.push([[c[0] + 0.5, y + 9, c[2] + 0.5], [255, 216, 74]]);
+    // 旧バージョンの端末（ゴルフ / スコアアタック、左右 6 ブロック）の跡を消す
+    for (const dx of [-TERM_DX, TERM_DX]) {
+      const tx = c[0] + dx, tz = c[2] + TERM_DZ;
+      for (let x = tx - 3; x <= tx + 3; x++) for (let z = tz - 1; z <= tz + 1; z++) column(x, y + 1, z, y + 8, "Air");
+      set(tx, y, tz - 3, B("hubFloorA"));
+    }
     // 端末：アーチ + 台座 + 回転ブロック + パッド
     MODE_ORDER.forEach((mode, k) => {
       const t = termPos(k);
@@ -6803,6 +6857,73 @@ const Hub = (() => {
     tick, rescue, onJoin, onLeave, onAltAction, onStandStart, entry, goRoom, sendHome, sendToRoom, setStage, setCpu, setCpuLevel, cpuCommand,
     isProtected, info, known, hubSpawn, roomSpawn, regions, where, rooms, MODE_ORDER,
   };
+})();
+
+// ----- 11c_cleanup.js ----------------------------------------------
+// =====================================================================
+// 11c_cleanup.js  ―  使わなくなった場所（旧モードのコース・待機部屋・景色）を Air にして片付ける
+//   CFG.CLEANUP.BOXES を列ごとに setBlockRect で消す。tick ごとに少しずつ（実行時間の上限対策）。
+//   全部終わったら CFG.CLEANUP.MARK に目印を置き、以後の起動では何もしない。
+// =====================================================================
+
+const Cleanup = (() => {
+  let state = "idle"; // idle → check → run → done
+  let bi = 0, x = 0, z = 0, startedAt = 0;
+  const AIR = "Air";
+
+  function markBlock() { return Blocks.get("goldTrim"); }
+  function start() {
+    const C = CFG.CLEANUP;
+    if (!C || !C.ON || !C.BOXES.length) { state = "done"; return; }
+    const m = A.quiet("getBlock", C.MARK[0], C.MARK[1], C.MARK[2]);
+    if (m === "Unloaded" || m === undefined || m === null) {
+      // 目印のチャンクが読めない → しばらく待ってから（読めなければ）片付けを始める
+      if (!startedAt) startedAt = U.nowMs();
+      if (U.nowMs() - startedAt < 8000) return;
+    } else if (m === markBlock()) { state = "done"; return; }
+    state = "run"; bi = 0; x = C.BOXES[0][0]; z = C.BOXES[0][2];
+    Log.info("cleanup: removing old courses / rooms");
+  }
+
+  // 1 tick 分：箱の列を z → x の順に Air にする（x 方向に何列かまとめて 1 回の setBlockRect）
+  function step() {
+    const C = CFG.CLEANUP;
+    const tEnd = Date.now() + C.MS_PER_TICK;
+    let n = 0;
+    while (n < C.RECTS_PER_TICK) {
+      if (bi >= C.BOXES.length) { finish(); return; }
+      if (Date.now() > tEnd || (A.has("isNearInterrupt") && api.isNearInterrupt())) return;
+      const b = C.BOXES[bi];
+      const h = b[4] - b[1] + 1;
+      const MAX = CFG.RECT_MAX || 360;
+      const w = Math.max(1, Math.floor(MAX / h));
+      const x2 = Math.min(b[3], x + w - 1);
+      if (h <= MAX) api.setBlockRect([x, b[1], z], [x2, b[4], z], AIR);
+      else for (let y = b[1]; y <= b[4]; y += MAX) api.setBlockRect([x, y, z], [x, Math.min(b[4], y + MAX - 1), z], AIR);
+      n++;
+      x = x2 + 1;
+      if (x > b[3]) { x = b[0]; z++; }
+      if (z > b[5]) { bi++; if (bi < C.BOXES.length) { x = C.BOXES[bi][0]; z = C.BOXES[bi][2]; } }
+    }
+  }
+  function finish() {
+    const C = CFG.CLEANUP;
+    A.quiet("setBlock", C.MARK[0], C.MARK[1], C.MARK[2], markBlock());
+    state = "done";
+    Log.info("cleanup: done");
+  }
+
+  function tick() {
+    if (state === "done") return;
+    if (state === "idle" || state === "check") { state = "check"; start(); return; }
+    step();
+  }
+  function rects() {
+    const C = CFG.CLEANUP;
+    if (!C || !C.ON) return [];
+    return C.BOXES.map((b) => [[b[0], b[1], b[2]], [b[3], b[4], b[5]]]);
+  }
+  return { tick, rects, done: () => state === "done" };
 })();
 
 // ----- 12_ui.js ----------------------------------------------------
@@ -7154,7 +7275,7 @@ const Main = (() => {
 
   // 管理外メッシュの掃除範囲：3 つのアリーナ全体（レーザー等の高さ込み）+ ホーム・待機部屋
   function sweepRects() {
-    const out = Hub.regions();
+    const out = Hub.regions().concat(Cleanup.rects());
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
       const e = BuilderStatic.extent();
@@ -7168,6 +7289,7 @@ const Main = (() => {
     Timers.run();
     MeshMgr.sweep();          // 寿命切れの演出メッシュを必ず削除
     Hub.tick(ms);
+    guard("cleanup", () => Cleanup.tick());
     Core.tick(ms);
     hudAcc += ms; slowAcc += ms; orphanAcc += ms;
     if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
@@ -7200,7 +7322,7 @@ const Main = (() => {
     Core.clearExtraSlots(pid);
     Coins.init(pid);
     Hub.onJoin(pid);
-    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックして待機部屋へ（!help で操作説明）", "#aaffaa");
+    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末を右クリックしてバトルゴルフの待機部屋へ（!help で操作説明）", "#aaffaa");
   }
 
   function onLeave(pid) {

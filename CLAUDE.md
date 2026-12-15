@@ -6,6 +6,7 @@ Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的�
 通常ゴルフ・スコアアタックは軽量化のため削除済み（`MODES` / `ARENAS` / `ROOMS` は battle だけ）。
 
 ホーム（バトル端末）→ 待機部屋 → ラウンド。ショットは **2 押し**：「①構える（ボールの後ろの三人称＋落下予測。縦のパワーゲージがすぐ上下に動き出し、その間に ←/→・マウスで向き、1〜4 でクラブ。M でマップ視点）→②ショット」。クラブはゲージと同期して上がる（`Anim.gaugeSwing`）。軌道・落下点マーカー・グリーンの狙い線は出さない。
+スイングの向きは `CFG.SWING`（実機で逆だったので `MIRROR: true`＝左右反転。前後が逆なら `FLIP_X`）。景色（`SCENERY.ON`）は生成を速くするため既定オフ。重い処理は `api.isNearInterrupt()` で途中で止める（ゲージの色は `BANDS_PER_TICK` ずつ計算）。
 パワーゲージはボールの右に立つ**縦のメッシュゲージ**（`CFG.GAUGE.BAND_*`・`BAR_*`）＋画面下の文字ゲージ。**マスの色 = その強さで打った時に止まる場所**（`CFG.GAUGE.OUTCOME`：水=青・溶岩=赤・OB=灰・奈落=黒・バンカー=砂・グリーン=黄緑・カップ=金…）。`06_session.js` の `updateBands` が `BAND_SEGMENTS` 回の `BallPhysics.predict` で計算（向き・クラブ変更時に `BAND_INTERVAL_MS` ごと）。
 カメラは**構え〜打った瞬間だけ三人称**、打ったら `CFG.CAM.AFTER_SHOT_MS` で一人称に戻る（ラウンド中は `maxPlayerZoom 0` で三人称ズームを禁止、終われば戻す）。バトルは全員が横一列（`BATTLE.TEE_HALF_W` の横長ティー・`TEE_SPACING` 間隔）に並んでスタート。
 
@@ -38,6 +39,7 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 | `src/10_items.js` | `BItems`：紫スーツケース・順位連動の抽選・所持 3 個(6〜8 番)・捨てる・全 17 種の効果・追尾ロケット/地雷/竜巻/レーザー/シールド/壁 |
 | `src/10b_cpu.js` | `CpuPlanner`（道のり距離マップ＋物理予測でショット選択。上位候補は角度・強さをずらして再検査＝池・OB を避ける。同じ所から池・OB が続くと `caution` でブレ幅・罰を大きく見て刻む。build のクリア検査にも使う）、`CpuWalk`（歩行グラフ：地面と橋の 2 層・1 段の段差・ジャンプ台の着地・ワープ。カップからの逆 Dijkstra で次の一歩）、`Cpu`（Person メッシュ＋NPC スキンの人型の仮想プレイヤー。重力・段差ジャンプ・氷で滑る・バンパーで弾かれる体。8 人のキャラ（`CFG.BATTLE.CPU_ROSTER`：速さ・精度・アイテム好き・殴り好き・セリフ）× 強さ（`CPU_LEVELS` easy/normal/hard、mix は混在）。アイテムボックスへ寄り道・飛んでくる弾をダイブでかわす・地雷をしゃがんで解除・首位を狙ってアイテム・チャットでひと言。作れなければ Box） |
 | `src/11_hub.js` | `Hub`：ホーム（3 端末）・待機部屋・エントリー/カウントダウン/キュー・救出・保護範囲 |
+| `src/11c_cleanup.js` | `Cleanup`：旧ノーマル/スコアアタックのコース・待機部屋・旧バトルの景色（`CFG.CLEANUP.BOXES`）を tick ごとに少しずつ Air に。終わったら `CLEANUP.MARK` に目印を置き、次回からは何もしない |
 | `src/12_ui.js` | `UI`：RightInfoText HUD・ゲージ/ガイド(middleTextLower)・メッセージ |
 | `src/13_main.js` | Bloxd コールバック登録（エントリポイント）・チャットコマンド |
 | `src/courses_battle/00_index.js` | `BattleCourses`：ステージ登録（`STAGE_*` を遅延参照） |

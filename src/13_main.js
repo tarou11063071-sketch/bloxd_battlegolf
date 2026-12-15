@@ -19,7 +19,7 @@ const Main = (() => {
 
   // 管理外メッシュの掃除範囲：3 つのアリーナ全体（レーザー等の高さ込み）+ ホーム・待機部屋
   function sweepRects() {
-    const out = Hub.regions();
+    const out = Hub.regions().concat(Cleanup.rects());
     for (const k in CFG.ARENAS) {
       const a = CFG.ARENAS[k];
       const e = BuilderStatic.extent();
@@ -33,6 +33,7 @@ const Main = (() => {
     Timers.run();
     MeshMgr.sweep();          // 寿命切れの演出メッシュを必ず削除
     Hub.tick(ms);
+    guard("cleanup", () => Cleanup.tick());
     Core.tick(ms);
     hudAcc += ms; slowAcc += ms; orphanAcc += ms;
     if (hudAcc >= CFG.HUD_INTERVAL_MS) { hudAcc = 0; guard("hud", () => UI.refreshAll()); }
@@ -65,7 +66,7 @@ const Main = (() => {
     Core.clearExtraSlots(pid);
     Coins.init(pid);
     Hub.onJoin(pid);
-    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックして待機部屋へ（!help で操作説明）", "#aaffaa");
+    UI.msg(pid, "⛳ " + CFG.TITLE + " へようこそ！ ホームの端末を右クリックしてバトルゴルフの待機部屋へ（!help で操作説明）", "#aaffaa");
   }
 
   function onLeave(pid) {

@@ -1149,7 +1149,7 @@ function makeBuilder(arena) {
     let used = 0;
     const now = U.nowMs();
     const tEnd = msBudget ? Date.now() + msBudget : 0;
-    const timeUp = () => tEnd > 0 && Date.now() > tEnd;
+    const timeUp = () => (tEnd > 0 && Date.now() > tEnd) || (A.has("isNearInterrupt") && api.isNearInterrupt());
     const force = now - job.startedAt > CFG.BUILD_GIVEUP_MS;
     if (force && !job.forced) { job.forced = true; Log.info("build: forcing unloaded columns"); }
     const tryCol = (ci) => {

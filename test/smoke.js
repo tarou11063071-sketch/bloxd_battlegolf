@@ -288,7 +288,7 @@ function scenario(code, cfg) {
   }
   checks.arenaBlocksLeft = arenaBlocksLeft;
   if (cfg.legacy) checks.legacyLeft = st.blocks.get("1036,70,963") || null;
-  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|hub built|Bloxd Golf|legacy lobby removed|build: forcing|removed \d+ orphan)/.test(l));
+  const errors = st.logs.filter((l) => /\[Golf\] (?!blocks:|hub built|Bloxd Golf|legacy lobby removed|cleanup: |build: forcing|removed \d+ orphan)/.test(l));
   const activeLeft = groups.filter((g) => G("!!Core.get('" + g.mode + "')")).map((g) => g.mode);
   const holes = {};
   for (const k in stats.holes) holes[k] = stats.holes[k].size;

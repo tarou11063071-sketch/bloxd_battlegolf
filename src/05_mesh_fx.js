@@ -226,9 +226,24 @@ const Anim = (() => {
     try { api.animateEntity(eId, schema, 0, speed || 1); return true; } catch (e) { return false; }
   }
   function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
-  function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
-  function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
-  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, gaugeSwingSchema(!!putter, gaugeMs), 1); }
+  // スイングの向き補正（実機で逆に振っていた → CFG.SWING.MIRROR で左右（y・z 回転）、FLIP_X で前後を反転）
+  function fixSwing(schema) {
+    const S = CFG.SWING || {};
+    if (!S.MIRROR && !S.FLIP_X) return schema;
+    const out = { animationDurationMs: schema.animationDurationMs, loop: schema.loop, nodeAnimations: {} };
+    const swap = { ArmRightMesh: "ArmLeftMesh", ArmLeftMesh: "ArmRightMesh", LegLeftMesh: "LegRightMesh", LegRightMesh: "LegLeftMesh" };
+    for (const node in schema.nodeAnimations) {
+      const dst = S.MIRROR && swap[node] ? swap[node] : node; // 左右反転は左右の手足も入れ替える
+      out.nodeAnimations[dst] = { timeline: schema.nodeAnimations[node].timeline.map((k) => {
+        const p = k.rotation.point;
+        return kf(k.timeFraction, [S.FLIP_X ? -p[0] : p[0], S.MIRROR ? -p[1] : p[1], S.MIRROR ? -p[2] : p[2]]);
+      }) };
+    }
+    return out;
+  }
+  function backswing(eId, putter, speed) { return play(eId, fixSwing(backswingSchema(!!putter)), speed || 1); }
+  function downswing(eId, putter, power) { return play(eId, fixSwing(downswingSchema(!!putter, power)), 1); }
+  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, fixSwing(gaugeSwingSchema(!!putter, gaugeMs)), 1); }
   function address(eId) { return play(eId, ADDRESS, 1); }
   function walk(eId, speed) { return play(eId, WALK, speed || 1); }
   function smash(eId) { return play(eId, SMASH, 1); }

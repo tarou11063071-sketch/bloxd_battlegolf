@@ -124,6 +124,12 @@ const Hub = (() => {
     label([c[0] + 0.5, y + 10, c[2] + 0.5], "⛳ " + CFG.TITLE + " ⛳");
     label([c[0] + 0.5, y + 2.5, c[2] - 6.5], "↓ 奥の端末を右クリック（E / タップ）でバトルゴルフへ ↓");
     sparkles.push([[c[0] + 0.5, y + 9, c[2] + 0.5], [255, 216, 74]]);
+    // 旧バージョンの端末（ゴルフ / スコアアタック、左右 6 ブロック）の跡を消す
+    for (const dx of [-TERM_DX, TERM_DX]) {
+      const tx = c[0] + dx, tz = c[2] + TERM_DZ;
+      for (let x = tx - 3; x <= tx + 3; x++) for (let z = tz - 1; z <= tz + 1; z++) column(x, y + 1, z, y + 8, "Air");
+      set(tx, y, tz - 3, B("hubFloorA"));
+    }
     // 端末：アーチ + 台座 + 回転ブロック + パッド
     MODE_ORDER.forEach((mode, k) => {
       const t = termPos(k);

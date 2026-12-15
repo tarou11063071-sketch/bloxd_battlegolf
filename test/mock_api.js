@@ -180,6 +180,7 @@ function createMockApi(opts) {
     deleteEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     deleteMeshEntity: (id) => { const had = !!state.meshes[id]; delete state.meshes[id]; return had; },
     updateMeshEntity: () => undefined,
+    isNearInterrupt: () => false,
     setTargetedPlayerSettingForEveryone: (eId, k, v) => { (state.entitySettings[eId] = state.entitySettings[eId] || {})[k] = v; },
     setOtherEntitySetting: (pid, eId, k, v) => {
       if (!state.players[pid]) throw new Error("no player " + pid);
