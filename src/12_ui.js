@@ -26,39 +26,6 @@ const UI = (() => {
     A.quiet("setClientOption", pid, "middleTextLower", content);
   }
 
-  // パワーゲージ（文字版。縦のメッシュゲージと同じ色）：マスの色 = その強さで打った時に止まる場所
-  function gauge(pid, value, rising, club, estY, pinVal, bands) {
-    const G = CFG.GAUGE;
-    const N = G.BAR_SEGMENTS;
-    const filled = Math.round(value * N);
-    const pinK = pinVal === null || pinVal === undefined ? -1 : Math.min(N - 1, Math.max(0, Math.round(pinVal * N) - 1));
-    const bandOf = (k) => bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor((k + 0.5) / N * bands.length))] : null;
-    const segs = [];
-    let cur = null;
-    for (let k = 0; k < N; k++) {
-      const bk = bandOf(k);
-      const o = bk ? G.OUTCOME[bk] : null;
-      let color, ch;
-      if (k === pinK) { ch = "⛳"; color = "#55ddff"; }
-      else {
-        ch = k < filled ? "■" : "□";
-        color = o ? o.hex : (k < filled ? "#7cff6b" : "#666666");
-      }
-      if (cur && cur.style.color === color) cur.str += ch;
-      else { cur = st(ch, color); segs.push(cur); }
-    }
-    const pct = Math.round(value * 100);
-    const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
-    const nowK = bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor(value * bands.length))] : null;
-    const nowO = nowK ? G.OUTCOME[nowK] : null;
-    const head = st(club.name + "  " + pct + "% " + (rising ? "▲" : "▼") + " ", "#ffffff");
-    const tail = [st("  ~" + estY + "y", "#ffffff")];
-    if (nowO) tail.push(st("  → " + nowO.name, nowO.hex));
-    if (inJust) tail.push(st("  ★JUST!", "#ffd84a"));
-    tail.push(st("   押してショット（←/→ 向き・X やめる）", "#cccccc"));
-    setLower(pid, [head].concat(segs, tail), "g" + pct + (rising ? "u" : "d") + club.id + (bands ? bands.join("") : "") + pinK);
-  }
-
   function clearGauge(pid) { setLower(pid, "", ""); }
 
   // ゲージ以外の時のガイド表示
@@ -187,6 +154,20 @@ const UI = (() => {
     if (s.mode === "battle" && s.data.stage) out.push(st("STAGE " + s.data.stage.no + "「" + s.data.stage.name + "」\n", "#ffaa88"));
     const hole = s.holes[s.holeIdx];
     if (!hole) return out;
+    // 構え中：いちばん上に「今のパワーとその結果」（縦ゲージの読み）と操作
+    const me = s.P[pid];
+    if (me && me.shot && me.shot.state === "aim" && s.phase === "play") {
+      const sh = me.shot, g = Core.gaugeValue(me, U.nowMs());
+      const bands = sh.bands || [];
+      const k = bands.length ? bands[Math.min(bands.length - 1, Math.floor(g.value * bands.length))] : null;
+      const o = k ? CFG.GAUGE.OUTCOME[k] : null;
+      const just = !sh.club.putter && g.rising && g.value >= CFG.GAUGE.JUST_LO && g.value <= CFG.GAUGE.JUST_HI;
+      out.push(SEP());
+      out.push(st("🏌 " + sh.club.name + "  パワー " + Math.round(g.value * 100) + "%" + (just ? "  ★JUST" : "") + "\n", just ? "#ffd84a" : "#ffffff"));
+      if (o) out.push(st("   → " + o.name + "に止まる\n", o.hex));
+      out.push(st("右クリック:ショット  ←/→:向き  X:やめる\n", "#aaaaaa"));
+      out.push(SEP());
+    }
     if (s.phase === "build") {
       out.push(st("HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "  PAR " + hole.par + "\n", "#ffffff"));
       out.push(st("コース生成中… " + Math.round((s.buildProgress || 0) * 100) + "%\n", "#ffff88"));
@@ -321,5 +302,5 @@ const UI = (() => {
     msg(pid, lines.join("\n"), "#ffffff");
   }
 
-  return { forget, msg, broadcast, broadcastIn, big, flying, flyingThrottled, gauge, clearGauge, refreshAll, help, scorecard, windText };
+  return { forget, msg, broadcast, broadcastIn, big, flying, flyingThrottled, clearGauge, refreshAll, help, scorecard, windText };
 })();

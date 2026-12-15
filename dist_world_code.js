@@ -366,13 +366,12 @@ const CFG = {
     JUST_HI: 0.97,
     JUST_BONUS: 1.05,      // ナイスショット時の飛距離ボーナス
     FALLING_DISP: 1.9,     // 下降中に止めた時の曲がり倍率
-    BAR_SEGMENTS: 20,      // 文字のゲージ（画面下）のマス数
     // 縦のパワーゲージ（ボールの横に立つメッシュ。構えた瞬間から上下に動く）。マスの色 = その強さで打った時に止まる場所
     BAND_SEGMENTS: 10,     // 縦ゲージのマス数（= 落下予測の回数。多いほど重い）
     BAND_INTERVAL_MS: 450,
     BANDS_PER_TICK: 2,     // 1 tick に計算するマス数（重さ対策で何 tick かに分ける） // 向き・クラブを変えた時に色を計算し直す最短間隔
     BAR_SIDE: 1.7,         // ボールから右へ何ブロック離して立てるか
-    BAR_H: 3.2,            // 縦ゲージの高さ（ブロック）
+    BAR_H: 3.6,            // 縦ゲージの高さ（ブロック）
     OUTCOME: {             // 止まる場所ごとの色（hex は画面下の文字ゲージ・rgb は縦ゲージ）
       cup:     { hex: "#ffd84a", rgb: [1, 0.85, 0.15], name: "カップ" },
       green:   { hex: "#a8ff7a", rgb: [0.6, 1, 0.45], name: "グリーン" },
@@ -3236,6 +3235,7 @@ const Core = (() => {
     const marker = null, restMarker = null; // 軌道・落下点の表示はしない（ゲージの色だけ）
     pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true,
       start: U.nowMs(), gaugeMs: gaugeMsOf(s, pl, club), pinGauge: undefined, bands: null, bandAt: 0, bandsDirty: true, bar: null };
+    UI.clearGauge(pid); // 画面下の文字ゲージは出さない（縦ゲージだけ）
     updatePrediction(s, pl, 0);
     updateBands(s, pl, true);
     updateMapCamera(s, pl, true);
@@ -3351,6 +3351,7 @@ const Core = (() => {
     const club = shotClub(pl.pid, pl, s);
     if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) {
       sh.club = club; sh.pinGauge = undefined; sh.gaugeMs = gaugeMsOf(s, pl, club); changed = true;
+      MeshMgr.destroyTag(tag(s, "aim:" + pl.pid)); sh.bar = null; sh.bandJob = null; updateBands(s, pl, true); // クラブ名・ジャスト帯・⛳ を作り直す
       sh.start = U.nowMs(); Anim.gaugeSwing(animEnt(pl.pid), club.putter, sh.gaugeMs); // 持ち替えたらゲージを最初から
     }
     if (changed) { sh.bandsDirty = true; sh.dirty = true; }
@@ -3360,7 +3361,7 @@ const Core = (() => {
     if (sh.bandsDirty && !sh.bandJob && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
     bandStep(s, pl);
     if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, sh.club);
-    UI.gauge(pl.pid, g.value, g.rising, sh.club, U.yards(estCarry(s, pl, sh.club, g.value)), sh.pinGauge, sh.bands);
+    drawPin(s, pl);
     moveBarCursor(s, pl, g.value);
   }
 
@@ -3411,36 +3412,52 @@ const Core = (() => {
     // 右方向 = (dz, -dx)
     return [b[0] + sh.dir[1] * G.BAR_SIDE, b[1] + 0.2, b[2] - sh.dir[0] * G.BAR_SIDE];
   }
+  //   縦ゲージの見た目：黒い枠（上にクラブ名）・結果の色のマス・白いカーソル・⛳（カップまでの強さ）・金の線（ジャスト帯）
+  function barPos(pl, frac, h) {
+    const base = barBase(pl), G = CFG.GAUGE;
+    return [base[0], meshY(base[1] + G.BAR_H * frac, h), base[2]];
+  }
   function drawBar(s, pl, force) {
     const sh = pl.shot, G = CFG.GAUGE, N = G.BAND_SEGMENTS;
     const t = tag(s, "aim:" + pl.pid);
     const segH = G.BAR_H / N;
-    const base = barBase(pl);
+    const FH = G.BAR_H + 0.3;
     if (!sh.bar) {
-      sh.bar = { segs: [], keys: [], cursor: null, frame: null };
-      sh.bar.frame = MeshMgr.create(t, "Box", { width: 0.62, height: G.BAR_H + 0.2, depth: 0.62, diffuseColor: [1, 1, 1], emissiveColor: [0.5, 0.5, 0.5] },
-        [base[0], meshY(base[1] + G.BAR_H / 2, G.BAR_H + 0.2), base[2]]);
-      sh.bar.cursor = MeshMgr.create(t, "Box", { width: 0.95, height: 0.14, depth: 0.95, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] }, base);
-    } else if (sh.bar.frame !== null) MeshMgr.move(sh.bar.frame, [base[0], meshY(base[1] + G.BAR_H / 2, G.BAR_H + 0.2), base[2]]); // 向きを変えたらボールの右へ付いてくる
+      sh.bar = { segs: [], keys: [], cursor: null, frame: null, deco: [] };
+      sh.bar.frame = MeshMgr.create(t, "Box", { width: 0.6, height: FH, depth: 0.6, diffuseColor: [0.06, 0.06, 0.08], emissiveColor: [0.02, 0.02, 0.03] },
+        barPos(pl, 0.5, FH), sh.club.name);
+      sh.bar.cursor = MeshMgr.create(t, "Box", { width: 1.15, height: 0.18, depth: 1.15, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] }, barPos(pl, 0, 0.18));
+      // ジャスト帯の上下の金の線（パター以外）
+      if (!sh.club.putter) for (const f of [G.JUST_LO, G.JUST_HI]) {
+        const id = MeshMgr.create(t, "Box", { width: 0.9, height: 0.06, depth: 0.9, diffuseColor: [1, 0.85, 0.2], emissiveColor: [1, 0.75, 0.1] }, barPos(pl, f, 0.06));
+        sh.bar.deco.push({ id, f, h: 0.06 });
+      }
+    } else if (sh.bar.frame !== null) MeshMgr.move(sh.bar.frame, barPos(pl, 0.5, FH)); // 向きを変えたらボールの右へ付いてくる
+    for (const d of sh.bar.deco) MeshMgr.move(d.id, barPos(pl, d.f, d.h));
     for (let k = 0; k < N; k++) {
       const key = sh.bands[k];
-      if (!force && sh.bar.keys[k] === key && sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) {
-        MeshMgr.move(sh.bar.segs[k], [base[0], meshY(base[1] + segH * (k + 0.5), segH * 0.86), base[2]]);
-        continue;
-      }
+      const pos = barPos(pl, (k + 0.5) / N, segH * 0.88);
+      if (!force && sh.bar.keys[k] === key && sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) { MeshMgr.move(sh.bar.segs[k], pos); continue; }
       const o = G.OUTCOME[key] || G.OUTCOME.rough;
-      const cy = base[1] + segH * (k + 0.5);
-      if (sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) MeshMgr.destroy(sh.bar.segs[k]); // 色の変更は作り直し（updateMeshEntity は色が変わるか未確認）
-      sh.bar.segs[k] = MeshMgr.create(t, "Box", { width: 0.72, height: segH * 0.86, depth: 0.72, diffuseColor: o.rgb, emissiveColor: o.rgb.map((v) => v * 0.6) },
-        [base[0], meshY(cy, segH * 0.86), base[2]]);
+      if (sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) MeshMgr.destroy(sh.bar.segs[k]); // 色の変更は作り直し
+      sh.bar.segs[k] = MeshMgr.create(t, "Box", { width: 0.7, height: segH * 0.88, depth: 0.7, diffuseColor: o.rgb, emissiveColor: o.rgb.map((v) => v * 0.7) }, pos);
       sh.bar.keys[k] = key;
     }
+  }
+  // ⛳ の目印（カップまでちょうどの強さ）。名札に ⛳ を出す
+  function drawPin(s, pl) {
+    const sh = pl.shot;
+    if (!sh.bar || sh.bar.pinDone) return;
+    sh.bar.pinDone = true;
+    if (sh.pinGauge === null || sh.pinGauge === undefined) return;
+    const id = MeshMgr.create(tag(s, "aim:" + pl.pid), "Box", { width: 1.0, height: 0.1, depth: 1.0, diffuseColor: [0.3, 0.9, 1], emissiveColor: [0.2, 0.8, 1] },
+      barPos(pl, sh.pinGauge, 0.1), "⛳");
+    sh.bar.deco.push({ id, f: sh.pinGauge, h: 0.1 });
   }
   function moveBarCursor(s, pl, value) {
     const sh = pl.shot;
     if (!sh.bar || sh.bar.cursor === null) return;
-    const base = barBase(pl), G = CFG.GAUGE;
-    MeshMgr.move(sh.bar.cursor, [base[0], meshY(base[1] + G.BAR_H * value, 0.14), base[2]]);
+    MeshMgr.move(sh.bar.cursor, barPos(pl, value, 0.18));
   }
 
   // ゲージ値 → だいたいの飛距離（ブロック）
@@ -6955,39 +6972,6 @@ const UI = (() => {
     A.quiet("setClientOption", pid, "middleTextLower", content);
   }
 
-  // パワーゲージ（文字版。縦のメッシュゲージと同じ色）：マスの色 = その強さで打った時に止まる場所
-  function gauge(pid, value, rising, club, estY, pinVal, bands) {
-    const G = CFG.GAUGE;
-    const N = G.BAR_SEGMENTS;
-    const filled = Math.round(value * N);
-    const pinK = pinVal === null || pinVal === undefined ? -1 : Math.min(N - 1, Math.max(0, Math.round(pinVal * N) - 1));
-    const bandOf = (k) => bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor((k + 0.5) / N * bands.length))] : null;
-    const segs = [];
-    let cur = null;
-    for (let k = 0; k < N; k++) {
-      const bk = bandOf(k);
-      const o = bk ? G.OUTCOME[bk] : null;
-      let color, ch;
-      if (k === pinK) { ch = "⛳"; color = "#55ddff"; }
-      else {
-        ch = k < filled ? "■" : "□";
-        color = o ? o.hex : (k < filled ? "#7cff6b" : "#666666");
-      }
-      if (cur && cur.style.color === color) cur.str += ch;
-      else { cur = st(ch, color); segs.push(cur); }
-    }
-    const pct = Math.round(value * 100);
-    const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
-    const nowK = bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor(value * bands.length))] : null;
-    const nowO = nowK ? G.OUTCOME[nowK] : null;
-    const head = st(club.name + "  " + pct + "% " + (rising ? "▲" : "▼") + " ", "#ffffff");
-    const tail = [st("  ~" + estY + "y", "#ffffff")];
-    if (nowO) tail.push(st("  → " + nowO.name, nowO.hex));
-    if (inJust) tail.push(st("  ★JUST!", "#ffd84a"));
-    tail.push(st("   押してショット（←/→ 向き・X やめる）", "#cccccc"));
-    setLower(pid, [head].concat(segs, tail), "g" + pct + (rising ? "u" : "d") + club.id + (bands ? bands.join("") : "") + pinK);
-  }
-
   function clearGauge(pid) { setLower(pid, "", ""); }
 
   // ゲージ以外の時のガイド表示
@@ -7116,6 +7100,20 @@ const UI = (() => {
     if (s.mode === "battle" && s.data.stage) out.push(st("STAGE " + s.data.stage.no + "「" + s.data.stage.name + "」\n", "#ffaa88"));
     const hole = s.holes[s.holeIdx];
     if (!hole) return out;
+    // 構え中：いちばん上に「今のパワーとその結果」（縦ゲージの読み）と操作
+    const me = s.P[pid];
+    if (me && me.shot && me.shot.state === "aim" && s.phase === "play") {
+      const sh = me.shot, g = Core.gaugeValue(me, U.nowMs());
+      const bands = sh.bands || [];
+      const k = bands.length ? bands[Math.min(bands.length - 1, Math.floor(g.value * bands.length))] : null;
+      const o = k ? CFG.GAUGE.OUTCOME[k] : null;
+      const just = !sh.club.putter && g.rising && g.value >= CFG.GAUGE.JUST_LO && g.value <= CFG.GAUGE.JUST_HI;
+      out.push(SEP());
+      out.push(st("🏌 " + sh.club.name + "  パワー " + Math.round(g.value * 100) + "%" + (just ? "  ★JUST" : "") + "\n", just ? "#ffd84a" : "#ffffff"));
+      if (o) out.push(st("   → " + o.name + "に止まる\n", o.hex));
+      out.push(st("右クリック:ショット  ←/→:向き  X:やめる\n", "#aaaaaa"));
+      out.push(SEP());
+    }
     if (s.phase === "build") {
       out.push(st("HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "  PAR " + hole.par + "\n", "#ffffff"));
       out.push(st("コース生成中… " + Math.round((s.buildProgress || 0) * 100) + "%\n", "#ffff88"));
@@ -7250,7 +7248,7 @@ const UI = (() => {
     msg(pid, lines.join("\n"), "#ffffff");
   }
 
-  return { forget, msg, broadcast, broadcastIn, big, flying, flyingThrottled, gauge, clearGauge, refreshAll, help, scorecard, windText };
+  return { forget, msg, broadcast, broadcastIn, big, flying, flyingThrottled, clearGauge, refreshAll, help, scorecard, windText };
 })();
 
 // ----- 13_main.js --------------------------------------------------
