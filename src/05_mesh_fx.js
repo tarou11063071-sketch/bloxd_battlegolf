@@ -144,6 +144,14 @@ const Anim = (() => {
       },
     };
   }
+  // パワーゲージと同期したテークバック：ゲージ 0→1→0（2×gaugeMs）に合わせてクラブが上がって下がる
+  function gaugeSwingSchema(putter, gaugeMs) {
+    const top = putter ? PUTT_TOP : topPose(1);
+    const tl = (a, b) => ({ timeline: [kf(0, a), kf(0.5, b), kf(1, a)] });
+    const n = { ArmRightMesh: tl(P_ADDR.R, top.R), ArmLeftMesh: tl(P_ADDR.L, top.L), TorsoNode: tl(P_ADDR.T, top.T), HeadMesh: tl(P_ADDR.H, top.H) };
+    if (top.LL) { n.LegLeftMesh = tl([0, 0, 0], top.LL); n.LegRightMesh = tl([0, 0, 0], top.LR); }
+    return { animationDurationMs: Math.round(gaugeMs * 2), loop: true, nodeAnimations: n };
+  }
   const IMPACT_FRAC = 0.18;
   function downswingSchema(putter, power) {
     if (putter) {
@@ -220,6 +228,7 @@ const Anim = (() => {
   function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
   function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
   function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
+  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, gaugeSwingSchema(!!putter, gaugeMs), 1); }
   function address(eId) { return play(eId, ADDRESS, 1); }
   function walk(eId, speed) { return play(eId, WALK, speed || 1); }
   function smash(eId) { return play(eId, SMASH, 1); }
@@ -239,7 +248,7 @@ const Anim = (() => {
     } catch (e) { delete held[eId]; }
   }
   function forget(eId) { delete held[eId]; }
-  return { IMPACT_FRAC, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
+  return { IMPACT_FRAC, gaugeSwing, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
 })();
 
 // ---------------------------------------------------------------------

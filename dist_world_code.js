@@ -2473,6 +2473,14 @@ const Anim = (() => {
       },
     };
   }
+  // パワーゲージと同期したテークバック：ゲージ 0→1→0（2×gaugeMs）に合わせてクラブが上がって下がる
+  function gaugeSwingSchema(putter, gaugeMs) {
+    const top = putter ? PUTT_TOP : topPose(1);
+    const tl = (a, b) => ({ timeline: [kf(0, a), kf(0.5, b), kf(1, a)] });
+    const n = { ArmRightMesh: tl(P_ADDR.R, top.R), ArmLeftMesh: tl(P_ADDR.L, top.L), TorsoNode: tl(P_ADDR.T, top.T), HeadMesh: tl(P_ADDR.H, top.H) };
+    if (top.LL) { n.LegLeftMesh = tl([0, 0, 0], top.LL); n.LegRightMesh = tl([0, 0, 0], top.LR); }
+    return { animationDurationMs: Math.round(gaugeMs * 2), loop: true, nodeAnimations: n };
+  }
   const IMPACT_FRAC = 0.18;
   function downswingSchema(putter, power) {
     if (putter) {
@@ -2549,6 +2557,7 @@ const Anim = (() => {
   function stop(eId) { if (eId !== null && eId !== undefined) A.quiet("animateEntity", eId, null, 0, 1); }
   function backswing(eId, putter, speed) { return play(eId, backswingSchema(!!putter), speed || 1); }
   function downswing(eId, putter, power) { return play(eId, downswingSchema(!!putter, power), 1); }
+  function gaugeSwing(eId, putter, gaugeMs) { return play(eId, gaugeSwingSchema(!!putter, gaugeMs), 1); }
   function address(eId) { return play(eId, ADDRESS, 1); }
   function walk(eId, speed) { return play(eId, WALK, speed || 1); }
   function smash(eId) { return play(eId, SMASH, 1); }
@@ -2568,7 +2577,7 @@ const Anim = (() => {
     } catch (e) { delete held[eId]; }
   }
   function forget(eId) { delete held[eId]; }
-  return { IMPACT_FRAC, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
+  return { IMPACT_FRAC, gaugeSwing, backswing, downswing, address, walk, smash, cheer, stop, holdClub, forget, play };
 })();
 
 // ---------------------------------------------------------------------
@@ -3121,8 +3130,8 @@ const Core = (() => {
     const pl = s.P[pid];
     const cup = s.course.cupPos();
     A.quiet("setDirectionArrow", pid, "cup", [cup[0], cup[1] + 0.5, cup[2]], "カップ", true, { color: "#ff5555" });
-    if (lieOf(s, pl) === SURF.GREEN) A.quiet("setClientOption", pid, "groundArrowPath", { target: [cup[0], cup[1], cup[2]], colour: "#ffffff" });
-    else A.quiet("setClientOption", pid, "groundArrowPath", null);
+    // グリーン上の狙い線（軌道表示）は出さない
+    A.quiet("setClientOption", pid, "groundArrowPath", null);
   }
 
   function currentSlot(pid) {
@@ -3186,17 +3195,15 @@ const Core = (() => {
     const face = facingDir(pid);
     const dir = !face || Math.abs((heading(face) - heading(toCup) + 540) % 360 - 180) < CFG.AIM.SNAP_DEG ? toCup : face;
     MeshMgr.destroyTag(tag(s, "aim:" + pid));
-    const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
-    const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
-    const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
+    const marker = null, restMarker = null; // 軌道・落下点の表示はしない（ゲージの色だけ）
     pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true,
       start: U.nowMs(), gaugeMs: gaugeMsOf(s, pl, club), pinGauge: undefined, bands: null, bandAt: 0, bandsDirty: true, bar: null };
     updatePrediction(s, pl, 0);
     updateBands(s, pl, true);
     updateMapCamera(s, pl, true);
-    Anim.backswing(animEnt(pid), club.putter, 1);
+    Anim.gaugeSwing(animEnt(pid), club.putter, pl.shot.gaugeMs); // ゲージに合わせてクラブが上がる
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
-    if (!pl.aimHelpShown) { pl.aimHelpShown = true; UI.msg(pid, "🎯 ゲージが動いています：もう一度押すとショット。←/→（マウス）で向き・1〜4 でクラブ・X でキャンセル。ゲージの色＝その強さで止まる場所（青=水 赤=溶岩 黒=OB 金=カップ）", "#ffffaa"); }
+    if (!pl.aimHelpShown) { pl.aimHelpShown = true; UI.msg(pid, "🏌 ゲージスタート！ ゲージに合わせてクラブが上がります。もう一度押すとショット。向きは ←/→ かマウス（1〜4 でクラブ・X でキャンセル）。ゲージの色＝その強さで止まる場所（青=水 赤=溶岩 黒=OB 金=カップ）", "#ffffaa"); }
   }
 
   // 一人称に戻す（ラウンド中は CFG.CAM.FORCE_FIRST_PERSON で三人称へのズームを禁止している）
@@ -3306,7 +3313,7 @@ const Core = (() => {
     const club = shotClub(pl.pid, pl, s);
     if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) {
       sh.club = club; sh.pinGauge = undefined; sh.gaugeMs = gaugeMsOf(s, pl, club); changed = true;
-      Anim.backswing(animEnt(pl.pid), club.putter, 1);
+      sh.start = U.nowMs(); Anim.gaugeSwing(animEnt(pl.pid), club.putter, sh.gaugeMs); // 持ち替えたらゲージを最初から
     }
     if (changed) { sh.bandsDirty = true; sh.dirty = true; }
     const now = U.nowMs();
@@ -3316,12 +3323,6 @@ const Core = (() => {
     if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, sh.club);
     UI.gauge(pl.pid, g.value, g.rising, sh.club, U.yards(estCarry(s, pl, sh.club, g.value)), sh.pinGauge, sh.bands);
     moveBarCursor(s, pl, g.value);
-    if (sh.pred && now - sh.dotAt >= CFG.AIM.PATH_DOT_INTERVAL_MS) {
-      sh.dotAt = now;
-      const p = sh.pred.path;
-      const step = Math.max(1, Math.ceil(p.length / 14));
-      for (let k = 0; k < p.length; k += step) Fx.dot(p[k], [255, 240, 120], 0.45);
-    }
   }
 
   // ---------------- 縦のパワーゲージ（結果の色つき） ----------------
