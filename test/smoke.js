@@ -63,7 +63,7 @@ function scenario(code, cfg) {
     for (const id in st.meshes) if (st.meshes[id].type === "BloxdBlock" && st.meshes[id].name === title && st.entitySettings[id] && st.entitySettings[id].interactable) return +id;
     throw new Error("terminal not found: " + mode);
   };
-  for (const mode of ["normal", "score", "battle"]) {
+  for (const mode of ["battle"]) {
     const t = termOf(mode);
     if (!st.entitySettings[t] || st.entitySettings[t].interactable !== true) throw new Error("terminal not interactable: " + mode);
   }
@@ -81,7 +81,7 @@ function scenario(code, cfg) {
     const c = G("CFG.ROOMS['" + g.mode + "'].center");
     ctx.onBlockStandStart(g.pids[0], c[0], c[1], c[2] + 3, "Block of Gold");
     for (let k = 1; k < g.pids.length; k++) ctx.onPlayerChat(g.pids[k], "!join");
-    if (g.mode !== "score") ctx.onPlayerChat(g.pids[0], "!start");
+    ctx.onPlayerChat(g.pids[0], "!start");
   }
   step(2);
   for (const g of groups) if (!G("!!Core.get('" + g.mode + "')")) throw new Error("session not started: " + g.mode);
@@ -92,7 +92,7 @@ function scenario(code, cfg) {
   const bots = {};
   for (const p of pids) bots[p] = { at: 0, target: null };
   const SG = (mode, expr) => G("(() => { const s = Core.get('" + mode + "'); return " + expr + "; })()");
-  const stats = { shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0, planned: 0 };
+  const stats = { bands: {}, shots: 0, aims: 0, retries: 0, itemsUsed: {}, ran: 0, holes: {}, aimTaps: 0, planned: 0 };
   const itemOrder = G("CFG.ITEMS.map(d => d.id)");
   let itemK = 0, lastItemAt = 0, leftDone = false, retryDone = 0, restarted = false;
   let ticks = 0;
@@ -102,8 +102,6 @@ function scenario(code, cfg) {
     const b = bots[pid];
     const info = SG(mode, "(() => { const pl = s.P['" + pid + "']; if (!pl) return null; return { phase: s.phase, turn: s.turn, busy: !!s.data.busy, locked: !!s.data.locked, holed: pl.holed, moving: pl.ball.moving, shot: pl.shot.state, ball: pl.ball.pos, cup: s.course ? s.course.cupPos() : null, strokes: pl.strokes, hole: s.holeIdx }; })()");
     if (!info || info.phase !== "play" || info.holed || info.moving) { b.at = st.time; b.target = null; return; }
-    if (mode === "normal" && (info.turn !== pid || info.busy)) { b.at = st.time; return; }
-    if (mode === "score" && info.locked) return;
     const me = st.players[pid];
     if (mode === "battle") {
       // 自分のボールまで走る（7 ブロック/秒）
@@ -137,10 +135,10 @@ function scenario(code, cfg) {
         me.facing = [Math.cos(a), -0.3, Math.sin(a)];
       }
       ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
-      b.at = st.time;
+      b.at = st.time; b.aimChecked = false;
       return;
     }
-    if (info.shot === "aim") {
+    if (info.shot === "aim" && !b.aimChecked) {
       if (st.time - b.at < 300) return;
       // ←/→ ボタンをタップして戻す（方向調整の動作確認）
       if (Math.random() < 0.3) {
@@ -148,15 +146,16 @@ function scenario(code, cfg) {
         ctx.onPlayerPressedButton(pid, "aim_right"); ctx.onPlayerReleasedButton(pid, "aim_right");
         stats.aimTaps++;
       }
-      const pred = SG(mode, "s.P['" + pid + "'].shot.pred");
-      if (!pred || !pred.carry) throw new Error("no prediction in aim");
+      const sh = SG(mode, "(() => { const q = s.P['" + pid + "'].shot; return { pred: q.pred, bands: q.bands }; })()");
+      if (!sh.pred || !sh.pred.carry) throw new Error("no prediction in aim");
+      if (!sh.bands || sh.bands.length !== G("CFG.GAUGE.BAND_SEGMENTS")) throw new Error("no gauge bands in aim");
+      for (const k of sh.bands) stats.bands[k] = (stats.bands[k] || 0) + 1;
       stats.aims++;
-      ctx.onPlayerAltAction(pid, 0, 0, 0, "Air", null);
-      b.at = st.time; b.target = null;
+      b.aimChecked = true; b.target = null;
       return;
     }
-    if (info.shot === "power") {
-      if (st.time - b.at < 250) return;
+    if (info.shot === "aim") {
+      if (st.time - b.at < 500) return;
       if (b.target === null && b.plan) b.target = b.plan.gauge;
       if (b.target === null) {
         const club = SG(mode, "s.P['" + pid + "'].shot.club");
@@ -259,21 +258,6 @@ function scenario(code, cfg) {
         g.pids = g.pids.filter((p) => p !== cfg.leaveAt.pid);
         continue;
       }
-      // スコアアタック：ホール 2 で R キー、ホール 3 で 9 番スロットのリトライ
-      if (g.mode === "score") {
-        const pid = g.pids[0];
-        const sk = SG("score", "s.P['" + pid + "'].strokes");
-        if (hole === 1 && retryDone === 0 && sk === 1 && !SG("score", "s.P['" + pid + "'].ball.moving")) {
-          ctx.onPlayerPressedButton(pid, "retry");
-          if (SG("score", "s.P['" + pid + "'].strokes") !== 0) throw new Error("retry did not reset strokes");
-          retryDone = 1; stats.retries++;
-        } else if (hole === 2 && retryDone === 1 && sk === 1 && !SG("score", "s.P['" + pid + "'].ball.moving")) {
-          st.players[pid].slot = 8;
-          ctx.onPlayerSelectInventorySlot(pid, 8);
-          if (SG("score", "s.P['" + pid + "'].strokes") !== 0) throw new Error("slot retry did not reset strokes");
-          retryDone = 2; stats.retries++;
-        }
-      }
       if (SG(g.mode, "s.phase") === "build") {
         checks.buildTicks = (checks.buildTicks || 0) + 1; // 生成待ちの tick 数
         // ミニゲーム：1 人目のボットをスターの位置へ動かして集めさせる
@@ -295,7 +279,7 @@ function scenario(code, cfg) {
   }
   step(60);
   // ラウンド後のコース片付け（最大 60 秒）→ アリーナにブロックが残っていないか
-  for (let i = 0; i < 1200 && G("['normal','score','battle'].some(m => Core.arenaBusy(m))"); i++) step(1);
+  for (let i = 0; i < 1200 && G("['battle'].some(m => Core.arenaBusy(m))"); i++) step(1);
   let arenaBlocksLeft = 0;
   const arenas = G("CFG.ARENAS"), ext = G("BuilderStatic.extent()");
   for (const k of st.blocks.keys()) {
@@ -323,21 +307,15 @@ function runSmoke(code, opts) {
   opts = opts || {};
   const sharedDb = {};
   const scenarios = [
-    { name: "normal solo + legacy lobby", players: 1, legacy: true, groups: [{ mode: "normal", pids: ["p1"] }], expect: { normal: 5 },
-      check: (r) => r.checks.legacyLeft === null && r.checks.miniStars > 0 }, // 生成待ちのミニゲームでスターを集められる
-    { name: "restart mid-round (orphan flags)", players: 2, groups: [{ mode: "normal", pids: ["p1", "p2"] }], restartAt: { mode: "normal", hole: 1 }, expect: { normal: 5 },
+    { name: "battle solo + minigame", players: 1, groups: [{ mode: "battle", pids: ["p1"], cpu: 1 }], expect: { battle: 5 },
+      check: (r) => r.checks.miniStars > 0 },
+    { name: "restart mid-round (orphan flags)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"] }], restartAt: { mode: "battle", hole: 1 }, expect: { battle: 5 },
       check: (r) => !!r.checks.restart },
-    { name: "normal 3p + leave", players: 3, groups: [{ mode: "normal", pids: ["p1", "p2", "p3"] }], leaveAt: { mode: "normal", hole: 1, pid: "p2" }, expect: { normal: 5 } },
-    { name: "score attack + retry", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
-      check: (r) => r.stats.retries === 2 && r.db.p1 && typeof r.db.p1.sa_best_total === "number" && typeof r.db.p1["sa_best_N1"] === "number" },
-    { name: "score attack (records persist)", players: 1, db: sharedDb, groups: [{ mode: "score", pids: ["p1"] }], expect: { score: 5 },
-      check: (r) => r.db.p1.sa_plays === 2 },
+    { name: "battle 3p + leave", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], leaveAt: { mode: "battle", hole: 1, pid: "p2" }, expect: { battle: 5 } },
     { name: "battle 3p stage1 + all 17 items", players: 3, groups: [{ mode: "battle", pids: ["p1", "p2", "p3"] }], items: true, expect: { battle: 5 },
       // 見た目：スイングのアニメーション・カートの乗り物・地雷の爆弾ブロック・体に付ける小物
       check: (r) => Object.keys(r.stats.itemsUsed).length === 17 && r.stats.ran > 0 && r.impulses > 0 &&
         r.visuals.animations > 0 && r.visuals.vehicles > 0 && r.visuals.rides > 0 && (r.visuals.created.BloxdBlock || 0) > 0 && r.visuals.attachments > 0 },
-    { name: "all 3 modes at once (5p)", players: 5, groups: [{ mode: "normal", pids: ["p1", "p2"] }, { mode: "battle", pids: ["p3", "p4"] }, { mode: "score", pids: ["p5"] }],
-      items: true, expect: { normal: 5, battle: 5, score: 5 } },
     { name: "battle stage2 desert canyon", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 2 }], expect: { battle: 5 } },
     { name: "battle stage3 frost valley (ice/bumpers)", players: 2, groups: [{ mode: "battle", pids: ["p1", "p2"], stage: 3 }], items: true, expect: { battle: 5 } },
     { name: "battle solo vs 3 CPU (mix) stage4 magma", players: 1, groups: [{ mode: "battle", pids: ["p1"], stage: 4, cpu: "3 mix" }], expect: { battle: 5 },
@@ -356,7 +334,7 @@ function runSmoke(code, opts) {
     let pass = !r.activeLeft.length && r.checks.arenaBlocksLeft === 0 && r.meshesLeft === 0 && r.errors.length === 0 && r.unknownCalls.length === 0;
     for (const m in sc.expect) if (r.holes[m] !== sc.expect[m]) pass = false;
     if (sc.check && !sc.check(r)) pass = false;
-    console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] holes=" + JSON.stringify(r.holes) + " shots=" + r.stats.shots +
+    console.log((pass ? "✔" : "✘") + " smoke[" + r.name + "] bands=" + JSON.stringify(r.stats.bands) + " holes=" + JSON.stringify(r.holes) + " shots=" + r.stats.shots +
       " gameTime=" + Math.round(r.ticks / 20) + "s arenaBlocksLeft=" + r.checks.arenaBlocksLeft + " meshesLeft=" + r.meshesLeft +
       (r.checks.restart ? " restart(meshes " + r.checks.restart.before + "→" + r.checks.restart.after + ")" : "") + " maxMeshes=" + r.maxMeshes +
       (Object.keys(r.stats.itemsUsed).length ? " items=" + Object.keys(r.stats.itemsUsed).length + "/17" : "") +

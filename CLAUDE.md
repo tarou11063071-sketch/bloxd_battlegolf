@@ -2,13 +2,11 @@
 
 Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的に制作中。
 
-| モード | 状態 |
-|---|---|
-| ① 普通のゴルフ（1人〜複数人ターン制・5ホール） | 実装済み（ステップ1） |
-| ② バトルゴルフ（6ステージ×5ホール＝30ホール、1〜8 人の乱戦＋全17種アイテム＋CPU 0〜7 人・強さ 3 段階＋ミックス） | 実装済み（ステップ5で全ホールを 220〜300 ブロック級に延長・ダッシュパネル/ワープ・CPU の個性と歩行 AI） |
-| ③ スコアアタック（1人用・DB にベスト/HIO 記録） | 実装済み（ステップ2） |
+**モードはバトルゴルフのみ**（6ステージ×5ホール＝30ホール、1〜8 人の乱戦＋全17種アイテム＋CPU 0〜7 人・強さ 3 段階＋ミックス）。
+通常ゴルフ・スコアアタックは軽量化のため削除済み（`MODES` / `ARENAS` / `ROOMS` は battle だけ）。
 
-ホーム（3 つのモード端末）→ 各待機部屋 → ラウンド。ショットは「①方向指定（ボールの後ろの三人称＋落下予測。M でマップ視点）→②パワー開始（ゲージにカップまでの目印 ⛳）→③決定」の 3 押し。
+ホーム（バトル端末）→ 待機部屋 → ラウンド。ショットは **2 押し**：「①構える（ボールの後ろの三人称＋落下予測。縦のパワーゲージがすぐ上下に動き出し、その間に ←/→・マウスで向き、1〜4 でクラブ。M でマップ視点）→②決定」。
+パワーゲージはボールの右に立つ**縦のメッシュゲージ**（`CFG.GAUGE.BAND_*`・`BAR_*`）＋画面下の文字ゲージ。**マスの色 = その強さで打った時に止まる場所**（`CFG.GAUGE.OUTCOME`：水=青・溶岩=赤・OB=灰・奈落=黒・バンカー=砂・グリーン=黄緑・カップ=金…）。`06_session.js` の `updateBands` が `BAND_SEGMENTS` 回の `BallPhysics.predict` で計算（向き・クラブ変更時に `BAND_INTERVAL_MS` ごと）。
 カメラは**構え〜打った瞬間だけ三人称**、打ったら `CFG.CAM.AFTER_SHOT_MS` で一人称に戻る（ラウンド中は `maxPlayerZoom 0` で三人称ズームを禁止、終われば戻す）。バトルは全員が横一列（`BATTLE.TEE_HALF_W` の横長ティー・`TEE_SPACING` 間隔）に並んでスタート。
 
 ## ビルド・テスト
@@ -17,28 +15,25 @@ Bloxd.io のワールドコードで動く本格ゴルフゲーム。段階的�
 node build.js            # src/*.js を連結 → dist_world_code.js、構文チェック・起動チェック・全ホールのコンパイル確認
                          # バトル 30 ホールはボックス数 3〜8・CP・route の有無・CPU AI(CpuPlanner) で実際にクリアできるか・
                          # ティーと全チェックポイントからカップまで歩いて行けるか（CpuWalk）も検査
-node build.js --smoke    # さらにモック api 上でボットが全モードを完走する統合テスト（12 シナリオ。全 6 ステージ・CPU 戦・再起動・片付け・見えない壁も検査）
+node build.js --smoke    # さらにモック api 上でボットが全モードを完走する統合テスト（10 シナリオ。全 6 ステージ・CPU 戦・再起動・途中退出・片付け・見えない壁も検査）
 node build.js --smoke --verbose
 SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだけ・バトルの位置を 10 秒ごとに表示（SMOKE_DUMP=1 + --verbose で全メッセージ）
 ```
 
 - **dist_world_code.js は生成物**。直接編集せず `src/` を直して再ビルドする。生成物もコミットする（ユーザーがそのまま Bloxd に貼るため）。
 - 貼り付け方：Bloxd.io のワールドで F8 → World Code に dist_world_code.js の中身を全部貼って保存。
-- smoke テストは「ホーム→端末→待機部屋→開始の導線 / 3 押しショットで全ホール完走（3 モード同時も）/ スコアアタックのリトライと DB 記録 / バトル全 17 アイテム使用 / 全 6 ステージ × 5 ホール完走（バトルのボットは CpuPlanner で打つ）/ 1 人バトルで CPU 3 人（ミックス）参戦（人型 NPC・`!cpu`）/ スイングのアニメーション・カートの乗り物・地雷ブロック・体の小物が出る / 例外ログ 0 / 終了後メッシュ 0 個・景色も含めアリーナのブロック 0 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
+- smoke テストは「ホーム→端末→待機部屋→開始の導線 / 2 押しショットで全ホール完走・構え中にゲージの色（予測結果）が出る / バトル全 17 アイテム使用 / 全 6 ステージ × 5 ホール完走（バトルのボットは CpuPlanner で打つ）/ 1 人バトルで CPU 3 人（ミックス）参戦（人型 NPC・`!cpu`）/ スイングのアニメーション・カートの乗り物・地雷ブロック・体の小物が出る / 例外ログ 0 / 終了後メッシュ 0 個・景色も含めアリーナのブロック 0 / モックに無い api を呼んでいない」を確認する。新しい api を使ったら `test/mock_api.js` にも実装を足すこと（足さないと UNKNOWN_API で失敗する＝実在確認の強制）。
 
 ## ファイル構成（src/*.js をファイル名順 → src/courses_battle/*.js をファイル名順に連結）
 
 | ファイル | 役割 |
 |---|---|
 | `src/00_util.js` | `U`(数学・時間)、`Log`、`A`(api の安全呼び出し。`Virt` の仮想 id `cpu:N` は CPU に回す)、`guard()`、`Blocks`(ブロック名検証・テーマ別候補)、`Items`(アイテム名検証)、`Db`(プレイヤー DB) |
-| `src/01_config.js` | `CFG`：アリーナ/ホーム/待機部屋の座標・物理・地面・クラブ・ゲージ・方向指定・スコアアタック・バトル・**17 アイテム定義と数値**・ギミック(`GIMMICK`)・弾道(`TRAJ`)・テーマ・報酬・ブロック候補・効果音。**調整はまずここ** |
+| `src/01_config.js` | `CFG`：アリーナ/ホーム/待機部屋の座標・物理・地面・クラブ・ゲージ・方向指定・バトル・**17 アイテム定義と数値**・ギミック(`GIMMICK`)・弾道(`TRAJ`)・テーマ・報酬・ブロック候補・効果音。**調整はまずここ** |
 | `src/02_course_gen.js` | `CourseGen.compile(設計図)` → セル格子、`Course(grid, arena)` 地形クエリ（2 層 `level()`：橋/トンネル/2 階建て、ジャンプ台、斜面、動くバンパー `updateMovers`、テーマ別挙動・動的障害物）、`Scenery`（コースの周りのテーマ別の景色。純関数）、`makeBuilder(arena)` tick 予算制のブロック設置（コース＋景色の差分生成） |
-| `src/03_courses_normal.js` | `COURSES_NORMAL`：ノーマル / スコアアタック用 5 ホール |
 | `src/04_ball_physics.js` | `BallPhysics`：重力・風・バウンド・転がり・坂の加速・木・橋/天井・バンパー反射・ジャンプ台・カップ・マグネット・`push`(外力)・`predict`(落下予測)・`withTraj`(弾道)。api を呼ばない |
 | `src/05_mesh_fx.js` | `MeshMgr`(メッシュ一元管理・寿命付き `createTemp`/`sweep`・乗り物 `vehicle`)、`Anim`(人型のアニメーション：構え/テークバック/ダウンスイング/歩き/殴り/喜び・クラブを持たせる)、`Timers`、`Fx`(パーティクル・爆発・効果音) |
-| `src/06_session.js` | `Coins`、`MODES`、`Core`：全モード共通のセッションエンジン（ホール生成→紹介→プレイ、**3 押しショット操作**、ボール進行、池/OB/カップイン/ギブアップ） |
-| `src/07_mode_normal.js` | `MODES.normal`：ターン制ルール |
-| `src/08_mode_score.js` | `MODES.score`：1 人用・即リトライ・DB 記録 |
+| `src/06_session.js` | `Coins`、`MODES`、`Core`：全モード共通のセッションエンジン（ホール生成→紹介→プレイ、**2 押しショット操作・色つき縦ゲージ**、ボール進行、池/OB/カップイン/ギブアップ） |
 | `src/09_mode_battle.js` | `MODES.battle`：同時スタート・走って打つ・チェックポイント・クラブ殴り・ダイブ・複合ポイント（着順＋打数＋KO）・オーバータイム・CPU 参戦 |
 | `src/10_items.js` | `BItems`：紫スーツケース・順位連動の抽選・所持 3 個(6〜8 番)・捨てる・全 17 種の効果・追尾ロケット/地雷/竜巻/レーザー/シールド/壁 |
 | `src/10b_cpu.js` | `CpuPlanner`（道のり距離マップ＋物理予測でショット選択。上位候補は角度・強さをずらして再検査＝池・OB を避ける。同じ所から池・OB が続くと `caution` でブレ幅・罰を大きく見て刻む。build のクリア検査にも使う）、`CpuWalk`（歩行グラフ：地面と橋の 2 層・1 段の段差・ジャンプ台の着地・ワープ。カップからの逆 Dijkstra で次の一歩）、`Cpu`（Person メッシュ＋NPC スキンの人型の仮想プレイヤー。重力・段差ジャンプ・氷で滑る・バンパーで弾かれる体。8 人のキャラ（`CFG.BATTLE.CPU_ROSTER`：速さ・精度・アイテム好き・殴り好き・セリフ）× 強さ（`CPU_LEVELS` easy/normal/hard、mix は混在）。アイテムボックスへ寄り道・飛んでくる弾をダイブでかわす・地雷をしゃがんで解除・首位を狙ってアイテム・チャットでひと言。作れなければ Box） |
@@ -93,7 +88,6 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - 方向調整：`customButtons`（ArrowLeft / ArrowRight / KeyX / KeyR / KeyF）＋ `onPlayerPressedButton` / `onPlayerReleasedButton`。
 - バトルの乱戦：`onPlayerDamagingOtherPlayer`（クラブ殴り→スタン。`"preventDamage"` を返す）、`onPlayerDamagingMeshEntity`（CPU を殴る）、`onAttemptKillPlayer`（`"preventDeath"`）、`onPlayerDropItem`（Q で捨てる→`"allowButNoDroppedItemCreated"`）、`setOtherEntitySetting(pid,eId,"canSee"|"canAttack")`（チェックポイントの赤/緑を人ごとに・バトル中だけ殴れる）、`isPlayerCrouching`（地雷解除）、`getPlayerTargetInfo`（レーザーの着弾点）、client option `invincible:false`（バトル中）/ `groundFrictionScale`（氷）。
 - バトルの妨害：`applyImpulse`（ノックバック）、`setVelocity`（地雷・凍結・ジャンプ台）、`setClientOptions {speedMultiplier, jumpAmount}`（カート・コーヒー・ブーツ・スタン・凍結）、`setPlayerOpacity`（ゴースト）。
-- スコアアタック記録：`getPlayerDbValue` / `setPlayerDbValue`（キー `sa_best_<holeId>` / `sa_best_total` / `sa_hio_<holeId>` / `sa_hio_total` / `sa_plays`）。
 - アイテムの見た目は**右クリックしても何も起きない素材アイテム**（`Siege Core` `Choir Bell` `Frost Shard` …）を使う。食べ物（食べて消える）・乗り物（設置される）・投擲物・武器・ブロックは使わない。
 - **型付き配列（`Uint8Array` `Float64Array` `ArrayBuffer` など）は Bloxd のエンジンに無い**（起動時に "is not available" で止まる）。普通の配列 `new Array(n).fill(0)` を使う。build.js が検出してエラーにし、モックでも undefined にしてある。
 - 見えない壁：`Invisible Solid`（公式リストで確認済み）。ホーム・各待機部屋の外周に高さ `CFG.WALL_HEIGHT`。
@@ -154,8 +148,6 @@ SMOKE_ONLY="solo vs 3" SMOKE_TRACE=1 node build.js --smoke   # 1 シナリオだ
 - ラウンド終了でアリーナのコースは `builder.clear()` で全部 Air に戻す（旗・木・地面を残さない）。起動直後の最初の生成は最大サイズ全体を掃除する（再起動前の残骸対策）。
 - 起動時に `onPlayerJoin` が来ないまま居るプレイヤーも 1 秒以内に迎え入れる（ホームへ移動）。ステップ 1 の旧ロビー（[1036,70,960]）は見つけたら片付ける。
 - ホーム／待機部屋の見た目は `11_hub.js` の `buildHub` / `buildRoom`（大理石と金の床・レッドカーペット・中央の巨大な旗・ランプ付きの柱・花壇・端末のアーチ・浮かぶ名札・キラキラ）。バトル待機部屋にはステージ選択パッド（乗ると選択）。
-- **ノーマル**：各ホール 生成（見学台で待機）→ フライオーバー紹介 → ターン制（ティーはオナー順、以降はカップから遠い人から）→ 全員ホールアウト（上限 パー+`MAX_OVER_PAR`）→ 5 ホール後に最終リザルト・コイン。池・OB は 1 打罰で直前の位置へ。複数人時は `TURN_TIMEOUT_MS` で空振り扱い。
-- **スコアアタック**：1 人。カップイン/ギブアップ後 3.8 秒で次のホール（その間もリトライ可）。アリーナ使用中は待ち行列。
 - **バトル**：全員同時。CPU の人数はバトル待機部屋の −/＋ パッドか `!cpu 0〜7`、強さは右のパッドか `!cpu よわい|ふつう|つよい|ミックス`（`!cpu 3 mix` のようにまとめても可。既定は 1 人なら CPU 1、複数人なら 0。人＋CPU は最大 `MAX_PLAYERS`）。`BATTLE.REACH` 以内でないと打てない。1 着が出たら `OVERTIME_MS` のオーバータイム、制限時間（`HOLE_TIME_BASE_MS + パー×HOLE_TIME_PER_PAR_MS + 長さ×HOLE_TIME_PER_BLOCK_MS`、最低 `HOLE_TIME_MS`）で強制終了。ポイント＝着順 `POINTS` ＋打数ボーナス＋KO。池・溶岩・奈落はチェックポイント（ボールが先なら）から。アイテムで吹き飛ばされたボールが池・OB に入っても罰なしで元の位置へ。
 
 ## 開発ルール

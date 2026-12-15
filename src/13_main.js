@@ -51,7 +51,6 @@ const Main = (() => {
     { id: "aim_left", icon: "arrow-left", keycode: "ArrowLeft", description: "方向を左へ" },
     { id: "aim_right", icon: "arrow-right", keycode: "ArrowRight", description: "方向を右へ" },
     { id: "aim_cancel", icon: "xmark", keycode: "KeyX", description: "ショットをキャンセル" },
-    { id: "retry", icon: "rotate-left", keycode: "KeyR", description: "スコアアタック：即リトライ" },
     { id: "traj", icon: "arrows-up-down", keycode: "KeyT", description: "弾道切替（標準 / 高弾道 / 低弾道）" },
     { id: "dive", icon: "person-running", keycode: "KeyV", description: "バトル：ダイブ（回避・アイテム奪取）" },
     { id: "aim_view", icon: "map", keycode: "KeyM", description: "構えの視点切替（ボールの後ろ / マップ）" },
@@ -83,22 +82,18 @@ const Main = (() => {
     switch (parts[0]) {
       case "!help": UI.help(pid); return false;
       case "!score":
-      case "!card": if (s) { UI.scorecard(pid); return false; } if (parts[0] === "!score") { Hub.goRoom(pid, "score"); } return false;
+      case "!card": if (s) UI.scorecard(pid); return false;
       case "!home": case "!lobby": if (!s) Hub.sendHome(pid); else UI.msg(pid, "ラウンド中です（!quit で抜ける）", "#ffcc66"); return false;
-      case "!golf": case "!normal": if (!s) Hub.goRoom(pid, "normal"); return false;
-      case "!battle": if (!s) Hub.goRoom(pid, "battle"); return false;
-      case "!sa": case "!scoreattack": if (!s) Hub.goRoom(pid, "score"); return false;
+      case "!golf": case "!battle": if (!s) Hub.goRoom(pid, "battle"); return false;
       case "!join": case "!start": case "!solo": {
         if (s) return false;
         const w = Hub.info(pid).where;
-        if (w === "hub") { UI.msg(pid, "先に端末から待機部屋へ移動してください（!golf / !score / !battle）", "#ffcc66"); return false; }
+        if (w === "hub") { UI.msg(pid, "先に端末から待機部屋へ移動してください（!battle）", "#ffcc66"); return false; }
         Hub.entry(pid, w, parts[0] !== "!join");
         return false;
       }
       case "!stage": Hub.setStage(pid, parts[1]); return false;
       case "!cpu": Hub.cpuCommand(pid, parts.slice(1)); return false;
-      case "!retry": if (s && s.rules.onRetry) s.rules.onRetry(s, s.P[pid]); return false;
-      case "!restart": if (s && s.rules.restart) s.rules.restart(s); return false;
       case "!end": case "!quit":
         if (s) {
           if (s.order.length <= 1) { Core.end(s, false); }

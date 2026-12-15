@@ -77,7 +77,7 @@ const missing = required.filter((n) => typeof ctx[n] !== "function");
 if (missing.length) { console.error("✘ callbacks not defined: " + missing.join(", ")); process.exit(1); }
 console.log("✔ callbacks defined: " + required.join(", "));
 
-// ---- 3) 設計図チェック（全ホールがコンパイルできるか：通常 5 + バトル 6 ステージ × 5 ホール） ----
+// ---- 3) 設計図チェック（全ホールがコンパイルできるか：バトル 6 ステージ × 5 ホール） ----
 //   バトル：アイテムボックス 3〜8 個・ティーからカップまで歩いて行けるか・チェックポイントあり・動くバンパーのメッシュ数、
 //           さらに CPU のショット計画 AI（CpuPlanner）で実際に 1 ホール回ってみて「クリアできる」ことを確認する
 const check = vm.runInContext(`(() => {
@@ -88,7 +88,6 @@ const check = vm.runInContext(`(() => {
     const t = c.teePos(), p = c.cupPos();
     return { g, c, line: d.id + " PAR" + d.par + " " + g.W + "x" + g.L + " " + Math.round(Math.hypot(p[0]-t[0], p[2]-t[2]) * CFG.YARDS_PER_BLOCK) + "y" };
   };
-  for (const d of COURSES_NORMAL) r.push(one(d, CFG.ARENAS.normal).line);
   const stages = [], errors = [];
   for (const st of BattleCourses.all()) {
     if (!CFG.THEMES[st.themeId]) throw new Error("unknown theme " + st.themeId);
@@ -132,9 +131,8 @@ const check = vm.runInContext(`(() => {
     }
     stages.push({ head: "STAGE" + st.no + " " + st.name + " (" + st.holes.length + "/" + st.planned + ")", hs });
   }
-  return { normal: r, stages, errors };
+  return { stages, errors };
 })()`, ctx);
-console.log("✔ courses(normal): " + check.normal.join(" | "));
 for (const st of check.stages) {
   console.log("✔ courses(battle) " + st.head);
   for (const l of st.hs) console.log("    " + l);

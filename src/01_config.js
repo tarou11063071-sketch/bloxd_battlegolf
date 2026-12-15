@@ -12,8 +12,6 @@ const CFG = {
   // アリーナ原点 = ホールローカル座標 (0,0) のワールド座標。BASE_Y = 地面の基準高さ。
   // 空中に浮いた島として生成するので、既存地形の高さに依存しない。
   ARENAS: {
-    normal: { x: 1000, z: 1000 },
-    score:  { x: 1200, z: 1000 },
     battle: { x: 1400, z: 1000 },
   },
   BASE_Y: 70,
@@ -31,8 +29,6 @@ const CFG = {
   // ホーム（ハブ）：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を押すと各待機部屋へ飛ぶ
   HUB: { center: [1200, 70, 856], radius: 13 },
   ROOMS: {
-    normal: { center: [1160, 70, 908], radius: 9, title: "ゴルフ（ノーマル）", floor: "roomNormal", trim: "trimNormal", color: "#7cff6b", rgb: [124, 255, 107] },
-    score:  { center: [1200, 70, 918], radius: 9, title: "スコアアタック",       floor: "roomScore",  trim: "trimScore",  color: "#66ccff", rgb: [102, 204, 255] },
     battle: { center: [1240, 70, 908], radius: 9, title: "バトルゴルフ",         floor: "roomBattle", trim: "trimBattle", color: "#ff7766", rgb: [255, 119, 102] },
   },
   WALL_HEIGHT: 7,          // ホーム・待機部屋を囲む見えない壁の高さ
@@ -164,7 +160,25 @@ const CFG = {
     JUST_HI: 0.97,
     JUST_BONUS: 1.05,      // ナイスショット時の飛距離ボーナス
     FALLING_DISP: 1.9,     // 下降中に止めた時の曲がり倍率
-    BAR_SEGMENTS: 24,
+    BAR_SEGMENTS: 20,      // 文字のゲージ（画面下）のマス数
+    // 縦のパワーゲージ（ボールの横に立つメッシュ。構えた瞬間から上下に動く）。マスの色 = その強さで打った時に止まる場所
+    BAND_SEGMENTS: 10,     // 縦ゲージのマス数（= 落下予測の回数。多いほど重い）
+    BAND_INTERVAL_MS: 450, // 向き・クラブを変えた時に色を計算し直す最短間隔
+    BAR_SIDE: 1.7,         // ボールから右へ何ブロック離して立てるか
+    BAR_H: 3.2,            // 縦ゲージの高さ（ブロック）
+    OUTCOME: {             // 止まる場所ごとの色（hex は画面下の文字ゲージ・rgb は縦ゲージ）
+      cup:     { hex: "#ffd84a", rgb: [1, 0.85, 0.15], name: "カップ" },
+      green:   { hex: "#a8ff7a", rgb: [0.6, 1, 0.45], name: "グリーン" },
+      fairway: { hex: "#3fcf5a", rgb: [0.2, 0.78, 0.3], name: "フェアウェイ" },
+      rough:   { hex: "#2e7d32", rgb: [0.12, 0.42, 0.14], name: "ラフ" },
+      bunker:  { hex: "#e8d08a", rgb: [0.92, 0.8, 0.5], name: "バンカー" },
+      water:   { hex: "#3a8dff", rgb: [0.15, 0.45, 1], name: "水" },
+      lava:    { hex: "#ff4a1a", rgb: [1, 0.25, 0.05], name: "溶岩" },
+      ob:      { hex: "#555555", rgb: [0.2, 0.2, 0.2], name: "OB" },
+      void:    { hex: "#222222", rgb: [0.05, 0.05, 0.08], name: "奈落" },
+      ice:     { hex: "#9ff0ff", rgb: [0.6, 0.95, 1], name: "氷" },
+      gimmick: { hex: "#ff9a3a", rgb: [1, 0.6, 0.2], name: "ギミック" },
+    },
     PRESS_GAP_MS: 190,     // AltAction 長押しリピートを1回の押下として扱う間隔
     LAG_COMP_MS: 90,       // 通信遅延の補正（決定クリックの瞬間より少し前のゲージ値を採用）
   },
@@ -187,13 +201,6 @@ const CFG = {
     MAP_ELEVATION: 64,     // マップカメラの見下ろし角(度)
     PREDICT_INTERVAL_MS: 120,
     PATH_DOT_INTERVAL_MS: 350,
-  },
-
-  // ---- スコアアタック（1 人用） ----
-  SCORE: {
-    RETRY_SLOT: 8,         // ホットバー 9 番 = 即リトライ
-    RETRY_ITEMS: ["Compass", "Iron Bar", "Stick"],
-    DB: "sa_",             // setPlayerDbValue のキー接頭辞
   },
 
   // ---- バトルゴルフ ----
@@ -365,12 +372,10 @@ const CFG = {
   },
 
   // ---- 進行 ---------------------------------------------------------
-  TURN_DELAY_MS: 1100,          // ボール停止 → 次の人の番までの間
   HOLE_END_DELAY_MS: 4200,
   FINAL_DELAY_MS: 9000,
   LOBBY_COUNTDOWN_MS: 8000,     // 待機部屋でスタートパッドを踏んでから開始までの受付時間
   MAX_OVER_PAR: 5,              // パー+5 打でホールアウト扱い（ギブアップ）
-  TURN_TIMEOUT_MS: 60000,       // 複数人プレイ時、無操作なら空振り扱い
   MAX_PLAYERS: 8,
   RESCUE_FALL_Y: 40,            // これより下に落ちたら救出（島から落下対策）
 
@@ -406,14 +411,8 @@ const CFG = {
     lobbyEdge:["Block of Gold", "Yellow Concrete", "Stone Bricks"],
     startPad:["Block of Gold", "Yellow Concrete", "Red Concrete", "Dirt"],
     homePad: ["White Concrete", "White Wool", "Stone Bricks", "Dirt"],
-    roomNormal:["Lime Concrete", "Lime Wool", "Stone Bricks"],
-    roomScore: ["Light Blue Concrete", "Blue Concrete", "Stone Bricks"],
     roomBattle:["Red Concrete", "Red Wool", "Stone Bricks"],
-    termNormal:["Block of Emerald", "Lime Concrete", "Block of Gold"],
-    termScore: ["Block of Diamond", "Light Blue Concrete", "Block of Gold"],
     termBattle:["Dark Red Brick", "Red Concrete", "Block of Gold"],
-    trimNormal:["Green Concrete", "Lime Wool", "Stone Bricks"],
-    trimScore: ["Blue Concrete", "Light Blue Concrete", "Stone Bricks"],
     trimBattle:["Dark Red Brick", "Red Wool", "Stone Bricks"],
     // ---- ホーム・待機部屋の装飾 ----
     invisWall: ["Invisible Solid", "Glass"],            // 見えない壁（無ければガラス）

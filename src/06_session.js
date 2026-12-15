@@ -417,6 +417,7 @@ const Core = (() => {
   }
   const heading = (dir) => Math.atan2(dir[0], dir[1]) * 180 / Math.PI;
 
+  // 押下は 2 回：①構える（縦ゲージがすぐ動き出す。向き・クラブはこの間に調整）→ ②決定でショット
   function press(s, pid) {
     const pl = s.P[pid];
     if (!pl || s.phase !== "play") return;
@@ -427,9 +428,10 @@ const Core = (() => {
       const ok = s.rules.canShoot(s, pl);
       if (ok !== true) { UI.flyingThrottled(pid, ok || "今は打てません"); return; }
       enterAim(s, pl);
-    } else if (st === "aim") {
-      enterPower(s, pl);
-    } else if (st === "power") {
+    } else if (st === "aim" || st === "power") {
+      if (U.nowMs() - (pl.shot.start || 0) < CFG.GAUGE.PRESS_GAP_MS * 2) return; // 構えた押下の連打・長押しで暴発しない
+      const ok = s.rules.canShoot(s, pl); // 構え中に離れた・スタンした等
+      if (ok !== true) { cancelShot(s, pl, ok || "今は打てません"); return; }
       const g = gaugeValue(pl);
       fire(s, pl, g.value, g.rising);
     }
@@ -456,34 +458,14 @@ const Core = (() => {
     const markerOpts = { width: 1.1, height: 0.12, depth: 1.1, diffuseColor: [1, 0.85, 0.1], emissiveColor: [1, 0.8, 0] };
     const marker = MeshMgr.create(tag(s, "aim:" + pid), "Box", markerOpts, pl.ball.pos);
     const restMarker = MeshMgr.create(tag(s, "aim:" + pid), "Box", { width: 0.5, height: 0.1, depth: 0.5, diffuseColor: [1, 0.2, 0.2], emissiveColor: [1, 0.1, 0.1] }, pl.ball.pos);
-    pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true };
-    updatePrediction(s, pl, 1);
+    pl.shot = { state: "aim", club, lockClubUntil: U.nowMs() + 500, dir, rot: 0, yaw: facingDir(pid), pred: null, predAt: 0, dotAt: 0, camAt: 0, camHeading: null, marker, restMarker, dirty: true,
+      start: U.nowMs(), gaugeMs: gaugeMsOf(s, pl, club), pinGauge: undefined, bands: null, bandAt: 0, bandsDirty: true, bar: null };
+    updatePrediction(s, pl, 0);
+    updateBands(s, pl, true);
     updateMapCamera(s, pl, true);
-    Anim.address(animEnt(pid));
+    Anim.backswing(animEnt(pid), club.putter, 1);
     Fx.sound(pid, CFG.SFX.turn, 0.4, 1.4);
-    UI.msg(pid, "🎯 方向指定：←/→ ボタン（またはマウス）で向き調整・1〜4 でクラブ変更 → もう一度押してパワーへ（X でキャンセル）", "#ffffaa");
-  }
-
-  function enterPower(s, pl) {
-    const pid = pl.pid;
-    const sh = pl.shot;
-    const ok = s.rules.canShoot(s, pl); // 方向指定中に離れた・スタンした等
-    if (ok !== true) { cancelShot(s, pl, ok || "今は打てません"); return; }
-    const club = shotClub(pid, pl, s);
-    sh.club = club;
-    sh.state = "power";
-    sh.pinGauge = undefined;
-    sh.start = U.nowMs();
-    sh.gaugeMs = club.gaugeMs * CFG.ASSIST.GAUGE_SLOW * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1);
-    sh.predAt = 0;
-    Anim.backswing(animEnt(pid), club.putter, 1); // テークバック → トップで止まる
-    // 打つ方向を後ろから見るカメラ
-    const b = pl.ball.pos, d = sh.dir;
-    const look = sh.pred ? sh.pred.carry : [b[0] + d[0] * 20, b[1], b[2] + d[1] * 20];
-    A.quiet("setClientOption", pid, "gameCamera", {
-      mode: "fixed", position: [b[0] - d[0] * 5, b[1] + 2.6, b[2] - d[1] * 5], lookAt: [look[0], look[1], look[2]], blendInMs: 350,
-    });
-    Fx.sound(pid, CFG.SFX.turn, 0.4, 1.7);
+    if (!pl.aimHelpShown) { pl.aimHelpShown = true; UI.msg(pid, "🎯 ゲージが動いています：もう一度押すとショット。←/→（マウス）で向き・1〜4 でクラブ・X でキャンセル。ゲージの色＝その強さで止まる場所（青=水 赤=溶岩 黒=OB 金=カップ）", "#ffffaa"); }
   }
 
   // 一人称に戻す（ラウンド中は CFG.CAM.FORCE_FIRST_PERSON で三人称へのズームを禁止している）
@@ -575,6 +557,9 @@ const Core = (() => {
     });
   }
 
+  function gaugeMsOf(s, pl, club) { return club.gaugeMs * CFG.ASSIST.GAUGE_SLOW * (s.rules.gaugeMul ? s.rules.gaugeMul(s, pl) : 1); }
+
+  // 構え中（方向調整とパワーゲージを同時に）
   function aimTick(s, pl, ms) {
     const sh = pl.shot;
     let changed = false;
@@ -588,10 +573,18 @@ const Core = (() => {
       if (f) sh.yaw = f;
     }
     const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { sh.club = club; changed = true; }
+    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) {
+      sh.club = club; sh.pinGauge = undefined; sh.gaugeMs = gaugeMsOf(s, pl, club); changed = true;
+      Anim.backswing(animEnt(pl.pid), club.putter, 1);
+    }
+    if (changed) { sh.bandsDirty = true; sh.dirty = true; }
     const now = U.nowMs();
-    if ((changed || sh.dirty) && now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { sh.dirty = false; updatePrediction(s, pl, 1); updateMapCamera(s, pl, false); }
-    else if (changed) sh.dirty = true;
+    const g = gaugeValue(pl, now);
+    if (now - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) { updatePrediction(s, pl, g.value); if (sh.dirty) { sh.dirty = false; updateMapCamera(s, pl, false); } }
+    if (sh.bandsDirty && now - sh.bandAt >= CFG.GAUGE.BAND_INTERVAL_MS) updateBands(s, pl, false);
+    if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, sh.club);
+    UI.gauge(pl.pid, g.value, g.rising, sh.club, U.yards(estCarry(s, pl, sh.club, g.value)), sh.pinGauge, sh.bands);
+    moveBarCursor(s, pl, g.value);
     if (sh.pred && now - sh.dotAt >= CFG.AIM.PATH_DOT_INTERVAL_MS) {
       sh.dotAt = now;
       const p = sh.pred.path;
@@ -600,19 +593,74 @@ const Core = (() => {
     }
   }
 
-  function powerTick(s, pl) {
-    const sh = pl.shot;
-    const club = shotClub(pl.pid, pl, s);
-    if (club.id !== sh.club.id && U.nowMs() > (sh.lockClubUntil || 0)) { // パワー中に持ち替え → 方向指定に戻る
-      sh.state = "aim"; sh.club = club; sh.dirty = true; UI.clearGauge(pl.pid); updateMapCamera(s, pl, true);
-      UI.flying(pl.pid, "クラブ変更：方向指定に戻ります");
-      return;
+  // ---------------- 縦のパワーゲージ（結果の色つき） ----------------
+  // 予測の結果 → 色のキー（CFG.GAUGE.OUTCOME）
+  function outcomeKey(s, pred) {
+    if (pred.end === "cup") return "cup";
+    const sf = s.course.surf(s.course.idx(pred.rest[0], pred.rest[2]));
+    if (pred.end === "water") return sf === SURF.LAVA ? "lava" : "water";
+    if (pred.end === "ob") return sf === SURF.VOID ? "void" : "ob";
+    switch (sf) {
+      case SURF.GREEN: return "green";
+      case SURF.FAIRWAY: case SURF.TEE: return "fairway";
+      case SURF.BUNKER: return "bunker";
+      case SURF.ICE: return "ice";
+      case SURF.WATER: return "water";
+      case SURF.LAVA: return "lava";
+      case SURF.VOID: return "void";
+      case SURF.OB: return "ob";
+      case SURF.JUMP: case SURF.BOOST: case SURF.WARP: return "gimmick";
+      default: return "rough";
     }
-    const g = gaugeValue(pl, U.nowMs());
-    const est = estCarry(s, pl, club, g.value);
-    if (sh.pinGauge === undefined) sh.pinGauge = pinGauge(s, pl, club);
-    UI.gauge(pl.pid, g.value, g.rising, club, U.yards(est), sh.pinGauge);
-    if (U.nowMs() - sh.predAt >= CFG.AIM.PREDICT_INTERVAL_MS) updatePrediction(s, pl, g.value);
+  }
+  // マス k（下から）を打った時の結果を全マス分予測する
+  function updateBands(s, pl, force) {
+    const sh = pl.shot, N = CFG.GAUGE.BAND_SEGMENTS;
+    sh.bandAt = U.nowMs(); sh.bandsDirty = false;
+    const bands = [];
+    for (let k = 0; k < N; k++) {
+      const gv = (k + 0.5) / N;
+      const pred = BallPhysics.predict(pl.ball.pos, sh.dir, shotOptsFor(s, pl, sh.club, gv), s.course, s.wind);
+      bands.push(outcomeKey(s, pred));
+    }
+    sh.bands = bands;
+    if (!Virt.has(pl.pid)) drawBar(s, pl, force);
+  }
+  function barBase(pl) {
+    const sh = pl.shot, b = pl.ball.pos, G = CFG.GAUGE;
+    // 右方向 = (dz, -dx)
+    return [b[0] + sh.dir[1] * G.BAR_SIDE, b[1] + 0.2, b[2] - sh.dir[0] * G.BAR_SIDE];
+  }
+  function drawBar(s, pl, force) {
+    const sh = pl.shot, G = CFG.GAUGE, N = G.BAND_SEGMENTS;
+    const t = tag(s, "aim:" + pl.pid);
+    const segH = G.BAR_H / N;
+    const base = barBase(pl);
+    if (!sh.bar) {
+      sh.bar = { segs: [], keys: [], cursor: null, frame: null };
+      sh.bar.frame = MeshMgr.create(t, "Box", { width: 0.62, height: G.BAR_H + 0.2, depth: 0.62, diffuseColor: [1, 1, 1], emissiveColor: [0.5, 0.5, 0.5] },
+        [base[0], meshY(base[1] + G.BAR_H / 2, G.BAR_H + 0.2), base[2]]);
+      sh.bar.cursor = MeshMgr.create(t, "Box", { width: 0.95, height: 0.14, depth: 0.95, diffuseColor: [1, 1, 1], emissiveColor: [1, 1, 1] }, base);
+    } else if (sh.bar.frame !== null) MeshMgr.move(sh.bar.frame, [base[0], meshY(base[1] + G.BAR_H / 2, G.BAR_H + 0.2), base[2]]); // 向きを変えたらボールの右へ付いてくる
+    for (let k = 0; k < N; k++) {
+      const key = sh.bands[k];
+      if (!force && sh.bar.keys[k] === key && sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) {
+        MeshMgr.move(sh.bar.segs[k], [base[0], meshY(base[1] + segH * (k + 0.5), segH * 0.86), base[2]]);
+        continue;
+      }
+      const o = G.OUTCOME[key] || G.OUTCOME.rough;
+      const cy = base[1] + segH * (k + 0.5);
+      if (sh.bar.segs[k] !== null && sh.bar.segs[k] !== undefined) MeshMgr.destroy(sh.bar.segs[k]); // 色の変更は作り直し（updateMeshEntity は色が変わるか未確認）
+      sh.bar.segs[k] = MeshMgr.create(t, "Box", { width: 0.72, height: segH * 0.86, depth: 0.72, diffuseColor: o.rgb, emissiveColor: o.rgb.map((v) => v * 0.6) },
+        [base[0], meshY(cy, segH * 0.86), base[2]]);
+      sh.bar.keys[k] = key;
+    }
+  }
+  function moveBarCursor(s, pl, value) {
+    const sh = pl.shot;
+    if (!sh.bar || sh.bar.cursor === null) return;
+    const base = barBase(pl), G = CFG.GAUGE;
+    MeshMgr.move(sh.bar.cursor, [base[0], meshY(base[1] + G.BAR_H * value, 0.14), base[2]]);
   }
 
   // ゲージ値 → だいたいの飛距離（ブロック）
@@ -911,7 +959,6 @@ const Core = (() => {
     }
     if (!down) return;
     if (id === "aim_cancel") { cancelShot(s, pl, "ショットをキャンセル"); if (s.rules.onCancel) s.rules.onCancel(s, pl); return; }
-    if (id === "retry" && s.rules.onRetry) { s.rules.onRetry(s, pl); return; }
     if (id === "traj") { cycleTraj(s, pl); return; }
     if (id === "aim_view") { toggleAimView(pid); return; }
     if (s.rules.onButton) s.rules.onButton(s, pl, id);
@@ -1114,7 +1161,6 @@ const Core = (() => {
             if (pl.ball.moving) ballTick(s, pl, ms);
             if (sessions[s.mode] !== s) return;
             if (pl.shot.state === "aim") aimTick(s, pl, ms);
-            else if (pl.shot.state === "power") powerTick(s, pl);
           }
         }
         if (sessions[s.mode] === s && s.rules.onTick) s.rules.onTick(s, ms);

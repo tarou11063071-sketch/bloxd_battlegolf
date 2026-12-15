@@ -1,30 +1,28 @@
 // =====================================================================
-// 11_hub.js  ―  ホーム（ハブ）と 3 つの待機部屋
+// 11_hub.js  ―  ホーム（ハブ）とバトルゴルフの待機部屋
 //
-//  ホーム：「バトルゴルフ」「ゴルフ」「スコアアタック」の 3 つの端末（回転するブロックのメッシュ）。
-//          端末を右クリック（E / タップ）するか、端末前の色付きパッドに乗ると各待機部屋へテレポート。
-//  待機部屋：金色のスタートパッドでエントリー（ノーマル/バトルはカウントダウン、スコアアタックは即開始）
+//  ホーム：「バトルゴルフ」の端末（回転するブロックのメッシュ）。
+//          端末を右クリック（E / タップ）するか、端末前の色付きパッドに乗ると待機部屋へテレポート。
+//  待機部屋：金色のスタートパッドでエントリー（カウントダウン）
 //            白いパッドでホームへ戻る。チャット !home でも戻れる。
 // =====================================================================
 
 const Hub = (() => {
-  const MODE_ORDER = ["battle", "normal", "score"]; // ホームでの並び（左から）
-  const TERM_BLOCK = { normal: "termNormal", score: "termScore", battle: "termBattle" };
+  const MODE_ORDER = ["battle"]; // ホームでの並び（左から）
+  const TERM_BLOCK = { battle: "termBattle" };
   const built = {};          // "hub" / "normal" / "score" / "battle" -> true
   const where = {};          // pid -> "hub" | mode
   const pending = {};        // pid -> 建設待ちの行き先
   const terminals = {};      // eId -> mode
   const termPads = {};       // mode -> [x,y,z] パッド中心（ホーム）
   const rooms = {
-    normal: { entrants: [], countdownEnd: 0 },
-    score: { queue: [] },
     battle: { entrants: [], countdownEnd: 0, stage: CFG.BATTLE.DEFAULT_STAGE, cpu: CFG.BATTLE.CPU_DEFAULT, cpuLevel: CFG.BATTLE.CPU_LEVEL_DEFAULT },
   };
 
   const HC = () => CFG.HUB.center;
   const RC = (mode) => CFG.ROOMS[mode].center;
   const TERM_DX = 6, TERM_DZ = 9;        // ホームの端末位置（中心からの相対）
-  function termPos(k) { const c = HC(); return [c[0] + (k - 1) * TERM_DX, c[1], c[2] + TERM_DZ]; }
+  function termPos(k) { const c = HC(); return [c[0] + k * TERM_DX, c[1], c[2] + TERM_DZ]; }
   function hubSpawn() { const c = HC(); return [c[0] + 0.5, c[1] + 1.1, c[2] - 9.5]; }
   function roomSpawn(mode) { const c = RC(mode); return [c[0] + 0.5, c[1] + 1.1, c[2] - 2.5]; }
   function startPad(mode) { const c = RC(mode); return [c[0], c[1], c[2] + 4]; }
@@ -124,7 +122,7 @@ const Hub = (() => {
     MeshMgr.create("hub", "Box", { width: 1.2, height: 1.2, depth: 1.2, diffuseColor: [1, 1, 1], emissiveColor: [0.55, 0.55, 0.55] },
       [c[0] - 1.5, y + (CFG.MESH_ORIGIN_CENTER ? 1.6 : 1), c[2] + 1.5], "");
     label([c[0] + 0.5, y + 10, c[2] + 0.5], "⛳ " + CFG.TITLE + " ⛳");
-    label([c[0] + 0.5, y + 2.5, c[2] - 6.5], "↓ 奥の 3 つの端末を右クリック（E / タップ）でモード選択 ↓");
+    label([c[0] + 0.5, y + 2.5, c[2] - 6.5], "↓ 奥の端末を右クリック（E / タップ）でバトルゴルフへ ↓");
     sparkles.push([[c[0] + 0.5, y + 9, c[2] + 0.5], [255, 216, 74]]);
     // 端末：アーチ + 台座 + 回転ブロック + パッド
     MODE_ORDER.forEach((mode, k) => {
@@ -161,7 +159,7 @@ const Hub = (() => {
     pad(startPad(mode), B("startPad"));
     arch(c[0], y, c[2] + 6, 2, 3, B("goldTrim"), B("goldTrim"));
     pad(homePad(mode), B("homePad"));
-    label([c[0] + 0.5, y + 2.2, c[2] + 4.5], mode === "score" ? "▶ START（乗るとすぐ開始）" : "▶ ENTRY（乗るとエントリー）");
+    label([c[0] + 0.5, y + 2.2, c[2] + 4.5], "▶ ENTRY（乗るとエントリー）");
     label([c[0] + 0.5, y + 2.2, c[2] - 5.5], "🏠 HOME（ホームへ戻る）");
     label([c[0] + 0.5, y + 7, c[2] + 0.5], "⛳ " + R.title + " 待機部屋");
     sparkles.push([[startPad(mode)[0] + 0.5, y + 1.5, startPad(mode)[2] + 0.5], [255, 216, 74]]);
@@ -242,8 +240,7 @@ const Hub = (() => {
     if (!built[dest]) pending[pid] = dest;
   }
   function leaveRoomLists(pid) {
-    for (const m of ["normal", "battle"]) { const e = rooms[m].entrants; const i = e.indexOf(pid); if (i >= 0) e.splice(i, 1); }
-    const q = rooms.score.queue; const i = q.indexOf(pid); if (i >= 0) q.splice(i, 1);
+    const e = rooms.battle.entrants; const i = e.indexOf(pid); if (i >= 0) e.splice(i, 1);
   }
   function sendHome(pid) {
     if (Core.sessionOf(pid)) return;
@@ -265,8 +262,7 @@ const Hub = (() => {
     Fx.sound(pid, CFG.SFX.turn, 0.7, 1.2);
     UI.big(pid, CFG.ROOMS[mode].title + " 待機部屋", 1600, CFG.ROOMS[mode].color);
     const s = Core.get(mode);
-    if (mode === "score") UI.msg(pid, "⏱ 金色のパッドに乗るとすぐスタート（!start でも可）。白いパッド / !home でホームへ", "#66ccff");
-    else UI.msg(pid, "⛳ 金色のパッドに乗ってエントリー → " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始（!start ですぐ開始）。白いパッド / !home でホームへ", CFG.ROOMS[mode].color);
+    UI.msg(pid, "⛳ 金色のパッドに乗ってエントリー → " + Math.round(CFG.LOBBY_COUNTDOWN_MS / 1000) + " 秒後に開始（!start ですぐ開始）。白いパッド / !home でホームへ", CFG.ROOMS[mode].color);
     if (mode === "battle") {
       UI.msg(pid, "ステージ選択: !stage 1〜" + BattleCourses.count() + "（現在 STAGE " + rooms.battle.stage + "「" + BattleCourses.stage(rooms.battle.stage).name + "」）", "#ffaa88");
       UI.msg(pid, "🤖 " + cpuText() + "。CPU パッド（−1 / ＋1 / 強さ）か !cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix で変更", "#c8b4ff");
@@ -278,16 +274,6 @@ const Hub = (() => {
   function entry(pid, mode, startNow) {
     if (Core.sessionOf(pid)) return;
     if (where[pid] !== mode) { goRoom(pid, mode); }
-    if (mode === "score") {
-      if (Core.get("score")) {
-        const q = rooms.score.queue;
-        if (q.indexOf(pid) < 0) q.push(pid);
-        UI.msg(pid, "スコアアタックのコースは使用中です。空いたら自動で開始します（待ち " + q.indexOf(pid) + " 人目）", "#ffcc66");
-        return;
-      }
-      Core.start("score", [pid], {});
-      return;
-    }
     const room = rooms[mode];
     if (Core.get(mode)) { UI.msg(pid, "現在ラウンド進行中です。終わったら参加できます！", "#ffcc66"); return; }
     if (room.entrants.indexOf(pid) < 0) {
@@ -310,7 +296,7 @@ const Hub = (() => {
 
   function roomTick() {
     const ids = A.quiet("getPlayerIds") || [];
-    for (const mode of ["normal", "battle"]) {
+    for (const mode of ["battle"]) {
       const room = rooms[mode];
       room.entrants = room.entrants.filter((p) => ids.indexOf(p) >= 0 && where[p] === mode && !Core.sessionOf(p));
       if (!room.countdownEnd) continue;
@@ -321,13 +307,6 @@ const Hub = (() => {
         room.entrants = []; room.countdownEnd = 0;
         Core.start(mode, list, mode === "battle" ? { stage: room.stage, cpu: room.cpu, cpuLevel: room.cpuLevel } : {});
       }
-    }
-    const q = rooms.score.queue;
-    rooms.score.queue = q.filter((p) => ids.indexOf(p) >= 0 && where[p] === "score" && !Core.sessionOf(p));
-    if (rooms.score.queue.length && !Core.get("score")) {
-      const pid = rooms.score.queue.shift();
-      UI.msg(pid, "お待たせしました！ スコアアタック開始", "#66ccff");
-      Core.start("score", [pid], {});
     }
   }
 

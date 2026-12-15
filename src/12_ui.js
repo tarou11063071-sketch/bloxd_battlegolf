@@ -26,35 +26,37 @@ const UI = (() => {
     A.quiet("setClientOption", pid, "middleTextLower", content);
   }
 
-  function gauge(pid, value, rising, club, estY, pinVal) {
+  // パワーゲージ（文字版。縦のメッシュゲージと同じ色）：マスの色 = その強さで打った時に止まる場所
+  function gauge(pid, value, rising, club, estY, pinVal, bands) {
     const G = CFG.GAUGE;
     const N = G.BAR_SEGMENTS;
     const filled = Math.round(value * N);
     const pinK = pinVal === null || pinVal === undefined ? -1 : Math.min(N - 1, Math.max(0, Math.round(pinVal * N) - 1));
-    const j0 = club.putter ? -1 : Math.floor(G.JUST_LO * N), j1 = club.putter ? -2 : Math.ceil(G.JUST_HI * N) - 1;
+    const bandOf = (k) => bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor((k + 0.5) / N * bands.length))] : null;
     const segs = [];
     let cur = null;
     for (let k = 0; k < N; k++) {
-      const isJust = k >= j0 && k <= j1;
+      const bk = bandOf(k);
+      const o = bk ? G.OUTCOME[bk] : null;
       let color, ch;
-      if (k === pinK) {
-        ch = "⛳";
-        color = "#55ddff";
-      } else if (k < filled) {
-        ch = "■";
-        color = isJust ? "#ffd84a" : (k / N < 0.5 ? "#7cff6b" : k / N < 0.8 ? "#ffe066" : "#ff8a4a");
-      } else {
-        ch = "□";
-        color = isJust ? "#a08a30" : "#666666";
+      if (k === pinK) { ch = "⛳"; color = "#55ddff"; }
+      else {
+        ch = k < filled ? "■" : "□";
+        color = o ? o.hex : (k < filled ? "#7cff6b" : "#666666");
       }
       if (cur && cur.style.color === color) cur.str += ch;
       else { cur = st(ch, color); segs.push(cur); }
     }
     const pct = Math.round(value * 100);
     const inJust = !club.putter && rising && value >= G.JUST_LO && value <= G.JUST_HI;
-    const head = st("② パワー  " + club.name + "  ", "#ffffff");
-    const tail = st("  " + (rising ? "▲" : "▼") + " " + pct + "%  ~" + estY + "y" + (inJust ? "  JUST!" : "") + (pinK >= 0 ? "  ⛳=カップまで" : "") + "  ← もう一度押して打つ", inJust ? "#ffd84a" : "#ffffff");
-    setLower(pid, [head].concat(segs, [tail]), "g" + pct + (rising ? "u" : "d") + club.id);
+    const nowK = bands && bands.length ? bands[Math.min(bands.length - 1, Math.floor(value * bands.length))] : null;
+    const nowO = nowK ? G.OUTCOME[nowK] : null;
+    const head = st(club.name + "  " + pct + "% " + (rising ? "▲" : "▼") + " ", "#ffffff");
+    const tail = [st("  ~" + estY + "y", "#ffffff")];
+    if (nowO) tail.push(st("  → " + nowO.name, nowO.hex));
+    if (inJust) tail.push(st("  ★JUST!", "#ffd84a"));
+    tail.push(st("   押してショット（←/→ 向き・X やめる）", "#cccccc"));
+    setLower(pid, [head].concat(segs, tail), "g" + pct + (rising ? "u" : "d") + club.id + (bands ? bands.join("") : "") + pinK);
   }
 
   function clearGauge(pid) { setLower(pid, "", ""); }
@@ -63,27 +65,13 @@ const UI = (() => {
   function lowerGuide(s, pid) {
     const pl = s.P[pid];
     if (!pl || s.phase !== "play") { setLower(pid, "", "none"); return; }
-    if (pl.shot.state === "power") return; // ゲージは Core が描く
+    if (pl.shot.state === "power" || pl.shot.state === "aim") return; // ゲージは Core が描く
     if (pl.holed) { setLower(pid, [st("ホールアウト！ 他のプレイヤーを待っています", "#88ff88")], "holed"); return; }
     if (pl.ball.moving) { setLower(pid, "", "moving"); return; }
-    if (pl.shot.state === "aim") {
-      const sh = pl.shot;
-      const carry = sh.pred ? U.yards(U.hyp2(sh.pred.carry[0] - pl.ball.pos[0], sh.pred.carry[2] - pl.ball.pos[2])) : 0;
-      const rest = sh.pred ? U.yards(U.hyp2(sh.pred.rest[0] - pl.ball.pos[0], sh.pred.rest[2] - pl.ball.pos[2])) : 0;
-      const end = sh.pred && sh.pred.end !== "stop" ? (sh.pred.end === "water" ? " ⚠ハザード" : sh.pred.end === "ob" ? " ⚠OB" : " ⛳カップ!") : "";
-      const tj = sh.club.putter ? "" : "［" + Core.trajOf(pl).name + "］";
-      const cup = s.course.cupPos();
-      const pin = U.yards(U.hyp2(cup[0] - pl.ball.pos[0], cup[2] - pl.ball.pos[2]));
-      const w = windText(s, pl.ball.pos, cup);
-      setLower(pid, [st("① 方向指定  " + sh.club.name + tj + "  ", "#ffffff"), st("ピンまで " + pin + "y  ", "#55ddff"),
-        st("落下 " + carry + "y → 停止 " + rest + "y" + end, end ? "#ff9966" : "#ffd84a"), st("  風 " + w.arrow + " " + w.text, "#aaddff"),
-        st("   ←/→ 調整・1〜4 クラブ・T 弾道・M 視点・もう一度押してパワーへ・X やめる", "#cccccc")], "aim" + carry + "/" + rest + end + sh.club.id + tj + pin + w.arrow);
-      return;
-    }
     const ok = s.rules.canShoot(s, pl);
     if (ok !== true) { setLower(pid, [st(ok, "#cccccc")], "w" + ok); return; }
     const club = Core.clubBySlot(Core.currentSlot(pid));
-    const t = club ? "▶ " + club.name + "：右クリック（F / タップ）で方向指定 → パワー → ショット"
+    const t = club ? "▶ " + club.name + "：右クリック（F / タップ）で構える → もう一度押してショット"
       : (s.mode === "battle" ? "▶ アイテム選択中：右クリックで使用（1〜4 番でクラブ）" : "▶ 1〜4 番でクラブを選んで右クリック");
     setLower(pid, [st(t, "#ffffaa")], "h" + (club ? club.id : "x"));
   }
@@ -230,10 +218,6 @@ const UI = (() => {
       line(out, "打数   ", pl.holed ? "ホールアウト（" + pl.lastScore + "）" : (pl.strokes + 1) + " 打目", pl.holed ? "#88ff88" : "#ffffff");
       if (s.mode === "battle") line(out, "ポイント ", pl.points + "pt", "#ffd84a");
       else line(out, "通算   ", U.toPar(toPar), toPar < 0 ? "#55ddff" : toPar > 0 ? "#ffaaaa" : "#ffffff");
-      if (s.mode === "score" && s.data.rec) {
-        const b = s.data.rec.best[hole.id];
-        line(out, "ベスト ", (b !== null && b !== undefined ? b + " 打" : "—") + (s.data.rec.hio[hole.id] ? "  HIO×" + s.data.rec.hio[hole.id] : ""), "#66ffff");
-      }
       if (!pl.holed) {
         const lie = Core.lieOf(s, pl);
         line(out, "残り   ", U.yards(Core.distToCup(s, pl)) + "y  (" + CFG.SURFACES[lie].name + ")", lie === SURF.BUNKER ? "#ffdd88" : "#ffffff");
@@ -270,13 +254,13 @@ const UI = (() => {
     const out = [st("⛳ " + CFG.TITLE + "\n", "#7cff6b")];
     if (inf.where === "hub") {
       out.push(st("ホーム\n", "#ffffff"));
-      out.push(st("端末を右クリック（E / タップ）\nまたは端末前のパッドに乗って\n各モードの待機部屋へ\n", "#ffff88"));
+      out.push(st("端末を右クリック（E / タップ）\nまたは端末前のパッドに乗って\nバトルゴルフの待機部屋へ\n", "#ffff88"));
       out.push(SEP());
       for (const m of Hub.MODE_ORDER) {
         const s = Core.get(m);
         out.push(st(CFG.ROOMS[m].title + "：" + (s ? "プレイ中 " + s.order.length + "人（H" + (s.holeIdx + 1) + "/" + s.holes.length + "）" : "空き") + "\n", CFG.ROOMS[m].color));
       }
-      out.push(st("チャット: !golf !score !battle\n", "#aaaaaa"));
+      out.push(st("チャット: !battle\n", "#aaaaaa"));
     } else {
       const m = inf.where;
       out.push(st(CFG.ROOMS[m].title + " 待機部屋\n", CFG.ROOMS[m].color));
@@ -289,25 +273,16 @@ const UI = (() => {
         out.push(st("!cpu 0〜" + CFG.BATTLE.CPU_MAX + " / !cpu easy|normal|hard|mix\n", "#aaaaaa"));
       }
       if (s) out.push(st("ラウンド進行中（HOLE " + (s.holeIdx + 1) + "/" + s.holes.length + "）\n", "#ffcc66"));
-      if (m === "score") {
-        const q = inf.room.queue;
-        out.push(st("金色のパッド / !start ですぐ開始\n", "#ffff88"));
-        if (q.length) out.push(st("待ち " + q.length + " 人" + (q.indexOf(pid) >= 0 ? "（あなたは " + (q.indexOf(pid) + 1) + " 番目）" : "") + "\n", "#ffcc66"));
-        const bt = Db.getNum(pid, CFG.SCORE.DB + "best_total");
-        const hio = Db.getNum(pid, CFG.SCORE.DB + "hio_total");
-        out.push(st("ベスト合計: " + (bt !== null ? bt + " 打" : "—") + "\nホールインワン通算: " + (hio || 0) + " 回\n", "#66ffff"));
-      } else {
-        out.push(st("金色のパッド / !join でエントリー\n", "#ffff88"));
-        if (inf.room.countdownEnd) {
-          const sec = Math.max(0, Math.ceil((inf.room.countdownEnd - U.nowMs()) / 1000));
-          out.push(st("エントリー " + inf.room.entrants.length + " 人 ・ 開始まで " + sec + " 秒\n", "#88ff88"));
-          out.push(st("!start ですぐ開始\n", "#aaaaaa"));
-        }
+      out.push(st("金色のパッド / !join でエントリー\n", "#ffff88"));
+      if (inf.room.countdownEnd) {
+        const sec = Math.max(0, Math.ceil((inf.room.countdownEnd - U.nowMs()) / 1000));
+        out.push(st("エントリー " + inf.room.entrants.length + " 人 ・ 開始まで " + sec + " 秒\n", "#88ff88"));
+        out.push(st("!start ですぐ開始\n", "#aaaaaa"));
       }
       out.push(st("白いパッド / !home でホームへ\n", "#aaaaaa"));
     }
     out.push(SEP());
-    out.push(st("ショット: 右クリック×3\n①方向（マップ）②パワー開始③決定\n←/→: 方向調整  X: キャンセル\nT: 弾道切替  V: ダイブ（バトル）\n", "#dddddd"));
+    out.push(st("ショット: 右クリック×2\n①構える（ゲージが動く）②決定\n←/→: 方向調整  X: キャンセル\nT: 弾道切替  V: ダイブ（バトル）\n", "#dddddd"));
     out.push(st("コイン " + Coins.get(pid) + "\n", "#ffd84a"));
     return out;
   }
@@ -315,15 +290,13 @@ const UI = (() => {
   function help(pid) {
     const lines = [
       "―― " + CFG.TITLE + " 操作説明 ――",
-      "・ホーム：3 つの端末（バトルゴルフ / ゴルフ / スコアアタック）を右クリックかパッドに乗って待機部屋へ",
+      "・ホーム：バトルゴルフの端末を右クリックかパッドに乗って待機部屋へ",
       "・ホットバー 1:ドライバー 2:アイアン 3:ウェッジ 4:パター（バトルは 6〜9 番がアイテム）",
-      "・ショットは 3 ステップ：",
-      "   ① 右クリック（F / タップ）→ マップ視点で方向指定。黄色い板 = 落下点、赤い板 = 止まる位置",
-      "      ←/→ キー（またはマウス）で向きを調整、1〜4 でクラブを替えると予測も変わる",
-      "   ② もう一度押す → 方向決定・パワーゲージ開始（落下予測がゲージに合わせて動く）",
-      "   ③ もう一度押す → ショット！ 上昇中の金色ゾーンで止めるとナイスショット",
-      "・X キーでショットをキャンセル。ラフ=飛距離減 / バンカー=減速 / 池・OB=1 打罰",
-      "・スコアアタック：R キー / 9 番（時計）/ !retry で即リトライ、!restart で最初から",
+      "・ショットは 2 ステップ：",
+      "   ① 右クリック（F / タップ）→ 構える。縦のパワーゲージが動き始める。←/→（またはマウス）で向き、1〜4 でクラブ",
+      "      ゲージの色 = その強さで打った時に止まる場所（緑=フェアウェイ 黄緑=グリーン 青=水 赤=溶岩 黒=OB/奈落 砂色=バンカー 金=カップ）",
+      "   ② もう一度押す → ショット！ 上昇中の ★ ゾーンで止めるとナイスショット",
+      "・X キーでショットをキャンセル。ラフ=飛距離減 / バンカー=減速 / 池・OB=チェックポイントから",
       "・T キーで弾道切替（標準 / 高弾道＝障害物越え / 低弾道＝転がし）",
       "・バトル：打順なしの乱戦。自分のボールまで走って打つ（2.5 ブロック以内）。紫のスーツケースでアイテム（最大 3 個・6〜8 番を選んで右クリック、Q で捨てる）",
       "   クラブで相手を殴るとスタン＋自分がスピード UP / V でダイブ（飛び道具を避ける・ぶつかった相手のアイテムを奪う）",
@@ -332,7 +305,7 @@ const UI = (() => {
       "   CPU：待機部屋の CPU パッドか !cpu 0〜" + CFG.BATTLE.CPU_MAX + "（人数）/ !cpu easy|normal|hard|mix（強さ）。キャラごとに性格が違う",
       "・地形：オレンジ＝ジャンプ台 / 水色＝氷床（よく滑る）/ ピンク＝バンパー（強く跳ね返る）/ 溶岩＝1 打罰",
       "   黄色の矢印＝ダッシュパネル（転がる球と人を加速）/ 紫の渦＝ワープ（球も人も出口へ）",
-      "・コマンド: !home !golf !score !battle !join !start !stage N !cpu N !retry !restart !score !quit",
+      "・コマンド: !home !battle !join !start !stage N !cpu N !score !quit",
     ];
     msg(pid, lines.join("\n"), "#aaffaa");
   }
